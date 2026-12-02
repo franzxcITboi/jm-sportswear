@@ -1,14 +1,19 @@
 // ============================================================================
 // JM MAKER SPORTSWEAR — CUSTOM ORDERS & POS MODULE
-// Creates and customizes team sublimation orders with live auto-computed
-// totals (+₱50 per XXL+), jersey template upload, invoice printing, and
-// direct sync with Payment Proofs verification links.
+// Overhauled per adviser feedback:
+//   - Philippine +63 mobile number live validation on Customer Contact
+//   - Hides "Initial Payment Reference # (GCash/Bank)" under Cash payment
+//   - Automatic tokenized payment link generation on every custom order
+//   - "Generate Receipt" button & modal with verified PAID vs TO PAY statuses,
+//     printable, downloadable (.html), and copy/shareable
+//   - Confirmation pop-ups on Place Order, Update Order, and Record Payment
+//   - Crisp ⓘ info tooltips with minimal visual clutter
 // ============================================================================
 
 import {
+  DEFAULT_LOGO_PATH,
   ORDER_PACKAGE_OPTIONS,
   SUBLIMATION_PRICES,
-  XXL_SURCHARGE_PER_PIECE,
 } from "../config/constants";
 import { getOwnerSession } from "../services/authService";
 import { paymentAdapter } from "../services/paymentAdapter";
@@ -18,208 +23,430 @@ import {
   appendAuditLog,
   appendLogbookEntry,
   createEmptyFulfillmentChecklist,
-  findOrCreateCustomer,
   getSelectedOrder,
   hasDuplicatePaymentReference,
   normalizePaymentRef,
   pushNotification,
   recordManualOrderPayment,
-  syncCustomOrderInventory,
 } from "../store/systemStore";
 import type {
   CustomOrder,
+  LogbookPaymentType,
   PaymentMethod,
   SizeBreakdown,
 } from "../types/system.types";
 import {
   computeOrderPaymentStatus,
   computeOrderTotals,
+  computeRemainingBalance,
+  roundCurrency,
 } from "../utils/calculations";
-import { copyToClipboard, handleImagePreviewClick } from "../utils/dom";
+import {
+  copyToClipboard,
+  handleImagePreviewClick,
+} from "../utils/dom";
 import {
   formatPeso,
   formatSizeSummary,
   formatStageEcommerce,
+  formatTimeNow,
   getTodayIsoDate,
 } from "../utils/formatters";
 import { compressImageFile } from "../utils/imageCompressor";
+import { renderInfoTip } from "../utils/infoTip";
 import { logError } from "../utils/logger";
+import {
+  PH_MOBILE_ERROR_MESSAGE,
+  PH_MOBILE_EXAMPLE,
+  sanitizePhMobileInput,
+  validatePhMobileNumber,
+} from "../utils/phoneValidation";
 import type { ModuleContext } from "./moduleTypes";
 
-const LIVE_CALC_INPUT_IDS = new Set([
-  "pSizeXS",
-  "pSizeS",
-  "pSizeM",
-  "pSizeL",
-  "pSizeXL",
-  "pSizeXXL",
-  "posSublimationSelect",
-  "posDiscountInput",
-  "posInitialPaidInput",
-]);
+interface OrderFormDraft {
+  clientName: string;
+  clientContact: string;
+  sublimationType: string;
+  designDetails: string;
+  colorway: string;
+  printingOption: string;
+  orderNotes: string;
+  discountAmount: number;
+  sizes: SizeBreakdown;
+  initialPayment: number;
+  initialPaymentMethod: PaymentMethod;
+  initialPaymentRef: string;
+  jerseyTemplateImage?: string;
+  jerseyTemplateName?: string;
+}
+
+function createBlankDraft(): OrderFormDraft {
+  return {
+    clientName: "",
+    clientContact: "",
+    sublimationType: ORDER_PACKAGE_OPTIONS[0].label,
+    designDetails: "",
+    colorway: "",
+    printingOption: "",
+    orderNotes: "",
+    discountAmount: 0,
+    sizes: { XS: 0, S: 0, M: 0, L: 0, XL: 0, XXL: 0 },
+    initialPayment: 0,
+    initialPaymentMethod: "Cash",
+    initialPaymentRef: "",
+    jerseyTemplateImage: undefined,
+    jerseyTemplateName: undefined,
+  };
+}
+
+function createDraftFromOrder(order: CustomOrder): OrderFormDraft {
+  return {
+    clientName: order.clientName,
+    clientContact: order.clientContact || "",
+    sublimationType: order.sublimationType,
+    designDetails: order.designDetails || "",
+    colorway: order.colorway,
+    printingOption: order.printingOption,
+    orderNotes: order.orderNotes || "",
+    discountAmount: order.discountAmount || 0,
+    sizes: { ...order.sizes },
+    initialPayment: order.amountPaid,
+    initialPaymentMethod: "Cash",
+    initialPaymentRef: "",
+    jerseyTemplateImage: order.jerseyTemplateImage,
+    jerseyTemplateName: order.jerseyTemplateName,
+  };
+}
+
+function buildOfficialReceiptHtml(
+  order: CustomOrder,
+  orderPayments: Array<{
+    logNo: string;
+    orNumber: string;
+    isoDate: string;
+    paymentType: string;
+    paymentMethod?: string;
+    referenceNumber?: string;
+    amountPaid: number;
+  }>,
+  isStandaloneDocument = false
+): string {
+  const balance = computeRemainingBalance(order.totalAmount, order.amountPaid);
+  const isVerifiedPaid =
+    order.totalAmount > 0 && balance <= 0;
+  const receiptStatusLabel = isVerifiedPaid ? "PAID" : "TO PAY";
+  const receiptNo =
+    orderPayments[0]?.orNumber ||
+    `RCPT-${new Date().getFullYear()}-${order.id}`;
+  const txnDate = orderPayments[0]?.isoDate || order.createdAt || getTodayIsoDate();
+
+  const chronologicalPayments = [...orderPayments].reverse();
+  const initialPayEntry = chronologicalPayments[0];
+  const additionalVerifiedPaid = roundCurrency(
+    chronologicalPayments
+      .slice(1)
+      .reduce((sum, p) => sum + (Number(p.amountPaid) || 0), 0)
+  );
+  const paymentRows =
+    orderPayments.length > 0
+      ? orderPayments
+          .map(
+            (p) => `<tr>
+              <td>${p.isoDate}</td>
+              <td>${p.paymentType}</td>
+              <td>${p.paymentMethod || "Cash"}${
+              p.referenceNumber ? ` (${p.referenceNumber})` : ""
+            }</td>
+              <td style="text-align:right;"><strong>${formatPeso(
+                p.amountPaid,
+                true
+              )}</strong></td>
+            </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="4" style="text-align:center;color:#64748b;">No payments recorded yet.</td></tr>`;
+
+  const bodyContent = `
+    <div class="print-box receipt-doc-box">
+      <div class="receipt-brand-header">
+        <img src="${DEFAULT_LOGO_PATH}" alt="JM Maker Sportswear" class="receipt-brand-logo" />
+        <div>
+          <h2 style="margin:0;font-size:1.15rem;letter-spacing:0.04em;">JM MAKER SPORTSWEAR</h2>
+          <div style="font-size:0.78rem;color:#475569;">Customized Jersey Manufacturing &amp; Sublimation Printing</div>
+          <div style="font-size:0.75rem;color:#64748b;">Official Customer Order Receipt</div>
+        </div>
+        <div class="receipt-status-stamp ${
+          isVerifiedPaid ? "stamp-paid" : "stamp-topay"
+        }">${receiptStatusLabel}</div>
+      </div>
+
+      <div class="receipt-meta-grid">
+        <div><span>Receipt / Txn No:</span> <strong>${receiptNo}</strong></div>
+        <div><span>Date:</span> <strong>${txnDate}</strong></div>
+        <div><span>Order ID:</span> <strong>#${order.id}</strong></div>
+        <div><span>Customer:</span> <strong>${order.clientName}</strong>${
+    order.clientContact ? ` (${order.clientContact})` : ""
+  }</div>
+      </div>
+
+      <table class="print-table" style="margin-top:10px;">
+        <thead>
+          <tr>
+            <th>Order Description</th>
+            <th>Size Breakdown</th>
+            <th>Qty</th>
+            <th style="text-align:right;">Unit Price</th>
+            <th style="text-align:right;">Total</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>
+              <strong>${order.sublimationType}</strong><br/>
+              <small>${order.colorway} &bull; ${order.printingOption}</small>
+              ${
+                order.designDetails
+                  ? `<br/><small>Design: ${order.designDetails}</small>`
+                  : ""
+              }
+            </td>
+            <td>${formatSizeSummary(order.sizes)}</td>
+            <td>${order.totalQty} pcs</td>
+            <td style="text-align:right;">${formatPeso(order.unitPrice, true)}</td>
+            <td style="text-align:right;"><strong>${formatPeso(
+              order.totalAmount + (order.discountAmount || 0),
+              true
+            )}</strong></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="receipt-totals-box">
+        ${
+          (order.discountAmount || 0) > 0
+            ? `<div class="receipt-total-row"><span>Discount</span><span>&minus;${formatPeso(
+                order.discountAmount || 0,
+                true
+              )}</span></div>`
+            : ""
+        }
+        <div class="receipt-total-row"><span>Total Order Amount</span><strong>${formatPeso(
+          order.totalAmount,
+          true
+        )}</strong></div>
+        ${
+          initialPayEntry
+            ? `<div class="receipt-total-row"><span>Initial Payment (${initialPayEntry.paymentMethod || "Cash"})</span><span>${formatPeso(
+                initialPayEntry.amountPaid,
+                true
+              )}</span></div>`
+            : ""
+        }
+        ${
+          additionalVerifiedPaid > 0
+            ? `<div class="receipt-total-row"><span>Additional Verified Payments</span><span>${formatPeso(
+                additionalVerifiedPaid,
+                true
+              )}</span></div>`
+            : ""
+        }
+        <div class="receipt-total-row"><span>Total Verified Paid</span><strong style="color:#15803d;">${formatPeso(
+          order.amountPaid,
+          true
+        )}</strong></div>
+        <div class="receipt-total-row receipt-balance-line">
+          <span>${isVerifiedPaid ? "Remaining Balance" : "Amount Due (TO PAY)"}</span>
+          <strong style="color:${isVerifiedPaid ? "#15803d" : "#b91c1c"};">${formatPeso(
+    balance,
+    true
+  )}</strong>
+        </div>
+        <div class="receipt-total-row">
+          <span>Payment Status</span>
+          <strong style="color:${isVerifiedPaid ? "#15803d" : "#b45309"};">${receiptStatusLabel}</strong>
+        </div>
+      </div>
+
+      <h4 style="margin:12px 0 6px;font-size:0.8rem;text-transform:uppercase;color:#475569;">Verified Payment History</h4>
+      <table class="print-table">
+        <thead>
+          <tr><th>Date</th><th>Type</th><th>Method / Ref</th><th style="text-align:right;">Amount</th></tr>
+        </thead>
+        <tbody>${paymentRows}</tbody>
+      </table>
+    </div>
+  `;
+
+  if (!isStandaloneDocument) return bodyContent;
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Receipt ${receiptNo} — JM Maker Sportswear</title>
+  <style>
+    body { font-family: Inter, Arial, sans-serif; background: #f8fafc; color: #111827; padding: 24px; }
+    .print-box { max-width: 720px; margin: 0 auto; background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px; }
+    .receipt-brand-header { display: flex; align-items: center; gap: 14px; border-bottom: 2px solid #c62828; padding-bottom: 12px; margin-bottom: 12px; }
+    .receipt-brand-logo { width: 52px; height: 52px; border-radius: 50%; object-fit: cover; border: 2px solid #c62828; }
+    .receipt-status-stamp { margin-left: auto; padding: 6px 14px; border-radius: 999px; font-weight: 800; font-size: 0.9rem; letter-spacing: 0.06em; }
+    .stamp-paid { background: #dcfce7; color: #15803d; border: 1.5px solid #86efac; }
+    .stamp-topay { background: #fef3c7; color: #b45309; border: 1.5px solid #fcd34d; }
+    .receipt-meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; font-size: 0.85rem; }
+    .print-table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
+    .print-table th, .print-table td { border: 1px solid #e2e8f0; padding: 8px; text-align: left; }
+    .print-table th { background: #f8fafc; font-size: 0.76rem; text-transform: uppercase; }
+    .receipt-totals-box { margin-top: 12px; margin-left: auto; max-width: 340px; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 12px; background: #f8fafc; }
+    .receipt-total-row { display: flex; justify-content: space-between; padding: 3px 0; font-size: 0.86rem; }
+    .receipt-balance-line { border-top: 1px solid #cbd5e1; margin-top: 4px; padding-top: 6px; font-size: 0.94rem; }
+  </style>
+</head>
+<body>${bodyContent}</body>
+</html>`;
+}
 
 export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
   const container = document.getElementById("posSpecsPageContent");
-  let formMode: "edit" | "create" = "create";
-  let draftNewTemplateImg: string | undefined;
-  let draftNewTemplateName: string | undefined;
+  let formMode: "create" | "edit" = "create";
+  let draft: OrderFormDraft = createBlankDraft();
+  let contactErrorMsg = "";
+  let receiptModalOrderId: string | null = null;
+  let manualPayMethod: PaymentMethod = "Cash";
+
+  function ensureAutoLinkForOrder(order: CustomOrder): string | null {
+    if (order.stage === "Cancelled") return null;
+    const balance = computeRemainingBalance(order.totalAmount, order.amountPaid);
+    if (balance <= 0) return null;
+
+    const existing = (ctx.state.paymentVerificationLinks || []).find(
+      (l) =>
+        l.orderId === order.id &&
+        l.status === "Active" &&
+        !isPaymentLinkExpired(l)
+    );
+    if (existing) {
+      if (roundCurrency(existing.expectedAmount) !== balance) {
+        existing.expectedAmount = balance;
+      }
+      return paymentAdapter.buildVerificationUrl(existing.token);
+    }
+
+    const ownerSession = getOwnerSession();
+    const created = paymentAdapter.createVerificationLink(
+      ctx.state,
+      ownerSession,
+      {
+        orderId: order.id,
+        buyerName: order.clientName,
+        expectedAmount: balance,
+        expiresInDays: 7,
+      }
+    );
+    if (created.success && created.data) {
+      return paymentAdapter.buildVerificationUrl(created.data.token);
+    }
+    return null;
+  }
+
+  function updateLiveCalculations(): void {
+    const unitPrice = SUBLIMATION_PRICES[draft.sublimationType] || 800;
+    const computed = computeOrderTotals(
+      draft.sizes,
+      unitPrice,
+      draft.discountAmount
+    );
+    const totalField = document.getElementById(
+      "posAutoTotalInput"
+    ) as HTMLInputElement | null;
+    if (totalField) totalField.value = String(computed.totalAmount);
+
+    const calcFormulaEl = document.getElementById("posCalcFormula");
+    if (calcFormulaEl) {
+      calcFormulaEl.textContent = `${computed.totalQty} pcs \u00D7 ${formatPeso(
+        unitPrice
+      )}${
+        computed.discountAmount > 0
+          ? ` \u2212 Discount (${formatPeso(computed.discountAmount)})`
+          : ""
+      } = ${formatPeso(computed.totalAmount, true)}`;
+    }
+  }
 
   function render(): void {
     if (!container) return;
-    const activeOrder = getSelectedOrder(ctx.state);
-    if (!activeOrder) formMode = "create";
 
-    const balance = activeOrder
-      ? Math.max(0, activeOrder.totalAmount - activeOrder.amountPaid)
-      : 0;
+    const orders = ctx.state.orders || [];
+    const activeOrder = getSelectedOrder(ctx.state);
+    if (formMode === "edit" && !activeOrder) {
+      formMode = "create";
+      draft = createBlankDraft();
+    }
+
+    const currentUnitPrice = SUBLIMATION_PRICES[draft.sublimationType] || 800;
+    const computed = computeOrderTotals(
+      draft.sizes,
+      currentUnitPrice,
+      draft.discountAmount
+    );
+    const s = draft.sizes;
 
     const orderOptions =
-      ctx.state.orders.length > 0
-        ? ctx.state.orders
+      orders.length > 0
+        ? orders
             .map(
               (o) =>
                 `<option value="${o.id}" ${
                   activeOrder && o.id === activeOrder.id ? "selected" : ""
-                }>Order #${o.id} — ${o.clientName} (${formatStageEcommerce(
+                }>#${o.id} — ${o.clientName} (${formatStageEcommerce(
                   o.stage
                 )})</option>`
             )
             .join("")
         : `<option value="">No custom orders yet</option>`;
 
-    const packageList = [...ORDER_PACKAGE_OPTIONS];
-    if (
-      formMode === "edit" &&
-      activeOrder &&
-      !packageList.some((p) => p.label === activeOrder.sublimationType)
-    ) {
-      packageList.unshift({
-        label: activeOrder.sublimationType,
-        price: activeOrder.unitPrice,
-      });
-    }
+    const packageOptionsHtml = ORDER_PACKAGE_OPTIONS.map(
+      (pkg) =>
+        `<option value="${pkg.label}" ${
+          draft.sublimationType === pkg.label ? "selected" : ""
+        }>${pkg.label} — ${formatPeso(pkg.price)}/pc</option>`
+    ).join("");
 
-    const subOptions = packageList
-      .map(({ label, price }) => {
-        const selected =
-          formMode === "edit" &&
-          activeOrder &&
-          activeOrder.sublimationType === label
-            ? "selected"
-            : "";
-        return `<option value="${label}" ${selected}>${label} — ${formatPeso(
-          price
-        )}/pc</option>`;
-      })
-      .join("");
-
-    const s: SizeBreakdown =
-      formMode === "create" || !activeOrder
-        ? { XS: 0, S: 0, M: 0, L: 0, XL: 0, XXL: 0 }
-        : activeOrder.sizes;
-
-    const currentUnitPrice =
-      formMode === "create" || !activeOrder
-        ? ORDER_PACKAGE_OPTIONS[0].price
-        : SUBLIMATION_PRICES[activeOrder.sublimationType] ||
-          activeOrder.unitPrice;
-    const currentDiscount =
-      formMode === "create" || !activeOrder
-        ? 0
-        : Math.max(0, Number(activeOrder.discountAmount) || 0);
-    const computed = computeOrderTotals(s, currentUnitPrice, currentDiscount);
-
-    const activeStaffList = (ctx.state.staffMembers || []).filter(
-      (st) => st.accountStatus === "Active"
-    );
-    const assignedStaffObj = activeOrder?.assignedStaffId
-      ? (ctx.state.staffMembers || []).find(
-          (st) => st.id === activeOrder.assignedStaffId
-        )
-      : undefined;
-    const staffAssignOptions = activeStaffList
-      .map((st) => {
-        const selected =
-          formMode === "edit" && activeOrder?.assignedStaffId === st.id
-            ? "selected"
-            : "";
-        return `<option value="${st.id}" ${selected}>${st.fullName} — ${st.positionTitle}</option>`;
-      })
-      .join("");
-
-    const currentTemplateImg =
-      formMode === "create" || !activeOrder
-        ? draftNewTemplateImg
-        : activeOrder.jerseyTemplateImage;
-    const currentTemplateName =
-      formMode === "create" || !activeOrder
-        ? draftNewTemplateName
-        : activeOrder.jerseyTemplateName;
+    const balance = activeOrder
+      ? computeRemainingBalance(activeOrder.totalAmount, activeOrder.amountPaid)
+      : 0;
+    const orderPaymentStatus = activeOrder
+      ? computeOrderPaymentStatus(activeOrder.totalAmount, activeOrder.amountPaid)
+      : "Unpaid";
+    const isVerifiedPaid = orderPaymentStatus === "Fully Paid";
 
     const orderPayments = activeOrder
       ? (ctx.state.salesLogbook || []).filter(
           (entry) => entry.orderId === `#${activeOrder.id}`
         )
       : [];
-    const orderPaymentStatus = activeOrder
-      ? computeOrderPaymentStatus(activeOrder.totalAmount, activeOrder.amountPaid)
-      : "Unpaid";
-    const orderPayTagClass =
-      orderPaymentStatus === "Fully Paid"
-        ? "tag-green"
-        : orderPaymentStatus === "Partially Paid"
-        ? "tag-amber"
-        : "tag-red";
-    const activeOrderLink = activeOrder
-      ? (ctx.state.paymentVerificationLinks || []).find(
-          (l) =>
-            l.orderId === activeOrder.id &&
-            l.status !== "Revoked" &&
-            !isPaymentLinkExpired(l)
-        )
-      : undefined;
-    const pendingProofForOrder = activeOrder
-      ? (ctx.state.paymentProofSubmissions || []).find(
-          (sub) =>
-            sub.orderId === activeOrder.id &&
-            sub.status === "Pending Verification"
-        )
-      : undefined;
 
-    const customerPickerOptions = (ctx.state.customers || [])
-      .map((c) => {
-        const sel =
-          formMode === "edit" && activeOrder?.customerId === c.id
-            ? "selected"
-            : "";
-        return `<option value="${c.id}" ${sel}>${c.fullName}${
-          c.contactNumber ? ` (${c.contactNumber})` : ""
-        }</option>`;
-      })
-      .join("");
+    const activeOrderLink =
+      activeOrder && balance > 0 && activeOrder.stage !== "Cancelled"
+        ? (ctx.state.paymentVerificationLinks || []).find(
+            (l) =>
+              l.orderId === activeOrder.id &&
+              l.status === "Active" &&
+              !isPaymentLinkExpired(l)
+          )
+        : undefined;
 
-    const storePaymentLink = (ctx.state.storePaymentLink || "").trim();
-    const storePaymentLinkLabel =
-      ctx.state.storePaymentLinkLabel ||
-      "Official JM Maker Customer Payment Link";
+    if (
+      activeOrderLink &&
+      roundCurrency(activeOrderLink.expectedAmount) !== balance
+    ) {
+      activeOrderLink.expectedAmount = balance;
+    }
 
-    const storePayLinkBoxHtml = storePaymentLink
-      ? `<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:10px 12px;margin-bottom:10px;border-radius:8px;background:var(--bg-subtle);border:1px solid var(--border-color);font-size:0.79rem;">
-          <div style="min-width:0;flex:1;">
-            <strong style="color:var(--text-primary);display:block;">${storePaymentLinkLabel}</strong>
-            <a href="${storePaymentLink}" target="_blank" rel="noopener noreferrer" style="color:var(--brand-red);font-weight:600;word-break:break-all;font-size:0.76rem;">${storePaymentLink}</a>
-          </div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <button type="button" id="posCopyStorePayLinkBtn" class="btn btn-red btn-sm">Copy Payment Link</button>
-            <a href="${storePaymentLink}" target="_blank" rel="noopener noreferrer" class="btn btn-light btn-sm" style="text-decoration:none;">Open &#8599;</a>
-          </div>
-        </div>`
-      : `<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:9px 12px;margin-bottom:10px;border-radius:8px;background:var(--bg-subtle);border:1px dashed var(--border-strong);font-size:0.77rem;">
-          <span style="color:var(--text-muted);">No store customer payment link configured yet.</span>
-          <button type="button" id="posConfigurePayLinkBtn" class="btn btn-light btn-sm">Set Payment Link &rarr;</button>
-        </div>`;
+    const autoPaymentUrl = activeOrderLink
+      ? paymentAdapter.buildVerificationUrl(activeOrderLink.token)
+      : "";
 
-    const orderPaymentHistoryRowsHtml =
+    const paymentHistoryRows =
       orderPayments.length > 0
         ? orderPayments
             .map(
@@ -237,8 +464,8 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
                 )}</strong></td>
                 <td>${
                   p.balanceRemaining === 0
-                    ? `<span style="color:var(--green-text);font-weight:600;">\u20B10.00</span>`
-                    : `<strong style="color:var(--brand-red);">${formatPeso(
+                    ? `<span style="color:var(--green-text);font-weight:700;">PAID</span>`
+                    : `<strong style="color:var(--brand-red);">TO PAY ${formatPeso(
                         p.balanceRemaining,
                         true
                       )}</strong>`
@@ -246,30 +473,23 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
               </tr>`
             )
             .join("")
-        : `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:12px;">No payments recorded for Order #${
-            activeOrder?.id || ""
-          } yet.</td></tr>`;
+        : `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:10px;">No payments recorded yet.</td></tr>`;
 
-    const displayAutoTotal = computed.totalAmount;
-    const displayPaid =
-      formMode === "create" || !activeOrder ? 0 : activeOrder.amountPaid;
-    const displayProjectedBalance = Math.max(0, displayAutoTotal - displayPaid);
-    const xxlSurcharge = s.XXL * XXL_SURCHARGE_PER_PIECE;
-    const liveFormulaText = `${computed.totalQty} pcs \u00D7 ${formatPeso(
-      currentUnitPrice
-    )}${
-      xxlSurcharge > 0 ? ` + ${s.XXL} XXL+ (${formatPeso(xxlSurcharge)})` : ""
-    }${
-      computed.discountAmount > 0
-        ? ` \u2212 Discount (${formatPeso(computed.discountAmount)})`
-        : ""
-    } = ${formatPeso(displayAutoTotal, true)}`;
+    // Cash payment hides Initial Payment Reference # field completely (Requirement 7)
+    const showInitialRefField =
+      formMode === "create" && draft.initialPaymentMethod !== "Cash";
+    const showManualRefField = manualPayMethod !== "Cash";
 
     const rightPanelHtml = activeOrder
       ? `<section class="module-card">
           <div class="module-top">
-            <h2>Checkout, Payment Recording &amp; Payment Link</h2>
-            <span class="module-tag ${orderPayTagClass}">${orderPaymentStatus}</span>
+            <div class="title-with-tip">
+              <h2>Order Checkout &amp; Receipt</h2>
+              ${renderInfoTip("Record payments, copy the auto-generated payment link, or generate an official PAID / TO PAY receipt.")}
+            </div>
+            <span class="module-tag ${isVerifiedPaid ? "tag-green" : "tag-amber"}">${
+          isVerifiedPaid ? "PAID" : "TO PAY"
+        }</span>
           </div>
 
           <div class="spec-body">
@@ -279,9 +499,9 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
         }</strong></p>
               ${
                 activeOrder.jerseyTemplateImage
-                  ? `<button type="button" class="proof-inline-chip" data-preview-src="${activeOrder.jerseyTemplateImage}" data-preview-title="Jersey Template — Order #${activeOrder.id}">
+                  ? `<button type="button" class="proof-inline-chip" data-preview-src="${activeOrder.jerseyTemplateImage}" data-preview-title="Template — Order #${activeOrder.id}">
                       <img src="${activeOrder.jerseyTemplateImage}" alt="Template" />
-                      <span>Jersey Template</span>
+                      <span>Template</span>
                     </button>`
                   : ""
               }
@@ -293,27 +513,23 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
           activeOrder.printingOption
         }${
           activeOrder.clientContact
-            ? ` &bull; Contact: <strong>${activeOrder.clientContact}</strong>`
-            : ""
-        }${
-          assignedStaffObj
-            ? ` &bull; Assigned: <strong>${assignedStaffObj.fullName}</strong>`
+            ? ` &bull; Mobile: <strong>${activeOrder.clientContact}</strong>`
             : ""
         }</p>
             ${
               activeOrder.designDetails || activeOrder.orderNotes
-                ? `<p class="spec-subdetail" style="padding:7px 9px;border-radius:6px;background:var(--bg-subtle);border:1px solid var(--border-color);">
+                ? `<p class="spec-subdetail" style="padding:6px 8px;border-radius:6px;background:var(--bg-subtle);border:1px solid var(--border-color);">
                     ${
                       activeOrder.designDetails
-                        ? `<strong>Design Specs:</strong> ${activeOrder.designDetails}`
+                        ? `<strong>Design:</strong> ${activeOrder.designDetails}`
                         : ""
                     }${
                     activeOrder.designDetails && activeOrder.orderNotes
-                      ? "<br/>"
+                      ? " &bull; "
                       : ""
                   }${
                     activeOrder.orderNotes
-                      ? `<strong>Order Notes:</strong> ${activeOrder.orderNotes}`
+                      ? `<strong>Notes:</strong> ${activeOrder.orderNotes}`
                       : ""
                   }
                   </p>`
@@ -322,83 +538,113 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
 
             <div class="pos-billing-box">
               <div>
-                <span class="billing-caption">Order Total, Paid &amp; Remaining Balance</span>
+                <span class="billing-caption">Order Total &amp; Status</span>
                 <div class="billing-figures">
                   <strong class="total-figure">${formatPeso(
                     activeOrder.totalAmount,
                     true
                   )}</strong>
-                  <span class="balance-figure ${
-                    balance === 0 ? "paid-clear" : ""
-                  }">
+                  <span class="balance-figure ${isVerifiedPaid ? "paid-clear" : ""}">
                     ${
-                      orderPaymentStatus === "Fully Paid"
-                        ? "Fully Paid"
-                        : `${orderPaymentStatus} • Bal: ${formatPeso(
-                            balance,
-                            true
-                          )}`
+                      isVerifiedPaid
+                        ? "PAID"
+                        : `TO PAY: ${formatPeso(balance, true)}`
                     }
                   </span>
                 </div>
-                <span style="font-size:0.77rem;color:var(--text-secondary);">Total Paid: <strong>${formatPeso(
+                <span style="font-size:0.75rem;color:var(--text-secondary);">Paid: <strong>${formatPeso(
                   activeOrder.amountPaid,
                   true
                 )}</strong>${
           (activeOrder.discountAmount || 0) > 0
-            ? ` &bull; Discount applied: <strong>${formatPeso(
-                activeOrder.discountAmount || 0,
-                true
-              )}</strong>`
+            ? ` &bull; Discount: ${formatPeso(activeOrder.discountAmount || 0)}`
             : ""
         }</span>
               </div>
-              <button type="button" id="posPrintReceiptBtn" class="btn btn-receipt">
-                Print Receipt / Invoice
+              <button type="button" id="posGenerateReceiptBtn" class="btn btn-red btn-sm">
+                Generate Receipt
               </button>
             </div>
 
-            ${storePayLinkBoxHtml}
+            <!-- Automatic Order Payment Link (Matches exact outstanding balance) -->
+            <div class="auto-link-strip">
+              <div style="min-width:0;flex:1;">
+                <strong>Payment Link (#${activeOrder.id}${
+          balance > 0 ? ` &bull; ${formatPeso(balance, true)}` : ""
+        })</strong>
+                <div class="auto-link-url">
+                  ${
+                    balance <= 0
+                      ? `<span style="color:var(--green-text);font-weight:600;">Fully Paid &mdash; No balance due</span>`
+                      : autoPaymentUrl
+                      ? `<a href="${autoPaymentUrl}" target="_blank" rel="noopener noreferrer">${autoPaymentUrl}</a>`
+                      : `<span>Click Generate Payment Link for remaining balance (${formatPeso(
+                          balance,
+                          true
+                        )}).</span>`
+                  }
+                </div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                ${
+                  balance <= 0
+                    ? ""
+                    : autoPaymentUrl
+                    ? `<button type="button" id="posCopyAutoLinkBtn" class="btn btn-red btn-sm">Copy Link</button>
+                       <a href="${autoPaymentUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-light btn-sm" style="text-decoration:none;">Open &#8599;</a>`
+                    : `<button type="button" id="posGenAutoLinkBtn" class="btn btn-red btn-sm">Generate Payment Link</button>`
+                }
+              </div>
+            </div>
 
             ${
               balance > 0 && activeOrder.stage !== "Cancelled"
-                ? `<form id="posRecordPaymentForm" novalidate style="padding:11px 12px;border-radius:8px;background:var(--bg-subtle);border:1px solid var(--border-color);margin-bottom:8px;">
-                    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
-                      <strong style="font-size:0.82rem;color:var(--text-primary);">Record Manual Payment (Downpayment / Partial / Full)</strong>
-                      <span style="font-size:0.73rem;color:var(--brand-red);font-weight:700;">Max: ${formatPeso(
+                ? `<form id="posRecordPaymentForm" novalidate class="compact-subform">
+                    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+                      <strong style="font-size:0.8rem;">Record Payment</strong>
+                      <span style="font-size:0.72rem;color:var(--brand-red);font-weight:700;">Due: ${formatPeso(
                         balance,
                         true
                       )}</span>
                     </div>
                     <div class="form-grid-3">
                       <div class="field">
-                        <label for="posPayAmountInput">Amount Received (\u20B1) *</label>
+                        <label for="posPayAmountInput">Amount (\u20B1) *</label>
                         <input type="number" id="posPayAmountInput" min="1" max="${balance}" step="0.01" value="${balance}" required />
                       </div>
                       <div class="field">
-                        <label for="posPayMethodSelect">Payment Method</label>
+                        <label for="posPayMethodSelect">Method</label>
                         <select id="posPayMethodSelect">
-                          <option value="Cash">Cash</option>
-                          <option value="GCash">GCash (Ref # Required)</option>
-                          <option value="Bank Transfer">Bank Transfer</option>
-                          <option value="Maya">Maya</option>
+                          <option value="Cash" ${manualPayMethod === "Cash" ? "selected" : ""}>Cash</option>
+                          <option value="GCash" ${manualPayMethod === "GCash" ? "selected" : ""}>GCash</option>
+                          <option value="Bank Transfer" ${manualPayMethod === "Bank Transfer" ? "selected" : ""}>Bank Transfer</option>
+                          <option value="Maya" ${manualPayMethod === "Maya" ? "selected" : ""}>Maya</option>
                         </select>
                       </div>
                       <div class="field">
-                        <label for="posPayDateInput">Payment Date</label>
+                        <label for="posPayDateInput">Date</label>
                         <input type="date" id="posPayDateInput" value="${getTodayIsoDate()}" />
                       </div>
                     </div>
-                    <div class="form-grid-2">
-                      <div class="field">
-                        <label for="posPayRefInput">GCash / Payment Reference Number</label>
-                        <input type="text" id="posPayRefInput" placeholder="Required for GCash (e.g., 902184756123)" />
-                      </div>
-                      <div class="field">
-                        <label for="posPayRemarksInput">Payment Notes (Optional)</label>
-                        <input type="text" id="posPayRemarksInput" placeholder="e.g., 50% downpayment or 2nd installment" />
-                      </div>
-                    </div>
+                    ${
+                      showManualRefField
+                        ? `<div class="form-grid-2">
+                            <div class="field">
+                              <label for="posPayRefInput">Reference # ${
+                                manualPayMethod === "GCash" ? "*" : "(Optional)"
+                              }</label>
+                              <input type="text" id="posPayRefInput" placeholder="e.g., 902184756123" />
+                            </div>
+                            <div class="field">
+                              <label for="posPayRemarksInput">Notes</label>
+                              <input type="text" id="posPayRemarksInput" placeholder="Optional payment note" />
+                            </div>
+                          </div>`
+                        : `<div class="field">
+                            <label for="posPayRemarksInput">Notes</label>
+                            <input type="text" id="posPayRemarksInput" placeholder="Optional cash payment note" />
+                          </div>`
+                    }
                     <div class="module-footer-actions">
                       <button type="submit" class="btn btn-red btn-sm">+ Record Payment</button>
                     </div>
@@ -406,997 +652,795 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
                 : ""
             }
 
-            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:10px 12px;margin-bottom:8px;border-radius:8px;background:var(--bg-card);border:1px solid ${
-              pendingProofForOrder
-                ? "var(--brand-red-border)"
-                : "var(--border-color)"
-            };font-size:0.79rem;">
-              <div style="display:flex;flex-direction:column;gap:2px;">
-                <strong style="color:var(--text-primary);">Buyer Proof Upload Link</strong>
-                <span style="color:var(--text-muted);font-size:0.75rem;">
-                  ${
-                    pendingProofForOrder
-                      ? `<span style="color:var(--brand-red);font-weight:700;">Pending Proof ${pendingProofForOrder.submissionCode}</span> (Ref: ${pendingProofForOrder.referenceNumber}) awaiting approval`
-                      : activeOrderLink
-                      ? `Active direct link ready for <strong>${
-                          activeOrder.clientName
-                        }</strong> (${formatPeso(
-                          activeOrderLink.expectedAmount,
-                          true
-                        )})`
-                      : balance > 0
-                      ? `Generate a unique upload link so <strong>${activeOrder.clientName}</strong> can send their receipt screenshot`
-                      : "Order is fully paid — view proof records in Payment Proofs"
-                  }
-                </span>
-              </div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                ${
-                  pendingProofForOrder
-                    ? `<button type="button" id="posGoPaymentProofsBtn" class="btn btn-red btn-sm">Review &amp; Approve &rarr;</button>`
-                    : activeOrderLink
-                    ? `<button type="button" id="posQuickCopyLinkBtn" data-copy-order-token="${activeOrderLink.token}" class="btn btn-red btn-sm">Copy Upload Link</button>
-                       <button type="button" id="posGoPaymentProofsBtn" class="btn btn-light btn-sm">Payment Proofs &rarr;</button>`
-                    : balance > 0
-                    ? `<button type="button" id="posQuickGenerateLinkBtn" class="btn btn-red btn-sm">+ Send Upload Link</button>
-                       <button type="button" id="posGoPaymentProofsBtn" class="btn btn-light btn-sm">Payment Proofs &rarr;</button>`
-                    : `<button type="button" id="posGoPaymentProofsBtn" class="btn btn-light btn-sm">Payment Proofs &rarr;</button>`
-                }
-              </div>
-            </div>
-
             <div>
-              <span class="matrix-title" style="margin-bottom:5px;">Order Payment History (${
+              <strong style="font-size:0.75rem;text-transform:uppercase;color:var(--text-secondary);">Payment History (${
                 orderPayments.length
-              } Payment${orderPayments.length === 1 ? "" : "s"})</span>
-              <div class="table-scroll">
+              })</strong>
+              <div class="table-scroll" style="margin-top:4px;">
                 <table class="clean-table">
                   <thead>
                     <tr>
-                      <th>Date / Txn</th>
-                      <th>Type</th>
-                      <th>Method &amp; Ref #</th>
-                      <th>Amount</th>
-                      <th>Balance</th>
+                      <th>Date</th><th>Type</th><th>Method</th><th>Amount</th><th>Status</th>
                     </tr>
                   </thead>
-                  <tbody>${orderPaymentHistoryRowsHtml}</tbody>
+                  <tbody>${paymentHistoryRows}</tbody>
                 </table>
               </div>
             </div>
 
             <div class="module-footer-actions">
-              <button type="button" class="btn btn-light btn-sm" id="posOpenFulfillmentBtn">
-                Open Order Fulfillment &rarr;
-              </button>
-              <button type="button" class="btn btn-light btn-sm" id="posOpenLogbookBtn">
-                Sales History &rarr;
-              </button>
+              <button type="button" id="posGoFulfillmentBtn" class="btn btn-light btn-sm">Order Fulfillment &rarr;</button>
+              <button type="button" id="posGoPaymentsBtn" class="btn btn-light btn-sm">Payment Proofs &rarr;</button>
             </div>
           </div>
         </section>`
       : `<section class="module-card">
           <div class="module-top">
-            <h2>Checkout &amp; Order Summary</h2>
-            <span class="module-tag tag-blue">No Active Order</span>
+            <h2>Order Checkout &amp; Receipt</h2>
+            <span class="module-tag tag-blue">No Order Selected</span>
           </div>
           <div class="empty-state-panel">
-            <p class="empty-state-title">No custom order selected yet</p>
-            <p class="empty-state-desc">
-              Fill out the form on the left with customer details and jersey sizes, then click <strong>Place Custom Order</strong>. Once created, you can print the invoice, send a buyer payment verification link, and track fulfillment.
-            </p>
+            <p class="empty-state-title">No custom order yet</p>
+            <p class="empty-state-desc">Fill out the form on the left and click <strong>Place Order</strong>.</p>
           </div>
         </section>`;
 
+    // Receipt Modal Pop-Up (Requirement 10)
+    const receiptOrder = receiptModalOrderId
+      ? ctx.state.orders.find((o) => o.id === receiptModalOrderId) || null
+      : null;
+    const receiptOrderPayments = receiptOrder
+      ? (ctx.state.salesLogbook || []).filter(
+          (e) => e.orderId === `#${receiptOrder.id}`
+        )
+      : [];
+    const receiptModalHtml = receiptOrder
+      ? `
+      <div id="posReceiptModal" class="jm-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="posReceiptModalTitle">
+        <div class="jm-modal-card jm-receipt-modal">
+          <div class="jm-modal-head">
+            <h3 id="posReceiptModalTitle">Custom Order Receipt &mdash; #${receiptOrder.id}</h3>
+            <button type="button" class="modal-close-btn" id="posCloseReceiptModalBtn" aria-label="Close">&times;</button>
+          </div>
+          <div class="receipt-modal-preview">
+            ${buildOfficialReceiptHtml(receiptOrder, receiptOrderPayments, false)}
+          </div>
+          <div class="jm-modal-actions" style="flex-wrap:wrap;">
+            <button type="button" id="posCopyReceiptSummaryBtn" class="btn btn-light btn-sm">Copy / Share Text</button>
+            <button type="button" id="posDownloadReceiptBtn" class="btn btn-light btn-sm">Save Receipt (.html)</button>
+            <button type="button" id="posPrintReceiptModalBtn" class="btn btn-red btn-sm">Print Receipt</button>
+          </div>
+        </div>
+      </div>
+    `
+      : "";
+
     container.innerHTML = `
-      <div class="page-toolbar">
-        <div class="toolbar-group">
-          <label for="posOrderPicker">Active Order:</label>
-          <select id="posOrderPicker" class="toolbar-select" ${
-            ctx.state.orders.length === 0 ? "disabled" : ""
+      <div class="order-bar-strip">
+        <div class="toolbar-group" style="flex:1;">
+          <label for="posOrderSelect" style="font-size:0.78rem;font-weight:700;color:var(--text-secondary);">Order:</label>
+          <select id="posOrderSelect" class="toolbar-input" style="max-width:300px;" ${
+            orders.length === 0 ? "disabled" : ""
           }>${orderOptions}</select>
         </div>
         <div class="toolbar-group">
           ${
             activeOrder
-              ? `<button type="button" id="posSwitchEditBtn" class="btn ${
+              ? `<button type="button" id="posEditCurrentBtn" class="btn ${
                   formMode === "edit" ? "btn-red" : "btn-light"
-                } btn-sm">
-                  Edit Order #${activeOrder.id}
-                </button>`
+                } btn-sm">Edit #${activeOrder.id}</button>`
               : ""
           }
-          <button type="button" id="posSwitchCreateBtn" class="btn ${
+          <button type="button" id="posNewOrderBtn" class="btn ${
             formMode === "create" ? "btn-red" : "btn-light"
-          } btn-sm">
-            + New Custom Order
-          </button>
+          } btn-sm">+ New Order</button>
         </div>
       </div>
 
-      <div class="control-grid">
+      <div class="control-grid-2">
+        <!-- LEFT: CREATE / EDIT CUSTOM ORDER -->
         <section class="module-card">
           <div class="module-top">
-            <h2>${
-              formMode === "create" || !activeOrder
-                ? "Create Custom Jersey Order"
-                : `Customize Order #${activeOrder.id}`
-            }</h2>
+            <div class="title-with-tip">
+              <h2>${
+                formMode === "edit" && activeOrder
+                  ? `Edit Order #${activeOrder.id}`
+                  : "Create Custom Order"
+              }</h2>
+              ${renderInfoTip("Enter customer details, jersey specs, sizes, discount, and initial payment. Placing an order automatically generates a payment link.")}
+            </div>
             <span class="module-tag tag-red">${
-              formMode === "create" || !activeOrder
-                ? "New Order"
-                : activeOrder.clientName
+              formMode === "edit" ? "Editing" : "New Order"
             }</span>
           </div>
 
-          <form id="posSpecsEditorForm" novalidate>
-            ${
-              (ctx.state.customers || []).length > 0
-                ? `<div class="field">
-                    <label for="posCustomerPicker">Select Existing Customer (Optional — auto-fills name &amp; contact)</label>
-                    <select id="posCustomerPicker">
-                      <option value="">— Type New / Unlisted Customer Below —</option>
-                      ${customerPickerOptions}
-                    </select>
-                  </div>`
-                : ""
-            }
+          <form id="posCreateOrderForm" novalidate>
             <div class="form-grid-2">
               <div class="field">
                 <label for="posClientInput">Customer / Team Name *</label>
                 <input type="text" id="posClientInput" value="${
-                  formMode === "create" || !activeOrder
-                    ? ""
-                    : activeOrder.clientName
-                }" placeholder="Enter customer or team name" required />
+                  draft.clientName
+                }" placeholder="e.g., Cabuyao Eagles" required />
               </div>
               <div class="field">
-                <label for="posClientContactInput">Customer Contact (Phone / Messenger)</label>
-                <input type="text" id="posClientContactInput" value="${
-                  formMode === "create" || !activeOrder
-                    ? ""
-                    : activeOrder.clientContact || ""
-                }" placeholder="e.g., 0917-123-4567 or FB Name" />
+                <label for="posClientContactInput">Philippine Mobile *</label>
+                <input
+                  type="tel"
+                  id="posClientContactInput"
+                  value="${draft.clientContact}"
+                  maxlength="13"
+                  placeholder="${PH_MOBILE_EXAMPLE}"
+                  class="${contactErrorMsg ? "input-error" : ""}"
+                  required
+                />
+                <span id="posClientContactError" class="field-error-text">${contactErrorMsg}</span>
               </div>
             </div>
 
             <div class="form-grid-2">
               <div class="field">
                 <label for="posSublimationSelect">Apparel Package</label>
-                <select id="posSublimationSelect">${subOptions}</select>
+                <select id="posSublimationSelect">${packageOptionsHtml}</select>
               </div>
-              <div class="field">
-                <label for="posAssignedStaffSelect">Assigned Staff (Optional)</label>
-                <select id="posAssignedStaffSelect">
-                  <option value="">— Owner / Unassigned —</option>
-                  ${staffAssignOptions}
-                </select>
-              </div>
-            </div>
-
-            <div class="form-grid-2">
               <div class="field">
                 <label for="posColorwayInput">Colorway / Colors</label>
                 <input type="text" id="posColorwayInput" value="${
-                  formMode === "create" || !activeOrder
-                    ? ""
-                    : activeOrder.colorway
+                  draft.colorway
                 }" placeholder="e.g., Red / Black / Gold" />
-              </div>
-              <div class="field">
-                <label for="posPrintingInput">Printing Method &amp; Preferences</label>
-                <input type="text" id="posPrintingInput" value="${
-                  formMode === "create" || !activeOrder
-                    ? ""
-                    : activeOrder.printingOption
-                }" placeholder="e.g., Full Sublimation + Player Name &amp; Number" />
               </div>
             </div>
 
             <div class="form-grid-2">
               <div class="field">
-                <label for="posDesignDetailsInput">Design Details &amp; Specifications</label>
-                <input type="text" id="posDesignDetailsInput" value="${
-                  formMode === "create" || !activeOrder
-                    ? ""
-                    : activeOrder.designDetails || ""
-                }" placeholder="e.g., V-neck collar, chest crest, back sponsor logo" />
+                <label for="posPrintingInput">Printing Method</label>
+                <input type="text" id="posPrintingInput" value="${
+                  draft.printingOption
+                }" placeholder="e.g., Full Sublimation + Numbers" />
               </div>
               <div class="field">
-                <label for="posOrderNotesInput">Order Notes / Requested Changes</label>
-                <input type="text" id="posOrderNotesInput" value="${
-                  formMode === "create" || !activeOrder
-                    ? ""
-                    : activeOrder.orderNotes || ""
-                }" placeholder="e.g., Rush pickup Friday, jersey #7 captain badge" />
+                <label for="posDesignDetailsInput">Design Specs</label>
+                <input type="text" id="posDesignDetailsInput" value="${
+                  draft.designDetails
+                }" placeholder="e.g., V-neck, chest crest" />
               </div>
             </div>
 
-            <input type="file" id="posTemplateFileInput" accept="image/*" hidden />
+            <div class="field">
+              <label for="posOrderNotesInput">Order Notes</label>
+              <input type="text" id="posOrderNotesInput" value="${
+                draft.orderNotes
+              }" placeholder="Optional pickup date or jersey notes" />
+            </div>
+
             <div class="upload-box">
-              <div class="upload-box-info">
+              <input type="file" id="posTemplateInput" accept="image/jpeg,image/png,image/webp,image/*" hidden />
+              <div class="upload-left">
                 ${
-                  currentTemplateImg
-                    ? `<img src="${currentTemplateImg}" alt="Jersey Template" class="upload-thumb" data-preview-src="${currentTemplateImg}" data-preview-title="Jersey Design Template — ${
-                        formMode === "create" || !activeOrder
-                          ? "New Order"
-                          : `Order #${activeOrder.id}`
-                      }" />`
-                    : `<div class="upload-placeholder-icon" aria-hidden="true">
-                        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                          <path d="M20.38 3.46L16 2a4 4 0 0 1-8 0L3.62 3.46a2 2 0 0 0-1.34 2.23l.58 3.47a1 1 0 0 0 .99.84H6v10c0 1.1.9 2 2 2h8a2 2 0 0 0 2-2V10h2.15a1 1 0 0 0 .99-.84l.58-3.47a2 2 0 0 0-1.34-2.23z"></path>
-                        </svg>
-                      </div>`
+                  draft.jerseyTemplateImage
+                    ? `<img src="${draft.jerseyTemplateImage}" alt="Template" class="upload-thumb" data-preview-src="${draft.jerseyTemplateImage}" data-preview-title="Jersey Template" />`
+                    : `<div class="upload-placeholder-icon">+</div>`
                 }
                 <div class="upload-meta">
                   <span class="upload-title">Jersey Design Template</span>
                   <span class="upload-sub">${
-                    currentTemplateImg
-                      ? currentTemplateName || "Jersey template attached"
-                      : "Upload client's jersey layout or mockup image"
+                    draft.jerseyTemplateName || "Optional mockup (JPG, PNG, WEBP)"
                   }</span>
                 </div>
               </div>
               <div class="upload-actions">
+                <button type="button" class="btn btn-light btn-sm" id="posTriggerTemplateBtn">${
+                  draft.jerseyTemplateImage ? "Replace" : "Upload"
+                }</button>
                 ${
-                  currentTemplateImg
-                    ? `<button type="button" class="btn btn-light btn-sm" data-preview-src="${currentTemplateImg}" data-preview-title="Jersey Design Template">View</button>
-                       <button type="button" class="btn btn-light btn-sm" id="posTriggerTemplateBtn">Replace</button>
-                       <button type="button" class="btn btn-danger-outline btn-sm" id="posRemoveTemplateBtn">Remove</button>`
-                    : `<button type="button" class="btn btn-light btn-sm" id="posTriggerTemplateBtn">+ Upload Template</button>`
+                  draft.jerseyTemplateImage
+                    ? `<button type="button" class="btn btn-danger-outline btn-sm" id="posRemoveTemplateBtn">Remove</button>`
+                    : ""
                 }
               </div>
             </div>
 
             <div class="size-matrix-box">
-              <span class="matrix-title">Size Breakdown (XS – XXL+)</span>
+              <span class="matrix-title">Size Breakdown (XS &ndash; XXL)</span>
               <div class="size-grid">
-                <div class="field"><label>XS</label><input type="number" id="pSizeXS" min="0" value="${s.XS}" /></div>
-                <div class="field"><label>S</label><input type="number" id="pSizeS" min="0" value="${s.S}" /></div>
-                <div class="field"><label>M</label><input type="number" id="pSizeM" min="0" value="${s.M}" /></div>
-                <div class="field"><label>L</label><input type="number" id="pSizeL" min="0" value="${s.L}" /></div>
-                <div class="field"><label>XL</label><input type="number" id="pSizeXL" min="0" value="${s.XL}" /></div>
-                <div class="field"><label>XXL+ (+\u20B150)</label><input type="number" id="pSizeXXL" min="0" value="${s.XXL}" /></div>
+                <div class="field size-cell"><label for="sizeXS">XS</label><input type="number" id="sizeXS" min="0" step="1" inputmode="numeric" value="${s.XS}" /></div>
+                <div class="field size-cell"><label for="sizeS">S</label><input type="number" id="sizeS" min="0" step="1" inputmode="numeric" value="${s.S}" /></div>
+                <div class="field size-cell"><label for="sizeM">M</label><input type="number" id="sizeM" min="0" step="1" inputmode="numeric" value="${s.M}" /></div>
+                <div class="field size-cell"><label for="sizeL">L</label><input type="number" id="sizeL" min="0" step="1" inputmode="numeric" value="${s.L}" /></div>
+                <div class="field size-cell"><label for="sizeXL">XL</label><input type="number" id="sizeXL" min="0" step="1" inputmode="numeric" value="${s.XL}" /></div>
+                <div class="field size-cell"><label for="sizeXXL">XXL</label><input type="number" id="sizeXXL" min="0" step="1" inputmode="numeric" value="${s.XXL}" /></div>
               </div>
             </div>
 
             <div class="form-grid-3">
               <div class="field">
                 <label for="posDiscountInput">Discount (\u20B1)</label>
-                <input type="number" id="posDiscountInput" min="0" step="10" value="${currentDiscount}" placeholder="0" />
+                <input type="number" id="posDiscountInput" min="0" value="${
+                  draft.discountAmount
+                }" />
               </div>
               <div class="field">
-                <label for="posAutoTotalInput">Net Order Total (\u20B1)</label>
-                <input type="number" id="posAutoTotalInput" value="${displayAutoTotal}" readonly style="font-weight:700;color:var(--brand-red);" />
+                <label for="posAutoTotalInput">Net Total (\u20B1)</label>
+                <input type="number" id="posAutoTotalInput" value="${
+                  computed.totalAmount
+                }" readonly style="font-weight:800;color:var(--brand-red);background:var(--bg-subtle);" />
               </div>
-              <div class="field">
-                <label for="posInitialPaidInput">${
-                  formMode === "create" || !activeOrder
-                    ? "Initial Payment / Downpayment (\u20B1)"
-                    : "Total Paid So Far (\u20B1)"
-                }</label>
-                <input type="number" id="posInitialPaidInput" min="0" value="${displayPaid}" ${
-      formMode === "edit" && activeOrder ? "readonly" : ""
-    } />
-              </div>
+              ${
+                formMode === "create"
+                  ? `<div class="field">
+                      <label for="posInitialPayInput">Initial Payment (\u20B1)</label>
+                      <input type="number" id="posInitialPayInput" min="0" value="${draft.initialPayment}" />
+                    </div>`
+                  : `<div class="field">
+                      <label>Already Paid (\u20B1)</label>
+                      <input type="text" value="${formatPeso(
+                        activeOrder?.amountPaid || 0,
+                        true
+                      )}" readonly style="background:var(--bg-subtle);font-weight:700;" />
+                    </div>`
+              }
             </div>
 
             ${
-              formMode === "create" || !activeOrder
-                ? `<div class="form-grid-2">
+              formMode === "create"
+                ? `<div class="${showInitialRefField ? "form-grid-2" : ""}">
                     <div class="field">
-                      <label for="posInitPayMethodSelect">Initial Payment Method</label>
-                      <select id="posInitPayMethodSelect">
-                        <option value="Cash">Cash</option>
-                        <option value="GCash">GCash (Ref # Required if &gt; \u20B10)</option>
-                        <option value="Bank Transfer">Bank Transfer</option>
-                        <option value="Maya">Maya</option>
+                      <label for="posInitialPayMethodSelect">Initial Payment Method</label>
+                      <select id="posInitialPayMethodSelect">
+                        <option value="Cash" ${draft.initialPaymentMethod === "Cash" ? "selected" : ""}>Cash</option>
+                        <option value="GCash" ${draft.initialPaymentMethod === "GCash" ? "selected" : ""}>GCash</option>
+                        <option value="Bank Transfer" ${draft.initialPaymentMethod === "Bank Transfer" ? "selected" : ""}>Bank Transfer</option>
+                        <option value="Maya" ${draft.initialPaymentMethod === "Maya" ? "selected" : ""}>Maya</option>
                       </select>
                     </div>
-                    <div class="field">
-                      <label for="posInitPayRefInput">Initial Payment Reference # (GCash/Bank)</label>
-                      <input type="text" id="posInitPayRefInput" placeholder="Enter GCash/bank ref if paying now" />
-                    </div>
+                    ${
+                      showInitialRefField
+                        ? `<div class="field" id="posInitialRefFieldWrap">
+                            <label for="posInitialPayRefInput">Reference # (${draft.initialPaymentMethod})</label>
+                            <input type="text" id="posInitialPayRefInput" value="${draft.initialPaymentRef}" placeholder="Enter reference number" />
+                          </div>`
+                        : ""
+                    }
                   </div>`
                 : ""
             }
 
-            <div
-              id="posLiveCalcSummary"
-              style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:9px 12px;margin-bottom:12px;border-radius:8px;background:var(--bg-subtle);border:1px solid var(--border-color);font-size:0.79rem;"
-            >
-              <span>
-                <strong>Auto-Calculation:</strong>
-                <span id="posLiveFormulaText" style="color:var(--text-secondary);">${liveFormulaText}</span>
-              </span>
-              <span id="posLiveBalanceText" style="font-weight:700;color:${
-                displayAutoTotal > 0 && displayProjectedBalance === 0
-                  ? "var(--green-text)"
-                  : "var(--brand-red)"
-              };">
-                ${
-                  displayAutoTotal === 0
-                    ? "Enter sizes to calculate"
-                    : displayProjectedBalance === 0
-                    ? "Paid in Full"
-                    : `Remaining Balance: ${formatPeso(
-                        displayProjectedBalance,
-                        true
-                      )}`
-                }
-              </span>
-            </div>
-
-            <div class="module-footer-actions">
-              <button type="submit" class="btn btn-red">
-                ${
-                  formMode === "create" || !activeOrder
-                    ? "Place Custom Order"
-                    : "Save Order Changes"
-                }
-              </button>
+            <div class="calc-summary-strip">
+              <strong id="posCalcFormula">${computed.totalQty} pcs &times; ${formatPeso(
+      currentUnitPrice
+    )} = ${formatPeso(computed.totalAmount, true)}</strong>
+              <button type="submit" class="btn btn-red">${
+                formMode === "edit" ? "Save Order Changes" : "Place Order"
+              }</button>
             </div>
           </form>
         </section>
 
         ${rightPanelHtml}
       </div>
+
+      ${receiptModalHtml}
     `;
   }
 
-  function readSizeInputs(): SizeBreakdown {
-    const num = (id: string) =>
-      Math.max(
-        0,
-        Number(
-          (document.getElementById(id) as HTMLInputElement | null)?.value
-        ) || 0
-      );
-    return {
-      XS: num("pSizeXS"),
-      S: num("pSizeS"),
-      M: num("pSizeM"),
-      L: num("pSizeL"),
-      XL: num("pSizeXL"),
-      XXL: num("pSizeXXL"),
-    };
-  }
-
-  function updateLiveOrderComputation(): void {
-    const subSelect = document.getElementById(
-      "posSublimationSelect"
-    ) as HTMLSelectElement | null;
-    const discountInput = document.getElementById(
-      "posDiscountInput"
-    ) as HTMLInputElement | null;
-    const totalInput = document.getElementById(
-      "posAutoTotalInput"
-    ) as HTMLInputElement | null;
-    const paidInput = document.getElementById(
-      "posInitialPaidInput"
-    ) as HTMLInputElement | null;
-    const formulaEl = document.getElementById("posLiveFormulaText");
-    const balanceEl = document.getElementById("posLiveBalanceText");
-    if (!subSelect || !totalInput) return;
-
-    const sizes = readSizeInputs();
-    const unitPrice = SUBLIMATION_PRICES[subSelect.value] || 800;
-    const rawDiscount = Math.max(0, Number(discountInput?.value) || 0);
-    const { totalQty, discountAmount, totalAmount } = computeOrderTotals(
-      sizes,
-      unitPrice,
-      rawDiscount
-    );
-    totalInput.value = String(totalAmount);
-
-    const paid = Math.max(0, Number(paidInput?.value) || 0);
-    const projectedBalance = Math.max(0, totalAmount - paid);
-    const xxlExtra = sizes.XXL * XXL_SURCHARGE_PER_PIECE;
-
-    if (formulaEl) {
-      formulaEl.textContent = `${totalQty} pcs \u00D7 ${formatPeso(
-        unitPrice
-      )}${
-        xxlExtra > 0 ? ` + ${sizes.XXL} XXL+ (${formatPeso(xxlExtra)})` : ""
-      }${
-        discountAmount > 0
-          ? ` \u2212 Discount (${formatPeso(discountAmount)})`
-          : ""
-      } = ${formatPeso(totalAmount, true)}`;
-    }
-    if (balanceEl) {
-      if (totalAmount === 0) {
-        balanceEl.textContent = "Enter sizes to calculate";
-        balanceEl.style.color = "var(--text-muted)";
-      } else {
-        balanceEl.textContent =
-          projectedBalance === 0
-            ? "Paid in Full"
-            : `Remaining Balance: ${formatPeso(projectedBalance, true)}`;
-        balanceEl.style.color =
-          projectedBalance === 0 ? "var(--green-text)" : "var(--brand-red)";
+  // ---------------- Event Listeners ----------------
+  container?.addEventListener("input", (e) => {
+    const target = e.target as HTMLInputElement;
+    if (target.id === "posClientInput") draft.clientName = target.value;
+    else if (target.id === "posClientContactInput") {
+      const sanitized = sanitizePhMobileInput(target.value);
+      if (sanitized !== target.value) target.value = sanitized;
+      draft.clientContact = sanitized;
+      const check = validatePhMobileNumber(sanitized, true);
+      contactErrorMsg = !sanitized
+        ? ""
+        : check.valid
+        ? ""
+        : check.error || PH_MOBILE_ERROR_MESSAGE;
+      target.classList.toggle("input-error", Boolean(contactErrorMsg));
+      target.classList.toggle("input-valid", check.valid && Boolean(sanitized));
+      const errEl = document.getElementById("posClientContactError");
+      if (errEl) errEl.textContent = contactErrorMsg;
+    } else if (target.id === "posColorwayInput") draft.colorway = target.value;
+    else if (target.id === "posPrintingInput") draft.printingOption = target.value;
+    else if (target.id === "posDesignDetailsInput")
+      draft.designDetails = target.value;
+    else if (target.id === "posOrderNotesInput") draft.orderNotes = target.value;
+    else if (target.id === "posInitialPayInput") {
+      draft.initialPayment = Math.max(0, Number(target.value) || 0);
+    } else if (target.id === "posInitialPayRefInput") {
+      draft.initialPaymentRef = target.value;
+    } else if (target.id === "posDiscountInput") {
+      draft.discountAmount = Math.max(0, Number(target.value) || 0);
+      updateLiveCalculations();
+    } else if (target.id.startsWith("size")) {
+      const key = target.id.replace("size", "") as keyof SizeBreakdown;
+      if (key in draft.sizes) {
+        const raw = target.value.trim();
+        const qty = raw === "" ? 0 : Math.max(0, Math.floor(Number(raw) || 0));
+        draft.sizes[key] = qty;
+        // Strip accidental leading zeros like "01" -> "1" while keeping empty editable
+        if (raw !== "" && raw !== String(qty)) {
+          target.value = String(qty);
+        }
+        updateLiveCalculations();
       }
     }
-  }
+  });
 
-  container?.addEventListener("input", (e) => {
-    const target = e.target as HTMLElement;
-    if (LIVE_CALC_INPUT_IDS.has(target.id)) {
-      updateLiveOrderComputation();
+  container?.addEventListener("focusin", (e) => {
+    const target = e.target as HTMLInputElement;
+    if (
+      target.tagName === "INPUT" &&
+      (target.id.startsWith("size") ||
+        target.id === "posDiscountInput" ||
+        target.id === "posInitialPayInput") &&
+      target.value === "0"
+    ) {
+      target.select();
+    }
+  });
+
+  container?.addEventListener("focusout", (e) => {
+    const target = e.target as HTMLInputElement;
+    if (target.id === "posClientContactInput") {
+      const check = validatePhMobileNumber(target.value, true);
+      if (check.valid && check.normalized) {
+        target.value = check.normalized;
+        draft.clientContact = check.normalized;
+        contactErrorMsg = "";
+        target.classList.remove("input-error");
+        target.classList.add("input-valid");
+        const errEl = document.getElementById("posClientContactError");
+        if (errEl) errEl.textContent = "";
+      }
+    } else if (target.id.startsWith("size") && target.value.trim() === "") {
+      target.value = "0";
     }
   });
 
   container?.addEventListener("change", async (e) => {
-    const target = e.target as HTMLElement;
-    if (LIVE_CALC_INPUT_IDS.has(target.id)) {
-      updateLiveOrderComputation();
-      return;
-    }
-
-    if (target.id === "posCustomerPicker") {
-      const custId = (target as HTMLSelectElement).value;
-      const found = (ctx.state.customers || []).find((c) => c.id === custId);
-      if (found) {
-        const nameInput = document.getElementById(
-          "posClientInput"
-        ) as HTMLInputElement | null;
-        const contactInput = document.getElementById(
-          "posClientContactInput"
-        ) as HTMLInputElement | null;
-        if (nameInput) nameInput.value = found.fullName;
-        if (contactInput && found.contactNumber) {
-          contactInput.value = found.contactNumber;
-        }
+    const target = e.target as HTMLInputElement | HTMLSelectElement;
+    if (target.id === "posOrderSelect") {
+      ctx.state.selectedOrderId = target.value;
+      if (formMode === "edit") {
+        const chosen = getSelectedOrder(ctx.state);
+        draft = chosen ? createDraftFromOrder(chosen) : createBlankDraft();
       }
-      return;
-    }
-
-    if (target.id === "posOrderPicker") {
-      ctx.state.selectedOrderId = (target as HTMLSelectElement).value;
-      formMode = "edit";
       ctx.refreshAll();
       return;
     }
 
-    if (target.id === "posTemplateFileInput") {
+    if (target.id === "posSublimationSelect") {
+      draft.sublimationType = target.value;
+      updateLiveCalculations();
+      return;
+    }
+
+    if (target.id === "posInitialPayMethodSelect") {
+      draft.initialPaymentMethod = target.value as PaymentMethod;
+      if (draft.initialPaymentMethod === "Cash") {
+        draft.initialPaymentRef = "";
+      }
+      render();
+      return;
+    }
+
+    if (target.id === "posPayMethodSelect") {
+      manualPayMethod = target.value as PaymentMethod;
+      render();
+      return;
+    }
+
+    if (target.id === "posTemplateInput") {
       const file = (target as HTMLInputElement).files?.[0];
       if (!file) return;
       try {
-        const compressed = await compressImageFile(file, 900, 0.8);
-        const order = getSelectedOrder(ctx.state);
-        if (formMode === "create" || !order) {
-          draftNewTemplateImg = compressed;
-          draftNewTemplateName = file.name;
-          render();
-          ctx.showToast(`Attached jersey template "${file.name}".`);
-        } else {
-          order.jerseyTemplateImage = compressed;
-          order.jerseyTemplateName = file.name;
-          appendAuditLog(
-            ctx.state,
-            "Orders",
-            `Uploaded jersey design template "${file.name}" for Order #${order.id}.`
-          );
-          ctx.refreshAll();
-          ctx.showToast(
-            `Uploaded jersey template for Order #${order.id} (${order.clientName}).`
-          );
-        }
+        draft.jerseyTemplateImage = await compressImageFile(file, 640, 0.82);
+        draft.jerseyTemplateName = file.name;
+        render();
       } catch (err) {
-        logError("PosSpecsModule", "Failed to compress jersey template image.", err);
-        ctx.showToast("Could not process image file. Please try another photo.");
+        logError("POS", "Failed to compress jersey template.", err);
+        ctx.showToast("Could not load template image.");
       }
     }
   });
 
   container?.addEventListener("click", async (e) => {
     const target = e.target as HTMLElement;
-
-    if (handleImagePreviewClick(target, ctx.openImagePreview)) return;
-
-    if (target.id === "posTriggerTemplateBtn") {
-      (
-        document.getElementById("posTemplateFileInput") as HTMLInputElement | null
-      )?.click();
+    if (handleImagePreviewClick(target, ctx.openImagePreview, "Design Template")) {
       return;
     }
 
-    if (target.id === "posRemoveTemplateBtn") {
-      const order = getSelectedOrder(ctx.state);
-      if (formMode === "create" || !order) {
-        draftNewTemplateImg = undefined;
-        draftNewTemplateName = undefined;
+    if (target.closest("#posNewOrderBtn")) {
+      formMode = "create";
+      draft = createBlankDraft();
+      contactErrorMsg = "";
+      render();
+      return;
+    }
+
+    if (target.closest("#posEditCurrentBtn")) {
+      const active = getSelectedOrder(ctx.state);
+      if (active) {
+        formMode = "edit";
+        draft = createDraftFromOrder(active);
+        contactErrorMsg = "";
         render();
-      } else {
-        order.jerseyTemplateImage = undefined;
-        order.jerseyTemplateName = undefined;
-        ctx.refreshAll();
-        ctx.showToast(`Removed jersey template from Order #${order.id}.`);
       }
       return;
     }
 
-    if (target.id === "posCopyStorePayLinkBtn") {
-      const url = (ctx.state.storePaymentLink || "").trim();
+    if (target.closest("#posTriggerTemplateBtn")) {
+      document.getElementById("posTemplateInput")?.click();
+      return;
+    }
+
+    if (target.closest("#posRemoveTemplateBtn")) {
+      draft.jerseyTemplateImage = undefined;
+      draft.jerseyTemplateName = undefined;
+      render();
+      return;
+    }
+
+    if (target.closest("#posGenerateReceiptBtn")) {
+      const active = getSelectedOrder(ctx.state);
+      if (!active) return;
+      receiptModalOrderId = active.id;
+      render();
+      return;
+    }
+
+    if (
+      target.closest("#posCloseReceiptModalBtn") ||
+      target.id === "posReceiptModal"
+    ) {
+      receiptModalOrderId = null;
+      render();
+      return;
+    }
+
+    if (target.closest("#posPrintReceiptModalBtn")) {
+      const ord = ctx.state.orders.find((o) => o.id === receiptModalOrderId);
+      if (!ord) return;
+      const pays = (ctx.state.salesLogbook || []).filter(
+        (p) => p.orderId === `#${ord.id}`
+      );
+      ctx.printHtml(buildOfficialReceiptHtml(ord, pays, false));
+      return;
+    }
+
+    if (target.closest("#posDownloadReceiptBtn")) {
+      const ord = ctx.state.orders.find((o) => o.id === receiptModalOrderId);
+      if (!ord) return;
+      const pays = (ctx.state.salesLogbook || []).filter(
+        (p) => p.orderId === `#${ord.id}`
+      );
+      const htmlDoc = buildOfficialReceiptHtml(ord, pays, true);
+      const blob = new Blob([htmlDoc], { type: "text/html;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `JM-Maker-Receipt-Order-${ord.id}.html`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      ctx.showToast(`Receipt saved for Order #${ord.id}.`);
+      return;
+    }
+
+    if (target.closest("#posCopyReceiptSummaryBtn")) {
+      const ord = ctx.state.orders.find((o) => o.id === receiptModalOrderId);
+      if (!ord) return;
+      const bal = Math.max(0, ord.totalAmount - ord.amountPaid);
+      const status =
+        ord.totalAmount > 0 && ord.amountPaid >= ord.totalAmount
+          ? "PAID"
+          : `TO PAY (${formatPeso(bal, true)})`;
+      const summary = [
+        `JM MAKER SPORTSWEAR — OFFICIAL RECEIPT`,
+        `Order #${ord.id} | Customer: ${ord.clientName}`,
+        `Item: ${ord.sublimationType} (${ord.totalQty} pcs: ${formatSizeSummary(ord.sizes)})`,
+        `Total: ${formatPeso(ord.totalAmount, true)} | Paid: ${formatPeso(ord.amountPaid, true)}`,
+        `Remaining Balance: ${formatPeso(bal, true)} | Status: ${status}`,
+        `Date: ${ord.createdAt}`,
+      ].join("\n");
+      const ok = await copyToClipboard(summary);
+      ctx.showToast(ok ? "Receipt summary copied to clipboard." : "Unable to copy.");
+      return;
+    }
+
+    if (target.closest("#posCopyAutoLinkBtn")) {
+      const active = getSelectedOrder(ctx.state);
+      if (!active) return;
+      const url = ensureAutoLinkForOrder(active);
       if (url) {
-        await copyToClipboard(url);
-        ctx.showToast("Store customer payment link copied to clipboard!");
+        const ok = await copyToClipboard(url);
+        ctx.showToast(
+          ok
+            ? `Payment link copied for Order #${active.id}.`
+            : "Could not copy link."
+        );
       }
       return;
     }
 
-    if (target.id === "posConfigurePayLinkBtn") {
-      ctx.navigateTo("payment-proofs", getSelectedOrder(ctx.state)?.id);
+    if (target.closest("#posGenAutoLinkBtn")) {
+      const active = getSelectedOrder(ctx.state);
+      if (!active) return;
+      const url = ensureAutoLinkForOrder(active);
+      if (url) {
+        ctx.refreshAll();
+        ctx.showToast(`Payment link generated for Order #${active.id}.`);
+      }
       return;
     }
 
-    if (target.id === "posGoPaymentProofsBtn") {
-      ctx.navigateTo("payment-proofs", getSelectedOrder(ctx.state)?.id);
-      return;
-    }
-
-    if (target.id === "posOpenFulfillmentBtn") {
+    if (target.closest("#posGoFulfillmentBtn")) {
       ctx.navigateTo("workflow", getSelectedOrder(ctx.state)?.id);
       return;
     }
 
-    if (target.id === "posQuickGenerateLinkBtn") {
-      const order = getSelectedOrder(ctx.state);
-      if (!order) return;
-      const remaining = Math.max(0, order.totalAmount - order.amountPaid);
-      const res = paymentAdapter.createVerificationLink(
-        ctx.state,
-        getOwnerSession(),
-        {
-          orderId: order.id,
-          buyerName: order.clientName,
-          expectedAmount: remaining > 0 ? remaining : order.totalAmount,
-          expiresInDays: 7,
-        }
-      );
-      if (!res.success || !res.data) {
-        ctx.showToast(res.error || "Could not generate payment link.");
-        return;
-      }
-      const shareUrl = paymentAdapter.buildVerificationUrl(res.data.token);
-      await copyToClipboard(shareUrl);
-      ctx.refreshAll();
-      ctx.showToast(
-        `Generated & copied buyer payment link for Order #${order.id} (${order.clientName})!`
-      );
-      return;
-    }
-
-    const quickCopyBtn = target.closest(
-      "[data-copy-order-token]"
-    ) as HTMLElement | null;
-    if (quickCopyBtn) {
-      const token = quickCopyBtn.getAttribute("data-copy-order-token") || "";
-      if (token) {
-        await copyToClipboard(paymentAdapter.buildVerificationUrl(token));
-        ctx.showToast("Buyer payment verification link copied to clipboard!");
-      }
-      return;
-    }
-
-    if (target.id === "posSwitchEditBtn") {
-      if (getSelectedOrder(ctx.state)) {
-        formMode = "edit";
-        render();
-      }
-    } else if (target.id === "posSwitchCreateBtn") {
-      formMode = "create";
-      render();
-    } else if (target.id === "posOpenLogbookBtn") {
-      ctx.navigateTo("sales-logbook");
-    } else if (target.id === "posPrintReceiptBtn") {
-      const order = getSelectedOrder(ctx.state);
-      if (!order) return;
-      const bal = Math.max(0, order.totalAmount - order.amountPaid);
-      const disc = Math.max(0, Number(order.discountAmount) || 0);
-      const grossSubtotal = order.totalAmount + disc;
-      appendAuditLog(
-        ctx.state,
-        "Checkout",
-        `Printed order invoice for Order #${order.id} (${order.clientName}).`,
-        { actionType: "payment", relatedOrderId: order.id }
-      );
-      ctx.refreshAll();
-      ctx.printHtml(`
-        <div class="print-box">
-          <div class="print-header">
-            <h2>JM MAKER SPORTSWEAR</h2>
-            <p>Official Order Invoice &amp; Payment Receipt</p>
-          </div>
-          <p><strong>Order ID:</strong> #${order.id}</p>
-          <p><strong>Customer:</strong> ${order.clientName}</p>
-          ${
-            order.clientContact
-              ? `<p><strong>Contact Info:</strong> ${order.clientContact}</p>`
-              : ""
-          }
-          <p><strong>Date Issued:</strong> ${new Date().toLocaleString()}</p>
-          <table class="print-table">
-            <thead>
-              <tr><th>Item &amp; Customization</th><th>Sizes</th><th>Qty</th><th>Subtotal</th></tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>${order.sublimationType}<br/><small>${order.colorway} &bull; ${
-        order.printingOption
-      }</small></td>
-                <td>${formatSizeSummary(order.sizes)}</td>
-                <td>${order.totalQty} pcs</td>
-                <td>${formatPeso(grossSubtotal, true)}</td>
-              </tr>
-            </tbody>
-          </table>
-          ${
-            disc > 0
-              ? `<p><strong>Discount Applied:</strong> &minus;${formatPeso(
-                  disc,
-                  true
-                )}</p>`
-              : ""
-          }
-          <p><strong>Net Order Total:</strong> ${formatPeso(
-            order.totalAmount,
-            true
-          )}</p>
-          <p><strong>Amount Paid:</strong> ${formatPeso(
-            order.amountPaid,
-            true
-          )}</p>
-          <p><strong>Balance Due:</strong> ${formatPeso(bal, true)}</p>
-          <p><strong>Payment Status:</strong> ${computeOrderPaymentStatus(
-            order.totalAmount,
-            order.amountPaid
-          )}</p>
-          ${
-            ctx.state.storePaymentLink
-              ? `<p style="margin-top:8px;"><strong>Customer Payment Link:</strong> ${ctx.state.storePaymentLink}</p>`
-              : ""
-          }
-        </div>
-      `);
+    if (target.closest("#posGoPaymentsBtn")) {
+      ctx.navigateTo("payment-proofs", getSelectedOrder(ctx.state)?.id);
     }
   });
 
-  container?.addEventListener("submit", (e) => {
+  container?.addEventListener("submit", async (e) => {
     const form = e.target as HTMLFormElement;
 
+    // 1. Record Manual Order Payment
     if (form.id === "posRecordPaymentForm") {
       e.preventDefault();
-      const activeOrder = getSelectedOrder(ctx.state);
-      if (!activeOrder) return;
+      const active = getSelectedOrder(ctx.state);
+      if (!active) return;
 
       const amount = Number(
-        (document.getElementById("posPayAmountInput") as HTMLInputElement)
-          ?.value || 0
+        (document.getElementById("posPayAmountInput") as HTMLInputElement | null)
+          ?.value || "0"
       );
-      const paymentMethod = (
-        (document.getElementById("posPayMethodSelect") as HTMLSelectElement)
+      const method = (
+        (document.getElementById("posPayMethodSelect") as HTMLSelectElement | null)
           ?.value || "Cash"
       ) as PaymentMethod;
       const paymentDate =
-        (document.getElementById("posPayDateInput") as HTMLInputElement)
+        (document.getElementById("posPayDateInput") as HTMLInputElement | null)
           ?.value || getTodayIsoDate();
-      const referenceNumber =
-        (document.getElementById("posPayRefInput") as HTMLInputElement)
-          ?.value || "";
+      const refNum =
+        method === "Cash"
+          ? ""
+          : (document.getElementById("posPayRefInput") as HTMLInputElement | null)
+              ?.value || "";
       const remarks =
-        (document.getElementById("posPayRemarksInput") as HTMLInputElement)
+        (document.getElementById("posPayRemarksInput") as HTMLInputElement | null)
           ?.value || "";
 
-      const res = recordManualOrderPayment(ctx.state, {
-        orderId: activeOrder.id,
+      const confirmed = await ctx.confirmAction({
+        title: "Record Payment",
+        message: `Are you sure you want to record a ${method} payment of ${formatPeso(
+          amount,
+          true
+        )} for Order #${active.id}?`,
+        confirmLabel: "Confirm",
+      });
+      if (!confirmed) return;
+
+      const result = recordManualOrderPayment(ctx.state, {
+        orderId: active.id,
         amount,
-        paymentMethod,
-        referenceNumber,
+        paymentMethod: method,
+        referenceNumber: refNum,
         paymentDate,
         remarks,
       });
 
-      if (!res.success || !res.entry) {
-        ctx.showToast(res.error || "Could not record payment.");
+      if (!result.success) {
+        ctx.showToast(result.error || "Unable to record payment.");
         return;
       }
 
       ctx.refreshAll();
       ctx.showToast(
-        `Recorded ${res.entry.paymentType} of ${formatPeso(
-          amount,
-          true
-        )} via ${paymentMethod} — Status: ${res.paymentStatus}.`
+        `Payment recorded (${formatPeso(amount, true)}). Status: ${
+          result.paymentStatus === "Fully Paid" ? "PAID" : "TO PAY"
+        }.`
       );
       return;
     }
 
-    if (form.id !== "posSpecsEditorForm") return;
+    // 2. Place New Custom Order OR Update Existing Order
+    if (form.id !== "posCreateOrderForm") return;
     e.preventDefault();
 
-    const selectedCustomerId =
-      (document.getElementById("posCustomerPicker") as HTMLSelectElement | null)
-        ?.value || undefined;
-    const clientName = (
-      document.getElementById("posClientInput") as HTMLInputElement
-    ).value.trim();
-    const clientContact = (
-      (document.getElementById("posClientContactInput") as HTMLInputElement | null)
-        ?.value || ""
-    ).trim();
-    const sublimationType = (
-      document.getElementById("posSublimationSelect") as HTMLSelectElement
-    ).value;
-    const assignedStaffId =
-      (document.getElementById("posAssignedStaffSelect") as HTMLSelectElement | null)
-        ?.value || undefined;
-    const colorway =
-      (
-        document.getElementById("posColorwayInput") as HTMLInputElement
-      ).value.trim() || "Standard Colorway";
-    const printingOption =
-      (
-        document.getElementById("posPrintingInput") as HTMLInputElement
-      ).value.trim() || "Full Sublimation";
-    const designDetails = (
-      (document.getElementById("posDesignDetailsInput") as HTMLInputElement | null)
-        ?.value || ""
-    ).trim();
-    const orderNotes = (
-      (document.getElementById("posOrderNotesInput") as HTMLInputElement | null)
-        ?.value || ""
-    ).trim();
-    const rawDiscount = Math.max(
-      0,
-      Number(
-        (document.getElementById("posDiscountInput") as HTMLInputElement | null)
-          ?.value
-      ) || 0
-    );
-    const sizes = readSizeInputs();
-    const unitPrice = SUBLIMATION_PRICES[sublimationType] || 800;
-    const computed = computeOrderTotals(sizes, unitPrice, rawDiscount);
-
-    if (!clientName || computed.totalQty <= 0) {
-      ctx.showToast(
-        "Please enter a Customer / Team Name and at least 1 jersey size."
-      );
+    const clientName = draft.clientName.trim();
+    if (!clientName) {
+      ctx.showToast("Please enter the customer / team name.");
       return;
     }
 
-    const linkedCustomer = findOrCreateCustomer(ctx.state, {
-      customerId: selectedCustomerId,
-      fullName: clientName,
-      contactNumber: clientContact,
+    // Strict Philippine +63 mobile number validation (Requirement 16)
+    const phoneCheck = validatePhMobileNumber(draft.clientContact, true);
+    if (!phoneCheck.valid) {
+      contactErrorMsg = phoneCheck.error || PH_MOBILE_ERROR_MESSAGE;
+      render();
+      ctx.showToast(contactErrorMsg);
+      return;
+    }
+    contactErrorMsg = "";
+    const validPhone = phoneCheck.normalized;
+
+    const unitPrice = SUBLIMATION_PRICES[draft.sublimationType] || 800;
+    const computed = computeOrderTotals(
+      draft.sizes,
+      unitPrice,
+      draft.discountAmount
+    );
+    if (computed.totalQty < 1) {
+      ctx.showToast("Enter at least 1 jersey piece in the size breakdown.");
+      return;
+    }
+
+    if (formMode === "edit") {
+      const existing = getSelectedOrder(ctx.state);
+      if (!existing) return;
+      if (computed.totalAmount < existing.amountPaid) {
+        ctx.showToast(
+          `Order total cannot be lower than already paid amount (${formatPeso(
+            existing.amountPaid,
+            true
+          )}).`
+        );
+        return;
+      }
+
+      const confirmed = await ctx.confirmAction({
+        title: "Update Custom Order",
+        message: `Are you sure you want to save updates to Order #${existing.id} (${clientName})?`,
+        confirmLabel: "Confirm",
+      });
+      if (!confirmed) return;
+
+      existing.clientName = clientName;
+      existing.clientContact = validPhone;
+      existing.sublimationType = draft.sublimationType;
+      existing.designDetails = draft.designDetails.trim();
+      existing.colorway = draft.colorway.trim() || "Standard Colorway";
+      existing.printingOption = draft.printingOption.trim() || "Full Sublimation";
+      existing.orderNotes = draft.orderNotes.trim();
+      existing.unitPrice = unitPrice;
+      existing.sizes = { ...draft.sizes };
+      existing.totalQty = computed.totalQty;
+      existing.discountAmount = computed.discountAmount;
+      existing.totalAmount = computed.totalAmount;
+      existing.jerseyTemplateImage = draft.jerseyTemplateImage;
+      existing.jerseyTemplateName = draft.jerseyTemplateName;
+
+      appendAuditLog(
+        ctx.state,
+        "POS",
+        `Updated Order #${existing.id} (${clientName}).`,
+        {
+          actionType: "order_update",
+          relatedOrderId: existing.id,
+          recordAffected: `Order #${existing.id}`,
+        }
+      );
+
+      formMode = "create";
+      draft = createBlankDraft();
+      ctx.refreshAll();
+      ctx.showToast(`Order #${existing.id} updated.`);
+      return;
+    }
+
+    // Validate Initial Payment on New Order
+    const initPay = Math.min(
+      computed.totalAmount,
+      Math.max(0, Number(draft.initialPayment) || 0)
+    );
+    const payMethod: PaymentMethod = draft.initialPaymentMethod || "Cash";
+    const normRef =
+      payMethod === "Cash" ? "" : normalizePaymentRef(draft.initialPaymentRef);
+
+    if (initPay > 0 && payMethod === "GCash" && normRef.length < 4) {
+      ctx.showToast("Enter the GCash reference number for initial GCash payment.");
+      return;
+    }
+    if (normRef && hasDuplicatePaymentReference(ctx.state, normRef)) {
+      ctx.showToast(`Duplicate reference number "${normRef}" already exists.`);
+      return;
+    }
+
+    // Confirmation Pop-Up (Requirement 14)
+    const confirmed = await ctx.confirmAction({
+      title: "Place Custom Order",
+      message: `Are you sure you want to place this order for ${clientName} (${
+        computed.totalQty
+      } pcs, ${formatPeso(computed.totalAmount, true)})?`,
+      confirmLabel: "Confirm",
+    });
+    if (!confirmed) return;
+
+    const newId = generateNextFourDigitOrderId(ctx.state);
+    const newOrder: CustomOrder = {
+      id: newId,
+      clientName,
+      clientContact: validPhone,
+      sublimationType: draft.sublimationType,
+      designDetails: draft.designDetails.trim(),
+      colorway: draft.colorway.trim() || "Standard Colorway",
+      printingOption: draft.printingOption.trim() || "Full Sublimation",
+      orderNotes: draft.orderNotes.trim(),
+      unitPrice,
+      sizes: { ...draft.sizes },
+      totalQty: computed.totalQty,
+      discountAmount: computed.discountAmount,
+      totalAmount: computed.totalAmount,
+      amountPaid: initPay,
+      stage: "Order Received",
+      specsVerified: false,
+      fulfillmentChecklist: createEmptyFulfillmentChecklist(),
+      fulfillmentEditHistory: [],
+      createdAt: getTodayIsoDate(),
+      jerseyTemplateImage: draft.jerseyTemplateImage,
+      jerseyTemplateName: draft.jerseyTemplateName,
+    };
+
+    ctx.state.orders.unshift(newOrder);
+    ctx.state.selectedOrderId = newOrder.id;
+
+    if (initPay > 0) {
+      const remBal = Math.max(0, computed.totalAmount - initPay);
+      const payType: LogbookPaymentType =
+        remBal === 0 ? "Full Payment" : "Downpayment";
+      appendLogbookEntry(ctx.state, {
+        orderId: `#${newOrder.id}`,
+        clientName: newOrder.clientName,
+        particulars: `${newOrder.sublimationType} (${formatSizeSummary(
+          newOrder.sizes
+        )})`,
+        qty: newOrder.totalQty,
+        unitPrice: newOrder.unitPrice,
+        paymentType: payType,
+        paymentMethod: payMethod,
+        referenceNumber: normRef || undefined,
+        amountPaid: initPay,
+        balanceRemaining: remBal,
+        remarks: `${payType} via ${payMethod}`,
+      });
+    }
+
+    // Automatically generate tokenized payment link for this custom order (Requirement 9)
+    ensureAutoLinkForOrder(newOrder);
+
+    pushNotification(ctx.state, {
+      title: `New Order #${newOrder.id}`,
+      message: `${newOrder.clientName} (${newOrder.totalQty} pcs • ${formatPeso(
+        newOrder.totalAmount,
+        true
+      )}) placed.`,
+      category: "Orders & Payments",
+      severity: "info",
+      targetPage: "workflow",
+      linkedOrderId: newOrder.id,
     });
 
-    const activeOrder = getSelectedOrder(ctx.state);
-    if (formMode === "create" || !activeOrder) {
-      const nextId = generateNextFourDigitOrderId(ctx.state);
-      const rawDeposit = Math.max(
-        0,
-        Number(
-          (
-            document.getElementById("posInitialPaidInput") as HTMLInputElement
-          )?.value
-        ) || 0
-      );
-      if (rawDeposit > computed.totalAmount) {
-        ctx.showToast(
-          `Initial payment (${formatPeso(
-            rawDeposit,
-            true
-          )}) cannot exceed Net Order Total (${formatPeso(
-            computed.totalAmount,
-            true
-          )}).`
-        );
-        return;
+    appendAuditLog(
+      ctx.state,
+      "Orders",
+      `Placed Order #${newOrder.id} for ${newOrder.clientName} at ${formatTimeNow()}.`,
+      {
+        actionType: "order_update",
+        relatedOrderId: newOrder.id,
+        recordAffected: `Order #${newOrder.id}`,
       }
+    );
 
-      const initPayMethod = (
-        (
-          document.getElementById(
-            "posInitPayMethodSelect"
-          ) as HTMLSelectElement | null
-        )?.value || "Cash"
-      ) as PaymentMethod;
-      const initPayRef = normalizePaymentRef(
-        (
-          document.getElementById(
-            "posInitPayRefInput"
-          ) as HTMLInputElement | null
-        )?.value || ""
-      );
-
-      if (rawDeposit > 0 && initPayMethod === "GCash" && initPayRef.length < 4) {
-        ctx.showToast(
-          "Please enter the customer's GCash reference number (min. 4 characters) for a GCash deposit."
-        );
-        return;
-      }
-      if (rawDeposit > 0 && initPayRef && hasDuplicatePaymentReference(ctx.state, initPayRef)) {
-        ctx.showToast(
-          `Duplicate payment reference number "${initPayRef}" has already been recorded.`
-        );
-        return;
-      }
-
-      const downpayment = Math.min(computed.totalAmount, rawDeposit);
-      const newOrder: CustomOrder = {
-        id: nextId,
-        customerId: linkedCustomer?.id,
-        clientName,
-        clientContact,
-        sublimationType,
-        designDetails,
-        colorway,
-        printingOption,
-        orderNotes,
-        unitPrice,
-        sizes,
-        totalQty: computed.totalQty,
-        discountAmount: computed.discountAmount,
-        totalAmount: computed.totalAmount,
-        amountPaid: downpayment,
-        stage: "Order Received",
-        specsVerified: false,
-        fulfillmentChecklist: createEmptyFulfillmentChecklist(),
-        assignedStaffId,
-        createdAt: getTodayIsoDate(),
-        jerseyTemplateImage: draftNewTemplateImg,
-        jerseyTemplateName: draftNewTemplateName,
-      };
-      ctx.state.orders.unshift(newOrder);
-      ctx.state.selectedOrderId = newOrder.id;
-      draftNewTemplateImg = undefined;
-      draftNewTemplateName = undefined;
-
-      if (downpayment > 0) {
-        const bal = Math.max(0, newOrder.totalAmount - downpayment);
-        appendLogbookEntry(ctx.state, {
-          orderId: `#${newOrder.id}`,
-          customerId: linkedCustomer?.id,
-          clientName: newOrder.clientName,
-          particulars: `${newOrder.sublimationType} (${formatSizeSummary(
-            newOrder.sizes
-          )})`,
-          qty: newOrder.totalQty,
-          unitPrice: newOrder.unitPrice,
-          paymentType: bal === 0 ? "Full Payment" : "Downpayment",
-          paymentMethod: initPayMethod,
-          referenceNumber: initPayRef || undefined,
-          amountPaid: downpayment,
-          balanceRemaining: bal,
-          remarks:
-            computed.discountAmount > 0
-              ? `Initial ${initPayMethod} deposit (Discount: ${formatPeso(
-                  computed.discountAmount
-                )})`
-              : `Initial ${initPayMethod} deposit on order creation`,
-        });
-      }
-
-      pushNotification(ctx.state, {
-        title: `New Order Placed — Order #${newOrder.id}`,
-        message: `${newOrder.clientName} (${newOrder.totalQty} pcs) is ready for Step 1: Order Received.`,
-        category: "Orders & Payments",
-        severity: "info",
-        targetPage: "workflow",
-        linkedOrderId: newOrder.id,
-      });
-
-      appendAuditLog(
-        ctx.state,
-        "Orders",
-        `Created Order #${newOrder.id} (${newOrder.clientName}) — ${
-          newOrder.totalQty
-        } pcs, Net Total: ${formatPeso(newOrder.totalAmount, true)}${
-          computed.discountAmount > 0
-            ? ` (Discount: ${formatPeso(computed.discountAmount)})`
-            : ""
-        }.`,
-        {
-          actionType: "order_update",
-          relatedOrderId: newOrder.id,
-          staffMemberId: assignedStaffId,
-          recordAffected: `Order #${newOrder.id}`,
-          updatedValue: `${newOrder.totalQty} pcs | Total ${formatPeso(
-            newOrder.totalAmount,
-            true
-          )} | ${computeOrderPaymentStatus(
-            newOrder.totalAmount,
-            newOrder.amountPaid
-          )}`,
-        }
-      );
-      formMode = "edit";
-      ctx.refreshAll();
-      ctx.showToast(
-        `Order #${newOrder.id} (${newOrder.clientName}) placed successfully.`
-      );
-    } else {
-      if (computed.totalAmount < activeOrder.amountPaid) {
-        ctx.showToast(
-          `Cannot lower Order Total (${formatPeso(
-            computed.totalAmount,
-            true
-          )}) below Amount Already Paid (${formatPeso(
-            activeOrder.amountPaid,
-            true
-          )}).`
-        );
-        return;
-      }
-
-      const prevSnapshot = `${activeOrder.totalQty} pcs (${formatSizeSummary(
-        activeOrder.sizes
-      )}) | ${activeOrder.colorway} | Total ${formatPeso(
-        activeOrder.totalAmount,
-        true
-      )}`;
-
-      activeOrder.customerId = linkedCustomer?.id || activeOrder.customerId;
-      activeOrder.clientName = clientName;
-      activeOrder.clientContact = clientContact;
-      activeOrder.sublimationType = sublimationType;
-      activeOrder.designDetails = designDetails;
-      activeOrder.colorway = colorway;
-      activeOrder.printingOption = printingOption;
-      activeOrder.orderNotes = orderNotes;
-      activeOrder.unitPrice = unitPrice;
-      activeOrder.sizes = sizes;
-      activeOrder.totalQty = computed.totalQty;
-      activeOrder.discountAmount = computed.discountAmount;
-      activeOrder.totalAmount = computed.totalAmount;
-      activeOrder.assignedStaffId = assignedStaffId;
-
-      const newBal = Math.max(
-        0,
-        activeOrder.totalAmount - activeOrder.amountPaid
-      );
-      (ctx.state.paymentVerificationLinks || []).forEach((lnk) => {
-        if (lnk.orderId === activeOrder.id && lnk.status === "Active") {
-          lnk.buyerName = activeOrder.clientName;
-          lnk.orderLabel = `Order #${activeOrder.id} — ${activeOrder.clientName}`;
-          lnk.expectedAmount = newBal > 0 ? newBal : activeOrder.totalAmount;
-        }
-      });
-
-      syncCustomOrderInventory(ctx.state, activeOrder);
-      appendAuditLog(
-        ctx.state,
-        "Orders",
-        `Updated customization details for Order #${activeOrder.id} (${
-          activeOrder.clientName
-        }) — Net Total: ${formatPeso(activeOrder.totalAmount, true)}${
-          computed.discountAmount > 0
-            ? ` (Discount: ${formatPeso(computed.discountAmount)})`
-            : ""
-        }.`,
-        {
-          actionType: "order_update",
-          relatedOrderId: activeOrder.id,
-          staffMemberId: assignedStaffId,
-          recordAffected: `Order #${activeOrder.id}`,
-          previousValue: prevSnapshot,
-          updatedValue: `${activeOrder.totalQty} pcs (${formatSizeSummary(
-            activeOrder.sizes
-          )}) | ${activeOrder.colorway} | Total ${formatPeso(
-            activeOrder.totalAmount,
-            true
-          )}`,
-        }
-      );
-      ctx.refreshAll();
-      ctx.showToast(
-        `Saved changes for Order #${activeOrder.id} (${formatPeso(
-          activeOrder.totalAmount,
-          true
-        )}).`
-      );
-    }
+    draft = createBlankDraft();
+    ctx.refreshAll();
+    ctx.showToast(
+      `Order #${newOrder.id} placed and payment link auto-generated!`
+    );
   });
 
   return { render };

@@ -31,8 +31,8 @@ export const WORKFLOW_STAGES: WorkflowStage[] = [
   "Ready for Release",
 ];
 
-/** Per-piece surcharge added for XXL+ custom jerseys */
-export const XXL_SURCHARGE_PER_PIECE = 50;
+/** Per-piece surcharge for XXL custom jerseys (removed per adviser overhaul) */
+export const XXL_SURCHARGE_PER_PIECE = 0;
 
 /** Default low-stock threshold for Finished Goods Inventory */
 export const DEFAULT_LOW_STOCK_THRESHOLD = 10;

@@ -1,145 +1,102 @@
 // ============================================================================
 // JM MAKER SPORTSWEAR — NOTIFICATIONS & STORE ALERTS MODULE
-// Displays centralized store alerts, syncs sidebar/topbar unread badges,
-// filters by category, and links directly to affected pages or orders.
+// Clean, compact alert center paired with the upper-right hover/tap preview.
 // ============================================================================
 
-import type { PageId } from "../types/system.types";
+import type { NotificationCategory, PageId } from "../types/system.types";
+import { renderInfoTip } from "../utils/infoTip";
 import type { ModuleContext } from "./moduleTypes";
+
+type NotifFilter = "ALL" | "UNREAD" | NotificationCategory;
 
 export function initNotificationsModule(ctx: ModuleContext): {
   render: () => void;
 } {
   const container = document.getElementById("notificationsPageContent");
-  let activeCategory = "ALL";
-
-  function updateBellBadges(): void {
-    const unreadCount = ctx.state.notifications.filter((n) => !n.read).length;
-    const topBadge = document.getElementById("topbarNotifBadge");
-    const navBadge = document.getElementById("navNotifBadge");
-
-    if (topBadge) {
-      topBadge.textContent = String(unreadCount);
-      topBadge.hidden = unreadCount === 0;
-    }
-    if (navBadge) {
-      navBadge.textContent = String(unreadCount);
-      navBadge.hidden = unreadCount === 0;
-    }
-  }
+  let activeFilter: NotifFilter = "ALL";
 
   function render(): void {
-    updateBellBadges();
     if (!container) return;
+    const all = ctx.state.notifications || [];
+    const unreadCount = all.filter((n) => !n.read).length;
 
-    const unreadCount = ctx.state.notifications.filter((n) => !n.read).length;
-
-    const filtered = ctx.state.notifications.filter((n) => {
-      if (activeCategory === "ALL") return true;
-      if (activeCategory === "UNREAD") return !n.read;
-      return n.category === activeCategory;
+    const filtered = all.filter((n) => {
+      if (activeFilter === "ALL") return true;
+      if (activeFilter === "UNREAD") return !n.read;
+      return n.category === activeFilter;
     });
 
-    const cardsHtml =
+    const itemsHtml =
       filtered.length > 0
         ? filtered
-            .map((n) => {
-              let sevBadge = "tag-blue";
-              if (n.severity === "urgent") sevBadge = "tag-red";
-              if (n.severity === "warning") sevBadge = "tag-amber";
-              if (n.severity === "success") sevBadge = "tag-green";
-
-              return `
-                <article class="notif-card ${
-                  n.read ? "notif-read" : "notif-unread"
-                }">
-                  <div class="notif-main">
-                    <div class="notif-meta-row">
-                      <span class="module-tag ${sevBadge}">${n.category}</span>
-                      <span class="notif-time">${n.timestamp}</span>
-                      ${
-                        !n.read
-                          ? `<span class="unread-pill">NEW</span>`
-                          : `<span style="font-size:0.72rem;color:var(--text-muted);">Read</span>`
-                      }
-                    </div>
-                    <h3 class="notif-title">${n.title}</h3>
-                    <p class="notif-desc">${n.message}</p>
+            .map(
+              (n) => `
+              <div class="notif-card ${n.read ? "is-read" : "is-unread"}">
+                <div class="notif-card-main">
+                  <div class="notif-card-meta">
+                    <span class="module-tag ${
+                      n.severity === "urgent"
+                        ? "tag-red"
+                        : n.severity === "success"
+                        ? "tag-green"
+                        : "tag-blue"
+                    }">${n.category}</span>
+                    <small style="color:var(--text-muted);">${n.timestamp}</small>
+                    ${!n.read ? `<span class="status-pill status-pending">Unread</span>` : ""}
                   </div>
-                  <div class="notif-actions">
-                    <button
-                      type="button"
-                      class="btn btn-red btn-sm"
-                      data-notif-open="${n.id}"
-                      data-target-page="${n.targetPage}"
-                      data-order-id="${n.linkedOrderId || ""}"
-                    >
-                      View &rarr;
-                    </button>
-                    ${
-                      !n.read
-                        ? `<button type="button" class="btn btn-light btn-sm" data-notif-read="${n.id}">Mark Read</button>`
-                        : ""
-                    }
-                  </div>
-                </article>
-              `;
-            })
+                  <strong>${n.title}</strong>
+                  <p>${n.message}</p>
+                </div>
+                <div class="notif-card-actions">
+                  <button type="button" class="btn btn-red btn-sm" data-open-notif-id="${n.id}" data-open-target="${n.targetPage}" data-open-order="${n.linkedOrderId || ""}">
+                    View &rarr;
+                  </button>
+                </div>
+              </div>
+            `
+            )
             .join("")
-        : `<div class="module-card">
-            <div class="empty-state-panel">
-              <p class="empty-state-title">No notifications yet</p>
-              <p class="empty-state-desc">Store alerts for custom orders, fulfillment updates, inventory stock levels, and buyer payment proofs will appear here automatically.</p>
-            </div>
-          </div>`;
+        : `<div class="empty-state-panel"><p class="empty-state-title">No notifications</p></div>`;
 
     container.innerHTML = `
-      <div class="page-toolbar">
-        <div class="toolbar-group">
-          <button type="button" class="btn ${
-            activeCategory === "ALL" ? "btn-red" : "btn-light"
-          } btn-sm" data-cat="ALL">All (${ctx.state.notifications.length})</button>
-          <button type="button" class="btn ${
-            activeCategory === "UNREAD" ? "btn-red" : "btn-light"
-          } btn-sm" data-cat="UNREAD">Unread (${unreadCount})</button>
-          <button type="button" class="btn ${
-            activeCategory === "Orders & Payments" ? "btn-red" : "btn-light"
-          } btn-sm" data-cat="Orders & Payments">Orders &amp; Payments</button>
-          <button type="button" class="btn ${
-            activeCategory === "Fulfillment" ? "btn-red" : "btn-light"
-          } btn-sm" data-cat="Fulfillment">Fulfillment</button>
-          <button type="button" class="btn ${
-            activeCategory === "Inventory" ? "btn-red" : "btn-light"
-          } btn-sm" data-cat="Inventory">Stock</button>
-          <button type="button" class="btn ${
-            activeCategory === "Store" ? "btn-red" : "btn-light"
-          } btn-sm" data-cat="Store">Store</button>
+      <section class="module-card">
+        <div class="module-top">
+          <div class="title-with-tip">
+            <h2>Notifications (${all.length})</h2>
+            ${renderInfoTip("Hover or tap the bell icon in the upper-right header anytime for a quick preview.")}
+          </div>
+          <div class="toolbar-group">
+            <button type="button" id="notifMarkAllReadBtn" class="btn btn-light btn-sm" ${
+              unreadCount === 0 ? "disabled" : ""
+            }>Mark All Read</button>
+          </div>
         </div>
 
-        <div class="toolbar-group">
-          <button type="button" id="notifMarkAllReadBtn" class="btn btn-light btn-sm" ${
-            unreadCount === 0 ? "disabled" : ""
-          }>
-            &#10003; Mark All Read
-          </button>
+        <div class="toolbar-group" style="padding-bottom:8px;">
+          <button type="button" class="btn ${activeFilter === "ALL" ? "btn-red" : "btn-light"} btn-sm" data-notif-filter="ALL">All (${all.length})</button>
+          <button type="button" class="btn ${activeFilter === "UNREAD" ? "btn-red" : "btn-light"} btn-sm" data-notif-filter="UNREAD">Unread (${unreadCount})</button>
+          <button type="button" class="btn ${activeFilter === "Orders & Payments" ? "btn-red" : "btn-light"} btn-sm" data-notif-filter="Orders & Payments">Orders &amp; Payments</button>
+          <button type="button" class="btn ${activeFilter === "Fulfillment" ? "btn-red" : "btn-light"} btn-sm" data-notif-filter="Fulfillment">Fulfillment</button>
+          <button type="button" class="btn ${activeFilter === "Inventory" ? "btn-red" : "btn-light"} btn-sm" data-notif-filter="Inventory">Stock</button>
         </div>
-      </div>
 
-      <div class="notif-list-stack">${cardsHtml}</div>
+        <div class="notif-list-stack">${itemsHtml}</div>
+      </section>
     `;
   }
 
   container?.addEventListener("click", (e) => {
     const target = e.target as HTMLElement;
 
-    const catBtn = target.closest("[data-cat]") as HTMLElement | null;
-    if (catBtn) {
-      activeCategory = catBtn.getAttribute("data-cat") || "ALL";
+    const filterBtn = target.closest("[data-notif-filter]") as HTMLElement | null;
+    if (filterBtn) {
+      activeFilter = (filterBtn.getAttribute("data-notif-filter") ||
+        "ALL") as NotifFilter;
       render();
       return;
     }
 
-    if (target.id === "notifMarkAllReadBtn") {
+    if (target.closest("#notifMarkAllReadBtn")) {
       ctx.state.notifications.forEach((n) => {
         n.read = true;
       });
@@ -148,25 +105,15 @@ export function initNotificationsModule(ctx: ModuleContext): {
       return;
     }
 
-    const markBtn = target.closest("[data-notif-read]") as HTMLElement | null;
-    if (markBtn) {
-      const id = markBtn.getAttribute("data-notif-read");
-      const item = ctx.state.notifications.find((n) => n.id === id);
-      if (item) {
-        item.read = true;
-        ctx.refreshAll();
-      }
-      return;
-    }
-
-    const openBtn = target.closest("[data-notif-open]") as HTMLElement | null;
+    const openBtn = target.closest("[data-open-notif-id]") as HTMLElement | null;
     if (openBtn) {
-      const id = openBtn.getAttribute("data-notif-open");
-      const page = openBtn.getAttribute("data-target-page") as PageId;
-      const orderId = openBtn.getAttribute("data-order-id") || undefined;
-      const item = ctx.state.notifications.find((n) => n.id === id);
+      const nid = openBtn.getAttribute("data-open-notif-id");
+      const page = (openBtn.getAttribute("data-open-target") ||
+        "overview") as PageId;
+      const oid = openBtn.getAttribute("data-open-order") || undefined;
+      const item = ctx.state.notifications.find((n) => n.id === nid);
       if (item) item.read = true;
-      if (page) ctx.navigateTo(page, orderId);
+      ctx.navigateTo(page, oid);
     }
   });
 

@@ -22,14 +22,20 @@ import type {
   OwnerNotification,
   PaymentMethod,
   SalesLogbookEntry,
+  StaffAttendanceRecord,
   StaffMember,
+  StaffSalaryPayment,
+  StaffSalaryRecord,
   StaffTask,
   StockCondition,
   SystemState,
 } from "../types/system.types";
 import {
   computeOrderPaymentStatus,
+  computeRemainingSalary,
+  computeSalaryStatus,
   computeStockStatus,
+  roundCurrency,
 } from "../utils/calculations";
 import {
   formatLogbookDateNow,
@@ -75,6 +81,9 @@ export function createEmptySystemState(): SystemState {
     paymentVerificationLinks: [],
     paymentProofSubmissions: [],
     staffMembers: [],
+    staffAttendance: [],
+    staffSalaryRecords: [],
+    staffSalaryPayments: [],
     staffTasks: [],
     orders: [],
     inventory: [],
@@ -165,14 +174,77 @@ export function loadSystemState(): SystemState {
           availabilityStatus: s.availabilityStatus || "On Duty",
           accountStatus: s.accountStatus || "Active",
           shiftSchedule: s.shiftSchedule || "Mon–Sat 8:00 AM – 5:00 PM",
+          salaryRate: Math.max(0, roundCurrency(s.salaryRate ?? 0)),
+          salaryPeriod:
+            s.salaryPeriod === "Weekly" || s.salaryPeriod === "Monthly"
+              ? s.salaryPeriod
+              : "Daily",
           permissions: {
-            canManagePOS: Boolean(s.permissions?.canManagePOS ?? true),
-            canManageOrders: Boolean(s.permissions?.canManageOrders ?? true),
-            canManageInventory: Boolean(s.permissions?.canManageInventory ?? true),
+            canManagePOS: Boolean(s.permissions?.canManagePOS ?? false),
+            canManageOrders: Boolean(s.permissions?.canManageOrders ?? false),
+            canManageInventory: Boolean(s.permissions?.canManageInventory ?? false),
             canVerifyPayments: Boolean(s.permissions?.canVerifyPayments ?? false),
             canViewReports: Boolean(s.permissions?.canViewReports ?? false),
           },
         }))
+      : [];
+
+    const staffAttendance: StaffAttendanceRecord[] = Array.isArray(
+      parsed.staffAttendance
+    )
+      ? parsed.staffAttendance.map((att) => ({
+          ...att,
+          attendanceDate: att.attendanceDate || getTodayIsoDate(),
+          status: att.status || "Present",
+          timeIn: att.timeIn || "",
+          timeOut: att.timeOut || "",
+          remarks: att.remarks || "",
+          updatedAt: att.updatedAt || formatTimeNow(),
+        }))
+      : [];
+
+    const staffSalaryPayments: StaffSalaryPayment[] = Array.isArray(
+      parsed.staffSalaryPayments
+    )
+      ? parsed.staffSalaryPayments.map((p) => ({
+          ...p,
+          salaryPeriod:
+            p.salaryPeriod === "Weekly" || p.salaryPeriod === "Monthly"
+              ? p.salaryPeriod
+              : "Daily",
+          periodLabel: p.periodLabel || p.paymentDate || getTodayIsoDate(),
+          amountPaid: Math.max(0, roundCurrency(p.amountPaid)),
+          remainingAfter: Math.max(0, roundCurrency(p.remainingAfter)),
+          paymentDate: p.paymentDate || getTodayIsoDate(),
+          paymentMethod: p.paymentMethod || "Cash",
+          notes: p.notes || "",
+          recordedAt: p.recordedAt || formatLogbookDateNow(),
+        }))
+      : [];
+
+    const staffSalaryRecords: StaffSalaryRecord[] = Array.isArray(
+      parsed.staffSalaryRecords
+    )
+      ? parsed.staffSalaryRecords.map((rec) => {
+          const totalEarned = Math.max(0, roundCurrency(rec.totalEarned));
+          const amountPaid = Math.max(0, roundCurrency(rec.amountPaid));
+          const remainingBalance = computeRemainingSalary(totalEarned, amountPaid);
+          return {
+            ...rec,
+            salaryRate: Math.max(0, roundCurrency(rec.salaryRate)),
+            salaryPeriod:
+              rec.salaryPeriod === "Weekly" || rec.salaryPeriod === "Monthly"
+                ? rec.salaryPeriod
+                : "Daily",
+            periodLabel: rec.periodLabel || getTodayIsoDate(),
+            unitsWorked: Math.max(0, Number(rec.unitsWorked) || 1),
+            totalEarned,
+            amountPaid,
+            remainingBalance,
+            status: computeSalaryStatus(totalEarned, amountPaid),
+            updatedAt: rec.updatedAt || formatLogbookDateNow(),
+          };
+        })
       : [];
 
     const staffTasks: StaffTask[] = Array.isArray(parsed.staffTasks)
@@ -216,6 +288,9 @@ export function loadSystemState(): SystemState {
       inventoryMovements,
       salesLogbook,
       staffMembers,
+      staffAttendance,
+      staffSalaryRecords,
+      staffSalaryPayments,
       staffTasks,
       storePaymentLink:
         typeof parsed.storePaymentLink === "string"

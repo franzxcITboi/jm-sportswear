@@ -1,8 +1,9 @@
 // ============================================================================
-// JM MAKER SPORTSWEAR — OWNER/MANAGER DASHBOARD WORKSPACE SHELL
-// Single-operator workspace controller managing route/view switching, auth
-// protection, theme preference, print lightbox, cross-tab sync, and all
-// business feature modules.
+// JM MAKER SPORTSWEAR — OWNER DASHBOARD WORKSPACE SHELL
+// Manages owner-only 2FA-verified session guard, collapsible desktop & mobile
+// sidebar, upper-right Profile/Settings/Sign-Out dropdown, hover/tap
+// notification preview, trackpad back-navigation guard, confirmation pop-ups,
+// and all 9 streamlined business modules.
 // ============================================================================
 
 import {
@@ -10,9 +11,9 @@ import {
   saveOwnerAvatarConfig,
 } from "../components/avatarBuilder";
 import { initAvatarCustomizationModal } from "../components/avatarModal";
+import { showConfirmModal, showOwnerOtpModal } from "../components/confirmModal";
 import { STORAGE_KEY, THEME_STORAGE_KEY } from "../config/constants";
 import { isSupabaseConfigured } from "../lib/supabaseClient";
-import { initCustomersModule } from "../modules/customersModule";
 import { initWorkflowModule } from "../modules/fulfillment/fulfillmentModule";
 import { initInventoryModule } from "../modules/inventoryModule";
 import type { ModuleContext } from "../modules/moduleTypes";
@@ -24,15 +25,16 @@ import { initAnalyticsUtilitiesModule } from "../modules/reports/salesReportsMod
 import { initSalesLogbookModule } from "../modules/salesLogbookModule";
 import { initStaffMonitoringModule } from "../modules/staff/staffMonitoringModule";
 import {
-  canAccessPage,
   getOwnerSession,
   hydrateOwnerSessionAsync,
   isSessionAuthenticated,
-  isSitePinUnlocked,
-  markSitePinUnlocked,
   signOutOwnerAsync,
-  verifySiteSecurityPin,
 } from "../services/authService";
+import {
+  getOwner2FASettings,
+  isLogin2FAVerified,
+  saveOwner2FASettings,
+} from "../services/otpService";
 import {
   fetchFullSystemStateFromSupabase,
   queueSupabaseStateSync,
@@ -41,54 +43,29 @@ import {
 } from "../services/supabaseRepository";
 import {
   appendAuditLog,
-  getSelectedOrder,
   loadSystemState,
   saveSystemState,
 } from "../store/systemStore";
+import type { OtpPurpose } from "../types/auth.types";
 import type { PageId, SystemState } from "../types/system.types";
+import { initGlobalInfoTipListeners } from "../utils/infoTip";
+import {
+  allowIntentionalNavigation,
+  initDashboardNavigationGuard,
+} from "../utils/navigationGuard";
 
-/** Page header titles and descriptions indexed by module route ID. */
-const PAGE_META: Record<PageId, { title: string; desc: string }> = {
-  overview: {
-    title: "Dashboard Overview",
-    desc: "Summary of active custom orders, finished goods inventory, verified sales revenue, and store alerts.",
-  },
-  customers: {
-    title: "Customer Directory & History",
-    desc: "Register and manage customer profiles, contact information, previous orders, and complete payment history.",
-  },
-  inventory: {
-    title: "Finished Goods Inventory",
-    desc: "Manage ready-made apparel stock, details, selling prices, low-stock thresholds, and stock movement history.",
-  },
-  "pos-specs": {
-    title: "Custom Orders & POS",
-    desc: "Create or edit custom jersey orders, calculate totals & discounts, record downpayments/partial payments, and share your payment link.",
-  },
-  workflow: {
-    title: "Order Fulfillment",
-    desc: "Track custom orders across the 4 workflow stages: Order Received, Production, Quality Inspection, and Ready for Release.",
-  },
-  "payment-proofs": {
-    title: "Payment Link & Proof Verification",
-    desc: "Configure your clickable/copyable customer payment link, create direct upload links, and review submitted receipts.",
-  },
-  "sales-logbook": {
-    title: "Sales History",
-    desc: "Consolidated transaction logbook with multi-unit sales calculation, GCash reference tracking, search, and date range filtering.",
-  },
-  analytics: {
-    title: "Sales Analytics & Reports",
-    desc: "Analyze daily, weekly, monthly, annual, inventory, and payment history reports with CSV/PDF exports and database backup & recovery.",
-  },
-  "staff-monitoring": {
-    title: "Staff Monitoring & Audit Trail",
-    desc: "Manage staff profiles and RBAC permissions, assign and track operational tasks, and review the immutable activity and login audit trail.",
-  },
-  notifications: {
-    title: "Notifications & Store Alerts",
-    desc: "Review real-time alerts for low/out-of-stock products, orders ready for release, payments, and fulfillment updates.",
-  },
+const SIDEBAR_COLLAPSE_KEY = "jm_sidebar_collapsed_v1";
+
+const PAGE_TITLES: Record<PageId, string> = {
+  overview: "Dashboard",
+  inventory: "Finished Goods",
+  "pos-specs": "Custom Orders & POS",
+  workflow: "Order Fulfillment",
+  "payment-proofs": "Payment Proofs",
+  "sales-logbook": "Sales History",
+  analytics: "Sales Reports",
+  "staff-monitoring": "Staff Monitoring",
+  notifications: "Notifications",
 };
 
 const state: SystemState = loadSystemState();
@@ -120,10 +97,10 @@ function openImagePreview(src: string, title: string): void {
   const img = document.getElementById(
     "imagePreviewImg"
   ) as HTMLImageElement | null;
-  const titleEl = document.getElementById("imagePreviewTitle");
+  const heading = document.getElementById("imagePreviewTitle");
   if (!modal || !img) return;
   img.src = src;
-  if (titleEl) titleEl.textContent = title;
+  if (heading) heading.textContent = title || "Image Preview";
   modal.hidden = false;
 }
 
@@ -132,299 +109,481 @@ function closeImagePreview(): void {
   if (modal) modal.hidden = true;
 }
 
+// ============================================================================
+// COLLAPSIBLE SIDEBAR (DESKTOP MINIMIZE/EXPAND + MOBILE DRAWER)
+// ============================================================================
+
 function closeMobileSidebar(): void {
-  const root = document.getElementById("appLayoutRoot");
+  const sidebar = document.getElementById("sidebarNav");
   const backdrop = document.getElementById("sidebarBackdrop");
-  root?.classList.remove("sidebar-open");
+  sidebar?.classList.remove("mobile-open");
   if (backdrop) backdrop.hidden = true;
+  document.body.classList.remove("sidebar-drawer-open");
 }
 
-const ctx: ModuleContext = {
-  state,
-  navigateTo: (page: PageId, orderId?: string) => {
-    const activeSession = getOwnerSession();
-    if (!canAccessPage(activeSession, page)) {
-      showToast("Access restricted: Your account does not have permission for that module.");
-      return;
+function openMobileSidebar(): void {
+  const sidebar = document.getElementById("sidebarNav");
+  const backdrop = document.getElementById("sidebarBackdrop");
+  sidebar?.classList.add("mobile-open");
+  if (backdrop) backdrop.hidden = false;
+  document.body.classList.add("sidebar-drawer-open");
+}
+
+function applySidebarCollapsedState(collapsed: boolean, persist = true): void {
+  const root = document.getElementById("appLayoutRoot");
+  const btn = document.getElementById("sidebarCollapseBtn");
+  root?.classList.toggle("sidebar-collapsed", collapsed);
+  if (btn) {
+    btn.setAttribute("aria-expanded", String(!collapsed));
+    btn.title = collapsed ? "Expand Sidebar" : "Minimize Sidebar";
+  }
+  if (persist) {
+    try {
+      localStorage.setItem(SIDEBAR_COLLAPSE_KEY, collapsed ? "1" : "0");
+    } catch {
+      // ignore
     }
-    if (orderId) {
-      state.selectedOrderId = orderId;
-    }
-    currentPage = page;
-    closeMobileSidebar();
-    updatePageVisibility();
-    refreshAll();
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  },
-  refreshAll,
-  showToast,
-  printHtml,
-  openImagePreview,
-};
+  }
+}
 
-// Register all 10 separated dashboard modules
-const modules = [
-  initOverviewModule(ctx),
-  initCustomersModule(ctx),
-  initPosSpecsModule(ctx),
-  initWorkflowModule(ctx),
-  initInventoryModule(ctx),
-  initPaymentVerificationModule(ctx),
-  initSalesLogbookModule(ctx),
-  initAnalyticsUtilitiesModule(ctx),
-  initStaffMonitoringModule(ctx),
-  initNotificationsModule(ctx),
-];
+// ============================================================================
+// NOTIFICATION HOVER & TAP PREVIEW POPOVER (UPPER-RIGHT HEADER)
+// ============================================================================
 
-function renderGlobalOrderSelector(): void {
-  const selectEl = document.getElementById(
-    "globalOrderSelect"
-  ) as HTMLSelectElement | null;
-  if (!selectEl) return;
+function renderNotificationPreview(): void {
+  const listEl = document.getElementById("notifPreviewList");
+  const markReadBtn = document.getElementById(
+    "notifPreviewMarkReadBtn"
+  ) as HTMLButtonElement | null;
+  if (!listEl) return;
 
-  const active = getSelectedOrder(state);
-  if (!active || state.orders.length === 0) {
-    selectEl.innerHTML = `<option value="">No orders yet</option>`;
-    selectEl.disabled = true;
+  const recent = (state.notifications || []).slice(0, 5);
+  const unreadCount = (state.notifications || []).filter((n) => !n.read).length;
+  if (markReadBtn) markReadBtn.hidden = unreadCount === 0;
+
+  if (recent.length === 0) {
+    listEl.innerHTML = `<div class="notif-preview-empty">No recent alerts.</div>`;
     return;
   }
 
-  selectEl.disabled = false;
-  selectEl.innerHTML = state.orders
+  listEl.innerHTML = recent
     .map(
-      (o) =>
-        `<option value="${o.id}" ${
-          o.id === active.id ? "selected" : ""
-        }>#${o.id} — ${o.clientName}</option>`
+      (n) => `
+      <button type="button" class="notif-preview-item ${
+        n.read ? "" : "is-unread"
+      }" data-preview-notif-id="${n.id}" data-preview-target="${
+        n.targetPage
+      }" data-preview-order="${n.linkedOrderId || ""}">
+        <span class="notif-dot ${n.severity || "info"}"></span>
+        <span class="notif-preview-copy">
+          <strong>${n.title}</strong>
+          <small>${n.message}</small>
+          <em>${n.timestamp}</em>
+        </span>
+      </button>
+    `
     )
     .join("");
 }
 
-function updatePageVisibility(): void {
-  const meta = PAGE_META[currentPage] || PAGE_META.overview;
-
-  const titleEl = document.getElementById("pageHeaderTitle");
-  if (titleEl) titleEl.textContent = meta.title;
-
-  const descEl = document.getElementById("pageHeaderDesc");
-  if (descEl) descEl.textContent = meta.desc;
-
-  const breadcrumbSep = document.getElementById("breadcrumbSep");
-  const breadcrumbCurrent = document.getElementById("breadcrumbCurrent");
-  const backBtn = document.getElementById("backToDashboardBtn");
-
-  const isHome = currentPage === "overview";
-  if (breadcrumbSep) breadcrumbSep.hidden = isHome;
-  if (breadcrumbCurrent) {
-    breadcrumbCurrent.hidden = isHome;
-    breadcrumbCurrent.textContent = meta.title;
+function renderTopHeaderBadges(): void {
+  const unreadCount = (state.notifications || []).filter((n) => !n.read).length;
+  const topBadge = document.getElementById("topbarNotifBadge");
+  const navNotifBadge = document.getElementById("navNotifBadge");
+  if (topBadge) {
+    topBadge.textContent = String(unreadCount);
+    topBadge.hidden = unreadCount === 0;
   }
-  if (backBtn) backBtn.hidden = isHome;
+  if (navNotifBadge) {
+    navNotifBadge.textContent = String(unreadCount);
+    navNotifBadge.hidden = unreadCount === 0;
+  }
+
+  const pendingPaymentsCount = (state.paymentProofSubmissions || []).filter(
+    (s) => s.status === "Pending Verification"
+  ).length;
+  const navPaymentsBadge = document.getElementById("navPaymentsBadge");
+  if (navPaymentsBadge) {
+    navPaymentsBadge.textContent = String(pendingPaymentsCount);
+    navPaymentsBadge.hidden = pendingPaymentsCount === 0;
+  }
+
+  renderNotificationPreview();
+}
+
+// ============================================================================
+// NAVIGATION & MODULE LIFECYCLE
+// ============================================================================
+
+let modules: Array<{ render: () => void }> = [];
+
+function refreshAll(): void {
+  saveSystemState(state);
+  if (activeOwnerUserId && !isHydratingFromRemote) {
+    void queueSupabaseStateSync(activeOwnerUserId, state);
+  }
+  renderTopHeaderBadges();
+  modules.forEach((mod) => mod.render());
+}
+
+function navigateTo(page: PageId, orderId?: string): void {
+  const validPage: PageId = page in PAGE_TITLES ? page : "overview";
+  if (orderId) {
+    state.selectedOrderId = orderId;
+  }
+  currentPage = validPage;
 
   document
     .querySelectorAll<HTMLElement>("[data-page-view]")
-    .forEach((viewEl) => {
-      const pageId = viewEl.getAttribute("data-page-view");
-      viewEl.hidden = pageId !== currentPage;
+    .forEach((panel) => {
+      panel.hidden = panel.getAttribute("data-page-view") !== validPage;
     });
 
   document
     .querySelectorAll<HTMLButtonElement>("[data-nav-page]")
     .forEach((btn) => {
-      const pageId = btn.getAttribute("data-nav-page");
-      btn.classList.toggle("active", pageId === currentPage);
+      btn.classList.toggle(
+        "active",
+        btn.getAttribute("data-nav-page") === validPage
+      );
     });
+
+  const titleEl = document.getElementById("pageHeaderTitle");
+  const backBtn = document.getElementById(
+    "backToDashboardBtn"
+  ) as HTMLButtonElement | null;
+
+  if (titleEl) titleEl.textContent = PAGE_TITLES[validPage];
+  if (backBtn) backBtn.hidden = validPage === "overview";
+
+  closeMobileSidebar();
+  refreshAll();
+  window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
-function refreshAll(): void {
-  saveSystemState(state);
-  renderGlobalOrderSelector();
-  modules.forEach((mod) => mod.render());
-  if (!isHydratingFromRemote && activeOwnerUserId && isSupabaseConfigured()) {
-    void queueSupabaseStateSync(activeOwnerUserId, state);
-  }
-}
+// ============================================================================
+// THEME PERSISTENCE
+// ============================================================================
 
-/**
- * Synchronizes the Owner/Manager dashboard whenever a buyer submits a payment
- * proof in another browser tab (buyer.html).
- */
-function syncFromExternalStorage(): void {
-  const latest = loadSystemState();
-  Object.assign(state, latest);
-  renderGlobalOrderSelector();
-  modules.forEach((mod) => mod.render());
-}
-
-function applyTheme(theme: "light" | "dark"): void {
+function applyTheme(theme: "light" | "dark", syncRemote = true): void {
   document.documentElement.setAttribute("data-theme", theme);
   localStorage.setItem(THEME_STORAGE_KEY, theme);
   const iconEl = document.getElementById("themeToggleIcon");
   const textEl = document.getElementById("themeToggleText");
-  if (iconEl) iconEl.textContent = theme === "dark" ? "\u2600" : "\u263E";
-  if (textEl) textEl.textContent = theme === "dark" ? "Light" : "Dark";
+  if (iconEl) iconEl.innerHTML = theme === "dark" ? "&#9728;" : "&#9790;";
+  if (textEl) {
+    textEl.textContent =
+      theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode";
+  }
+  if (syncRemote && activeOwnerUserId) {
+    void updateOwnerProfileInSupabase(activeOwnerUserId, {
+      themePreference: theme,
+    });
+  }
 }
 
-function initSidebarControls(): void {
-  const root = document.getElementById("appLayoutRoot");
-  const backdrop = document.getElementById("sidebarBackdrop");
-  const sidebarNav = document.getElementById("sidebarNav");
+function initTheme(): void {
+  const saved = localStorage.getItem(THEME_STORAGE_KEY);
+  const initialTheme: "light" | "dark" = saved === "dark" ? "dark" : "light";
+  applyTheme(initialTheme, false);
+
+  document.getElementById("themeToggleBtn")?.addEventListener("click", () => {
+    const current =
+      document.documentElement.getAttribute("data-theme") === "dark"
+        ? "dark"
+        : "light";
+    applyTheme(current === "dark" ? "light" : "dark", true);
+    showToast(
+      `Switched to ${current === "dark" ? "Light" : "Dark"} mode.`
+    );
+  });
+}
+
+// ============================================================================
+// UPPER-RIGHT DROPDOWNS (NOTIFICATION PREVIEW + PROFILE / SETTINGS / SIGN OUT)
+// ============================================================================
+
+function initTopbarMenus(): void {
+  // 1. Notification Preview (Hover on desktop + Tap on mobile)
+  const notifWrap = document.getElementById("notifPreviewWrap");
+  const notifBtn = document.getElementById("topbarNotifBtn");
+  const notifPop = document.getElementById("notifPreviewPopover");
+  let hoverCloseTimer: number | undefined;
+
+  const openNotifPop = (): void => {
+    if (hoverCloseTimer) window.clearTimeout(hoverCloseTimer);
+    renderNotificationPreview();
+    if (notifPop) notifPop.hidden = false;
+    notifBtn?.setAttribute("aria-expanded", "true");
+  };
+
+  const closeNotifPop = (): void => {
+    if (notifPop) notifPop.hidden = true;
+    notifBtn?.setAttribute("aria-expanded", "false");
+  };
+
+  notifWrap?.addEventListener("mouseenter", () => {
+    if (window.matchMedia("(hover: hover)").matches) {
+      openNotifPop();
+    }
+  });
+  notifWrap?.addEventListener("mouseleave", () => {
+    if (window.matchMedia("(hover: hover)").matches) {
+      hoverCloseTimer = window.setTimeout(closeNotifPop, 180);
+    }
+  });
+
+  notifBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (notifPop && !notifPop.hidden) {
+      closeNotifPop();
+    } else {
+      openNotifPop();
+    }
+  });
 
   document
-    .getElementById("sidebarToggleBtn")
-    ?.addEventListener("click", () => {
-      const isOpen = root?.classList.toggle("sidebar-open");
-      if (backdrop) backdrop.hidden = !isOpen;
+    .getElementById("notifPreviewMarkReadBtn")
+    ?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      state.notifications.forEach((n) => {
+        n.read = true;
+      });
+      refreshAll();
+      showToast("All notifications marked as read.");
     });
 
-  backdrop?.addEventListener("click", closeMobileSidebar);
+  document
+    .getElementById("notifPreviewViewAllBtn")
+    ?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      closeNotifPop();
+      navigateTo("notifications");
+    });
 
-  sidebarNav?.addEventListener("click", (e) => {
-    const btn = (e.target as HTMLElement).closest(
-      "[data-nav-page]"
-    ) as HTMLButtonElement | null;
-    if (!btn) return;
-    const page = btn.getAttribute("data-nav-page") as PageId | null;
-    if (page) ctx.navigateTo(page);
-  });
-}
+  document
+    .getElementById("notifPreviewList")
+    ?.addEventListener("click", (e) => {
+      const btn = (e.target as HTMLElement).closest(
+        "[data-preview-notif-id]"
+      ) as HTMLElement | null;
+      if (!btn) return;
+      const nid = btn.getAttribute("data-preview-notif-id");
+      const target = (btn.getAttribute("data-preview-target") ||
+        "notifications") as PageId;
+      const orderId = btn.getAttribute("data-preview-order") || undefined;
+      const item = state.notifications.find((n) => n.id === nid);
+      if (item) item.read = true;
+      closeNotifPop();
+      navigateTo(target, orderId);
+    });
 
-async function hydrateFromSupabase(ownerId: string): Promise<void> {
-  if (!isSupabaseConfigured() || !ownerId) return;
-  const bundle = await fetchFullSystemStateFromSupabase(ownerId);
-  if (!bundle) return;
+  // 2. Upper-Right Profile / Customization / Sign-Out Dropdown
+  const profileWrap = document.getElementById("headerProfileWrap");
+  const profileBtn = document.getElementById("headerProfileMenuBtn");
+  const profileMenu = document.getElementById("headerProfileDropdown");
 
-  isHydratingFromRemote = true;
-  Object.assign(state, bundle.state);
-  saveSystemState(state);
+  const closeProfileMenu = (): void => {
+    if (profileMenu) profileMenu.hidden = true;
+    profileBtn?.setAttribute("aria-expanded", "false");
+  };
 
-  if (bundle.profile?.theme_preference) {
-    applyTheme(bundle.profile.theme_preference);
-  }
-  if (bundle.avatarConfig) {
-    saveOwnerAvatarConfig(bundle.avatarConfig);
-    const avatarImg = document.getElementById(
-      "ownerAvatarImg"
-    ) as HTMLImageElement | null;
-    if (avatarImg) avatarImg.src = getOwnerAvatar();
-  }
-
-  renderGlobalOrderSelector();
-  modules.forEach((mod) => mod.render());
-  isHydratingFromRemote = false;
-}
-
-function enforceDashboardPinGate(): void {
-  const gate = document.getElementById("sitePinGate");
-  const appRoot = document.getElementById("appLayoutRoot");
-  const form = document.getElementById("sitePinGateForm") as HTMLFormElement | null;
-  const input = document.getElementById("sitePinInput") as HTMLInputElement | null;
-  const toggleBtn = document.getElementById("toggleSitePinBtn") as HTMLButtonElement | null;
-  const errEl = document.getElementById("sitePinError");
-  const statusEl = document.getElementById("pinGateStatus");
-
-  if (!gate || !appRoot) return;
-
-  if (isSitePinUnlocked()) {
-    gate.hidden = true;
-    appRoot.hidden = false;
-    return;
-  }
-
-  gate.hidden = false;
-  appRoot.hidden = true;
-  window.setTimeout(() => input?.focus(), 60);
-
-  toggleBtn?.addEventListener("click", () => {
-    if (!input) return;
-    const isPw = input.type === "password";
-    input.type = isPw ? "text" : "password";
-    toggleBtn.textContent = isPw ? "Hide" : "Show";
-  });
-
-  input?.addEventListener("input", () => {
-    if (errEl) errEl.textContent = "";
-    if (statusEl) statusEl.hidden = true;
-  });
-
-  form?.addEventListener("submit", (e) => {
-    e.preventDefault();
-    if (!input) return;
-    const entered = input.value.trim();
-    if (!entered) {
-      if (errEl) errEl.textContent = "Please enter the 8-digit Owner Security PIN.";
-      return;
+  profileBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    closeNotifPop();
+    if (profileMenu) {
+      const nextOpen = profileMenu.hidden;
+      profileMenu.hidden = !nextOpen;
+      profileBtn.setAttribute("aria-expanded", String(nextOpen));
     }
-    if (!verifySiteSecurityPin(entered)) {
-      if (statusEl) {
-        statusEl.textContent = "Incorrect Security PIN. Please try again.";
-        statusEl.hidden = false;
-      }
-      input.value = "";
-      input.focus();
-      return;
+  });
+
+  profileMenu?.addEventListener("click", () => {
+    closeProfileMenu();
+  });
+
+  document.addEventListener("click", (e) => {
+    const target = e.target as Node | null;
+    if (profileWrap && target && !profileWrap.contains(target)) {
+      closeProfileMenu();
     }
-    input.value = "";
-    markSitePinUnlocked();
-    gate.hidden = true;
-    appRoot.hidden = false;
+    if (notifWrap && target && !notifWrap.contains(target)) {
+      closeNotifPop();
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      closeProfileMenu();
+      closeNotifPop();
+      closeImagePreview();
+      closeMobileSidebar();
+    }
   });
 }
 
-async function initDashboardShell(): Promise<void> {
-  // Require Security PIN gate before accessing the dashboard workspace
-  enforceDashboardPinGate();
+// ============================================================================
+// BOOTSTRAP
+// ============================================================================
 
-  // Enforce authentication guard (Owner/Manager or active RBAC Staff account)
-  const session = await hydrateOwnerSessionAsync();
-  if (!isSessionAuthenticated(session)) {
+async function initDashboard(): Promise<void> {
+  const session = (await hydrateOwnerSessionAsync()) || getOwnerSession();
+
+  // Require BOTH pre-login 2FA OTP verification AND authenticated owner session
+  if (!isSessionAuthenticated(session) || !isLogin2FAVerified()) {
+    allowIntentionalNavigation();
     window.location.replace("./index.html");
     return;
   }
+
   activeOwnerUserId = session?.userId;
 
-  // Apply RBAC visibility on sidebar navigation buttons
-  document
-    .querySelectorAll<HTMLButtonElement>("[data-nav-page]")
-    .forEach((btn) => {
-      const pageId = btn.getAttribute("data-nav-page") as PageId | null;
-      if (pageId && !canAccessPage(session, pageId)) {
-        btn.hidden = true;
-      }
-    });
-
-  const savedTheme =
-    localStorage.getItem(THEME_STORAGE_KEY) === "dark" ? "dark" : "light";
-  applyTheme(savedTheme);
-
-  const ownerDisplay = document.getElementById("ownerDisplayName");
-  const modalOwnerName = document.getElementById("avatarModalOwnerName");
-  const roleHintEl = document.querySelector(".owner-photo-hint");
-  if (session) {
-    if (ownerDisplay) ownerDisplay.textContent = session.ownerName;
-    if (modalOwnerName) modalOwnerName.textContent = session.ownerName;
-    if (roleHintEl) {
-      const roleLabel =
-        session.role === "staff"
-          ? "Staff Account"
-          : session.role === "supervisor"
-          ? "Supervisor"
-          : "Owner/Manager";
-      roleHintEl.textContent = roleLabel;
-    }
-  }
+  const ownerNameText = session?.ownerName || "JM Maker Owner";
+  const ownerNameEl = document.getElementById("ownerDisplayName");
+  const modalOwnerNameEl = document.getElementById("avatarModalOwnerName");
+  const ddNameEl = document.getElementById("profileDropdownName");
+  const ddEmailEl = document.getElementById("profileDropdownEmail");
+  if (ownerNameEl) ownerNameEl.textContent = ownerNameText.split(" ")[0] || "Owner";
+  if (modalOwnerNameEl) modalOwnerNameEl.textContent = ownerNameText;
+  if (ddNameEl) ddNameEl.textContent = ownerNameText;
+  if (ddEmailEl) ddEmailEl.textContent = session?.email || "Owner • 2FA Active";
 
   const avatarImg = document.getElementById(
     "ownerAvatarImg"
   ) as HTMLImageElement | null;
-  if (avatarImg) {
-    avatarImg.src = getOwnerAvatar();
-  }
+  if (avatarImg) avatarImg.src = getOwnerAvatar();
 
-  initSidebarControls();
+  initTheme();
+  initTopbarMenus();
+  initGlobalInfoTipListeners();
   initAvatarCustomizationModal(showToast);
 
-  // Image Preview Lightbox Modal close handlers
+  // Restore saved desktop sidebar collapse preference
+  try {
+    const savedCollapse = localStorage.getItem(SIDEBAR_COLLAPSE_KEY) === "1";
+    applySidebarCollapsedState(savedCollapse, false);
+  } catch {
+    // ignore
+  }
+
+  document
+    .getElementById("sidebarCollapseBtn")
+    ?.addEventListener("click", () => {
+      const root = document.getElementById("appLayoutRoot");
+      const next = !root?.classList.contains("sidebar-collapsed");
+      applySidebarCollapsedState(next, true);
+    });
+
+  // Prevent accidental horizontal trackpad swipe-back navigation
+  initDashboardNavigationGuard(() => {
+    showToast("Back swipe blocked to protect your session. Use Sign Out to exit.");
+  });
+
+  const ctx: ModuleContext = {
+    state,
+    navigateTo,
+    refreshAll,
+    showToast,
+    printHtml,
+    openImagePreview,
+    confirmAction: showConfirmModal,
+    requireOwnerOtp: async (
+      title: string,
+      subtitle?: string,
+      purpose: OtpPurpose = "restricted_action"
+    ) => {
+      const activeSess = getOwnerSession();
+      const s2fa = getOwner2FASettings();
+      return showOwnerOtpModal({
+        title,
+        subtitle,
+        purpose,
+        ownerEmail: activeSess?.email || s2fa.gmailAddress || "",
+        ownerMobile: activeSess?.mobileNumber || s2fa.mobileNumber || "",
+      });
+    },
+  };
+
+  modules = [
+    initOverviewModule(ctx),
+    initPosSpecsModule(ctx),
+    initWorkflowModule(ctx),
+    initInventoryModule(ctx),
+    initPaymentVerificationModule(ctx),
+    initSalesLogbookModule(ctx),
+    initAnalyticsUtilitiesModule(ctx),
+    initStaffMonitoringModule(ctx),
+    initNotificationsModule(ctx),
+  ];
+
+  // Hydrate live PostgreSQL state if Supabase is configured
+  if (isSupabaseConfigured() && activeOwnerUserId) {
+    isHydratingFromRemote = true;
+    const remote = await fetchFullSystemStateFromSupabase(activeOwnerUserId);
+    if (remote) {
+      Object.assign(state, remote.state);
+      saveSystemState(state);
+      if (remote.profile?.theme_preference) {
+        applyTheme(remote.profile.theme_preference, false);
+      }
+      if (remote.profile?.mobile_number || remote.profile?.preferred_2fa_method) {
+        saveOwner2FASettings({
+          gmailAddress: remote.profile.email || session?.email || "",
+          mobileNumber: remote.profile.mobile_number || "",
+          preferredMethod:
+            remote.profile.preferred_2fa_method === "mobile" ? "mobile" : "gmail",
+        });
+      }
+      if (remote.avatarConfig) {
+        saveOwnerAvatarConfig(remote.avatarConfig);
+        if (avatarImg) avatarImg.src = getOwnerAvatar();
+      }
+    }
+    isHydratingFromRemote = false;
+
+    subscribeToRealtimeStoreChanges(activeOwnerUserId, async () => {
+      if (!activeOwnerUserId) return;
+      isHydratingFromRemote = true;
+      const latest = await fetchFullSystemStateFromSupabase(activeOwnerUserId);
+      if (latest) {
+        Object.assign(state, latest.state);
+        saveSystemState(state);
+        renderTopHeaderBadges();
+        modules.forEach((m) => m.render());
+      }
+      isHydratingFromRemote = false;
+    });
+  }
+
+  // Wire Sidebar Navigation
+  document
+    .querySelectorAll<HTMLButtonElement>("[data-nav-page]")
+    .forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const page = btn.getAttribute("data-nav-page") as PageId | null;
+        if (page) navigateTo(page);
+      });
+    });
+
+  document
+    .getElementById("brandHomeBtn")
+    ?.addEventListener("click", () => navigateTo("overview"));
+  document
+    .getElementById("backToDashboardBtn")
+    ?.addEventListener("click", () => navigateTo("overview"));
+
+  // Mobile Drawer Controls
+  document
+    .getElementById("sidebarToggleBtn")
+    ?.addEventListener("click", openMobileSidebar);
+  document
+    .getElementById("mobileSidebarCloseBtn")
+    ?.addEventListener("click", closeMobileSidebar);
+  document
+    .getElementById("sidebarBackdrop")
+    ?.addEventListener("click", closeMobileSidebar);
+
+  // Image Preview Lightbox
   document
     .getElementById("closeImagePreviewBtn")
     ?.addEventListener("click", closeImagePreview);
@@ -436,89 +595,44 @@ async function initDashboardShell(): Promise<void> {
       }
     });
 
-  // Theme Toggle Button
-  document.getElementById("themeToggleBtn")?.addEventListener("click", () => {
-    const current =
-      document.documentElement.getAttribute("data-theme") === "dark"
-        ? "dark"
-        : "light";
-    const nextTheme = current === "dark" ? "light" : "dark";
-    applyTheme(nextTheme);
-    if (activeOwnerUserId && isSupabaseConfigured()) {
-      void updateOwnerProfileInSupabase(activeOwnerUserId, {
-        themePreference: nextTheme,
-      });
+  // Sign Out (with Confirmation Pop-Up)
+  document.getElementById("signOutBtn")?.addEventListener("click", async () => {
+    const ok = await showConfirmModal({
+      title: "Sign Out",
+      message: "Are you sure you want to sign out of JM Maker Sportswear?",
+      confirmLabel: "Sign Out",
+      tone: "danger",
+    });
+    if (!ok) return;
+
+    const activeSess = getOwnerSession();
+    appendAuditLog(
+      state,
+      "Authentication",
+      `${activeSess?.ownerName || "Owner"} signed out.`,
+      {
+        actorName: activeSess?.ownerName || "Owner",
+        actorRole: "owner_manager",
+        actionType: "logout",
+      }
+    );
+    saveSystemState(state);
+    allowIntentionalNavigation();
+    await signOutOwnerAsync();
+    window.location.replace("./index.html");
+  });
+
+  // Cross-tab synchronization
+  window.addEventListener("storage", (event) => {
+    if (event.key === STORAGE_KEY) {
+      const updated = loadSystemState();
+      Object.assign(state, updated);
+      renderTopHeaderBadges();
+      modules.forEach((mod) => mod.render());
     }
   });
 
-  // Home / Overview navigation shortcuts
-  document
-    .getElementById("brandHomeBtn")
-    ?.addEventListener("click", () => ctx.navigateTo("overview"));
-  document
-    .getElementById("breadcrumbHomeLink")
-    ?.addEventListener("click", () => ctx.navigateTo("overview"));
-  document
-    .getElementById("backToDashboardBtn")
-    ?.addEventListener("click", () => ctx.navigateTo("overview"));
-
-  // Topbar Active Order switcher
-  document
-    .getElementById("globalOrderSelect")
-    ?.addEventListener("change", (e) => {
-      state.selectedOrderId = (e.target as HTMLSelectElement).value;
-      refreshAll();
-    });
-
-  // Topbar Notification Alerts shortcut
-  document
-    .getElementById("topbarNotifBtn")
-    ?.addEventListener("click", () => ctx.navigateTo("notifications"));
-
-  // Sign Out button (records immutable logout entry before ending session)
-  document
-    .getElementById("signOutBtn")
-    ?.addEventListener("click", async () => {
-      const currentSession = getOwnerSession();
-      appendAuditLog(
-        state,
-        "Authentication",
-        `${currentSession?.ownerName || "User"} signed out of JM Maker Sportswear.`,
-        {
-          actionType: "logout",
-          actorName: currentSession?.ownerName,
-          actorRole: currentSession?.role,
-          staffMemberId: currentSession?.staffMemberId,
-        }
-      );
-      saveSystemState(state);
-      if (activeOwnerUserId && isSupabaseConfigured()) {
-        await queueSupabaseStateSync(activeOwnerUserId, state);
-      }
-      await signOutOwnerAsync();
-      window.location.href = "./index.html";
-    });
-
-  // Cross-tab localStorage sync (when running locally in the same browser)
-  window.addEventListener("storage", (e) => {
-    if (e.key === STORAGE_KEY) {
-      syncFromExternalStorage();
-    }
-  });
-
-  updatePageVisibility();
-
-  // Hydrate authoritative data from Supabase PostgreSQL and subscribe to Realtime
-  if (activeOwnerUserId && isSupabaseConfigured()) {
-    await hydrateFromSupabase(activeOwnerUserId);
-    subscribeToRealtimeStoreChanges(activeOwnerUserId, () => {
-      if (activeOwnerUserId) {
-        void hydrateFromSupabase(activeOwnerUserId);
-      }
-    });
-  } else {
-    refreshAll();
-  }
+  navigateTo(currentPage);
 }
 
-void initDashboardShell();
+void initDashboard();

@@ -1,10 +1,17 @@
 /* ============================================================================
-   RESPONSIVE BREAKPOINTS (TABLET & MOBILE DRAWER LAYOUTS)
+   RESPONSIVE BREAKPOINTS (DESKTOP, LAPTOP, TABLET & MOBILE)
+   Guarantees consistent alignment, readable spacing, zero clipped controls,
+   and smooth collapsible navigation across all screen sizes.
    ============================================================================ */
 
-@media (max-width: 1100px) {
+@media (max-width: 1180px) {
   .control-grid,
+  .control-grid-2,
   .control-grid-inventory,
+  .dash-diagram-top {
+    grid-template-columns: 1fr;
+  }
+
   .kpi-strip,
   .form-grid-4,
   .form-grid-5,
@@ -18,7 +25,16 @@
     display: inline-flex;
   }
 
-  .sidebar-shell {
+  .sidebar-collapse-btn {
+    display: none;
+  }
+
+  .mobile-sidebar-close-btn {
+    display: inline-flex;
+  }
+
+  .sidebar-shell,
+  .app-layout.sidebar-collapsed .sidebar-shell {
     position: fixed;
     top: 0;
     left: 0;
@@ -28,26 +44,37 @@
     box-shadow: 0 18px 40px rgba(0, 0, 0, 0.4);
   }
 
-  .app-layout.sidebar-open .sidebar-shell {
+  /* Ensure labels always show inside mobile slide-out drawer */
+  .app-layout.sidebar-collapsed .sidebar-brand-text,
+  .app-layout.sidebar-collapsed .sidebar-group-label,
+  .app-layout.sidebar-collapsed .sidebar-item-label,
+  .app-layout.sidebar-collapsed .sidebar-footer {
+    display: initial;
+  }
+
+  .app-layout.sidebar-collapsed .sidebar-brand-bar {
+    flex-direction: row !important;
+  }
+
+  .app-layout.sidebar-collapsed .sidebar-item {
+    justify-content: flex-start;
+    padding: 9px 12px;
+  }
+
+  .sidebar-shell.mobile-open {
     transform: translateX(0);
   }
 
   .topbar {
-    padding: 10px 14px;
-  }
-
-  .page-context-bar {
-    padding: 8px 14px;
+    padding: 8px 12px !important;
   }
 
   .page-stage {
-    padding: 14px 14px 28px;
+    padding: 10px 12px 24px !important;
   }
 }
 
 @media (max-width: 768px) {
-  .control-grid,
-  .control-grid-inventory,
   .kpi-strip,
   .form-grid-2,
   .form-grid-3,
@@ -55,17 +82,55 @@
   .form-grid-5,
   .avatar-customizer-grid,
   .fulfill-stepper,
+  .fulfill-review-grid,
   .fulfill-info-grid,
   .fulfill-final-checklist,
+  .receipt-meta-grid,
+  .wf-edit-checks-grid,
   .workflow-track {
     grid-template-columns: 1fr;
   }
 
-  .order-switcher {
+  .header-owner-name,
+  .topbar-back-btn {
     display: none;
   }
 
-  .owner-meta {
-    display: none;
+  .module-card {
+    padding: 12px !important;
+  }
+
+  .module-top {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .toolbar-group {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .toolbar-input {
+    max-width: 100% !important;
+    flex: 1 1 140px;
+  }
+
+  .notif-preview-popover {
+    right: -46px;
+    width: min(320px, calc(100vw - 20px));
+  }
+
+  .dash-order-row,
+  .notif-card {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .jm-modal-card {
+    padding: 14px;
+  }
+
+  .size-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }

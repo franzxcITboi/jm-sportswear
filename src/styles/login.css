@@ -38,8 +38,8 @@ body {
   background-color: var(--bg-page);
 }
 
-/* Website Entry Security PIN Gate */
-.pin-gate-backdrop {
+/* Pre-Login 2FA OTP Verification Gate (matches original White / Red / Gray palette) */
+.otp-gate-backdrop {
   position: fixed;
   inset: 0;
   z-index: 120;
@@ -48,14 +48,19 @@ body {
   align-items: center;
   justify-content: center;
   padding: 1.5rem;
+  overflow-y: auto;
 }
 
-.pin-gate-card {
+.otp-gate-backdrop[hidden] {
+  display: none !important;
+}
+
+.otp-gate-card {
   width: 100%;
   max-width: 420px;
   background: var(--bg-card);
   border-radius: var(--radius-card);
-  padding: 2.1rem 1.9rem 1.75rem;
+  padding: 2rem 1.85rem 1.65rem;
   position: relative;
   overflow: hidden;
   box-shadow:
@@ -64,7 +69,7 @@ body {
   animation: cardAppear 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-.pin-gate-card::before {
+.otp-gate-card::before {
   content: "";
   position: absolute;
   top: 0;
@@ -74,8 +79,19 @@ body {
   background: var(--brand-red);
 }
 
-.pin-gate-card.shake-error {
+.otp-gate-card.shake-error {
   animation: errorShake 0.38s cubic-bezier(0.36, 0.07, 0.19, 0.97);
+}
+
+.otp-gate-logo {
+  width: 84px;
+  height: 84px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 3px solid var(--brand-red);
+  margin: 0 auto 0.6rem;
+  display: block;
+  background: var(--bg-card);
 }
 
 /* Split Layout Container */
@@ -743,13 +759,89 @@ body {
   }
 
   .showcase-panel {
-    min-height: 320px;
+    min-height: 240px;
     padding: 0;
     border-left: none;
     border-bottom: 1px solid #e5e7eb;
   }
 
   .login-card {
-    padding: 2rem 1.5rem 1.65rem;
+    padding: 1.65rem 1.35rem 1.45rem;
   }
+}
+
+/* Prevent horizontal trackpad back-swipe jitter */
+html,
+body {
+  overscroll-behavior-x: none;
+}
+
+/* Two-Step Verification (2FA OTP) Controls */
+.otp-channel-row {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.otp-channel-btn {
+  flex: 1;
+  padding: 0.55rem 0.75rem;
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--input-bg);
+  border: 1.5px solid var(--border-color);
+  border-radius: var(--radius-input);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.otp-channel-btn.active {
+  background: var(--error-bg);
+  border-color: var(--brand-red);
+  color: var(--brand-red);
+}
+
+.otp-inline-row {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+}
+
+.otp-meta-hint {
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.otp-notice-box {
+  padding: 0.65rem 0.85rem;
+  border-radius: var(--radius-input);
+  background: var(--input-bg);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  font-size: 0.82rem;
+  line-height: 1.4;
+}
+
+.otp-notice-box code {
+  font-family: "Consolas", monospace;
+  font-size: 1rem;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  background: var(--bg-card);
+  color: var(--brand-red);
+  padding: 0.12rem 0.45rem;
+  border-radius: 5px;
+  border: 1px solid var(--border-color);
+  margin: 0 0.25rem;
+}
+
+.input-valid {
+  border-color: #16a34a !important;
+}
+
+.input-error {
+  border-color: var(--error-color) !important;
 }

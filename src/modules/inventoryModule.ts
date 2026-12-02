@@ -1,29 +1,32 @@
 // ============================================================================
 // JM MAKER SPORTSWEAR — FINISHED GOODS INVENTORY MODULE
-// Manages ready-made sportswear stock, product photos, inline selling price
-// edits, stock search/filtering, and consolidated single-entry walk-in sales.
+// Overhauled per adviser feedback:
+//   - Removed "Record Finished Goods Sale" feature
+//   - Replaced separate restock panel with single "+ Restock Products" button
+//     that opens a unified modal pop-up for adding new products or restocking
+//     existing products (with Confirmation Pop-Ups)
+//   - Preserves finished-goods stock adjustments, completed custom pickup
+//     staging, and stock movement history
 // ============================================================================
 
 import {
   appendAuditLog,
-  appendLogbookEntry,
-  findOrCreateCustomer,
-  hasDuplicatePaymentReference,
-  normalizePaymentRef,
   pushNotification,
   recordInventoryMovement,
 } from "../store/systemStore";
-import type { LogbookPaymentType, PaymentMethod } from "../types/system.types";
+import type { InventoryItem } from "../types/system.types";
 import { computeStockStatus } from "../utils/calculations";
 import { handleImagePreviewClick, restoreInputFocus } from "../utils/dom";
 import { formatPeso } from "../utils/formatters";
+import { renderInfoTip } from "../utils/infoTip";
 import { compressImageFile } from "../utils/imageCompressor";
 import { logError } from "../utils/logger";
 import type { ModuleContext } from "./moduleTypes";
 
 type StockFilter = "ALL" | "In Stock" | "Low Stock" | "Out of Stock";
+type ModalMode = "new" | "restock" | "edit";
 
-const FINISHED_GOODS_SUBCATEGORIES = [
+const FINISHED_GOODS_CATEGORIES = [
   "Stock Jersey",
   "Basketball Jersey",
   "Team Polo Shirt",
@@ -37,12 +40,14 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
 
   let stockFilter: StockFilter = "ALL";
   let searchQuery = "";
-  let stagedProductImage: string | undefined;
-  let stagedProductImageName: string | undefined;
-  let editingPriceItemId: string | null = null;
-  let editingProductId: string | null = null;
+  let modalOpen = false;
+  let modalMode: ModalMode = "new";
+  let targetItemId = "";
+  let stagedImage: string | undefined;
+  let stagedImageName: string | undefined;
   let pendingPhotoItemId: string | null = null;
-  let selectedSaleProductId = "";
+  let showMovements = false;
+  let isSubmittingRestock = false;
 
   function render(): void {
     if (!container) return;
@@ -55,45 +60,36 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
     );
 
     const inStockCount = blankItems.filter(
-      (i) => computeStockStatus(i.qty, i.lowStockThreshold || 10) === "In Stock"
+      (i) => computeStockStatus(i.qty, i.lowStockThreshold ?? 10) === "In Stock"
     ).length;
     const lowStockCount = blankItems.filter(
-      (i) =>
-        computeStockStatus(i.qty, i.lowStockThreshold || 10) === "Low Stock"
+      (i) => computeStockStatus(i.qty, i.lowStockThreshold ?? 10) === "Low Stock"
     ).length;
     const outOfStockCount = blankItems.filter(
       (i) =>
-        computeStockStatus(i.qty, i.lowStockThreshold || 10) === "Out of Stock"
+        computeStockStatus(i.qty, i.lowStockThreshold ?? 10) === "Out of Stock"
     ).length;
 
     const filteredItems = blankItems.filter((item) => {
-      const cond = computeStockStatus(item.qty, item.lowStockThreshold || 10);
+      const cond = computeStockStatus(item.qty, item.lowStockThreshold ?? 10);
       const matchesStatus = stockFilter === "ALL" || cond === stockFilter;
       const q = searchQuery.trim().toLowerCase();
       const matchesSearch =
         !q ||
         item.itemName.toLowerCase().includes(q) ||
-        cond.toLowerCase().includes(q) ||
-        String(item.unitPrice || 350).includes(q);
+        (item.productSubcategory || "").toLowerCase().includes(q) ||
+        (item.description || "").toLowerCase().includes(q) ||
+        cond.toLowerCase().includes(q);
       return matchesStatus && matchesSearch;
     });
 
-    if (
-      !selectedSaleProductId ||
-      !blankItems.some((i) => i.id === selectedSaleProductId)
-    ) {
-      selectedSaleProductId = blankItems[0]?.id || "";
-    }
-    const activeSaleProduct =
-      blankItems.find((i) => i.id === selectedSaleProductId) || blankItems[0];
-
-    const blankRows =
+    const rowsHtml =
       filteredItems.length > 0
         ? filteredItems
             .map((item) => {
               const cond = computeStockStatus(
                 item.qty,
-                item.lowStockThreshold || 10
+                item.lowStockThreshold ?? 10
               );
               const pillClass =
                 cond === "Out of Stock"
@@ -103,491 +99,323 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
                   : "status-available";
 
               const thumbHtml = item.imageUrl
-                ? `<div class="product-thumb-wrap" data-preview-src="${item.imageUrl}" data-preview-title="${item.itemName}" title="Click to view product photo">
+                ? `<div class="product-thumb-wrap" data-preview-src="${item.imageUrl}" data-preview-title="${item.itemName}" title="View photo">
                     <img src="${item.imageUrl}" alt="${item.itemName}" />
                   </div>`
-                : `<div class="product-thumb-wrap" data-upload-photo-id="${item.id}" title="No image uploaded — click to upload product photo">
-                    <span class="product-thumb-placeholder" aria-hidden="true">
-                      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M20.38 3.46 16 2a4 4 0 0 1-8 0L3.62 3.46a2 2 0 0 0-1.34 2.23l.58 3.47a1 1 0 0 0 .99.84H6v10c0 1.1.9 2 2 2h8a2 2 0 0 0 2-2V10h2.15a1 1 0 0 0 .99-.84l.58-3.47a2 2 0 0 0-1.34-2.23z"/>
-                      </svg>
-                    </span>
+                : `<div class="product-thumb-wrap" data-upload-photo-id="${item.id}" title="Upload photo">
+                    <span class="product-thumb-placeholder" aria-hidden="true">+</span>
                   </div>`;
-
-              const priceCellHtml =
-                editingPriceItemId === item.id
-                  ? `<div class="qty-adjust-group">
-                      <input type="number" id="inlinePriceInput_${item.id}" value="${
-                      item.unitPrice || 350
-                    }" min="1" step="10" style="width:78px;padding:4px 6px;border:1px solid var(--brand-red);border-radius:5px;font-size:0.8rem;" />
-                      <button type="button" class="btn btn-red btn-sm" data-save-price-id="${
-                        item.id
-                      }">Save</button>
-                      <button type="button" class="btn btn-light btn-sm" data-cancel-price-id="${
-                        item.id
-                      }">&times;</button>
-                    </div>`
-                  : `<div style="display:flex;align-items:center;gap:6px;">
-                      <strong>${formatPeso(item.unitPrice || 350, true)}</strong>
-                      <button type="button" class="btn btn-light btn-sm" data-edit-price-id="${
-                        item.id
-                      }" title="Edit Selling Price" style="padding:2px 6px;font-size:0.7rem;">Edit</button>
-                    </div>`;
 
               return `<tr>
                 <td>
                   <div class="product-cell">
                     ${thumbHtml}
                     <div>
-                      <strong>${item.itemName}</strong><br/>
-                      <small style="color:var(--text-muted);">${
-                        item.productSubcategory || "Stock Jersey"
-                      } &bull; Size: ${item.sizeInfo || "Assorted"} &bull; ${
-                item.colorInfo || "Standard"
-              }</small>${
-                item.description
-                  ? `<br/><small style="color:var(--text-secondary);">${item.description}</small>`
-                  : ""
-              }<br/>
-                      <button type="button" class="breadcrumb-link" data-upload-photo-id="${
-                        item.id
-                      }" style="font-size:0.7rem;">
-                        ${item.imageUrl ? "Change Photo" : "+ Add Photo"}
-                      </button>
-                      &nbsp;&bull;&nbsp;
-                      <button type="button" class="breadcrumb-link" data-edit-product-id="${
-                        item.id
-                      }" style="font-size:0.7rem;">
-                        Edit Details
-                      </button>
+                      <strong>${item.itemName}</strong>
+                      <div style="font-size:0.74rem;color:var(--text-muted);">
+                        ${item.productSubcategory || "Stock Jersey"} &bull; ${
+                item.sizeInfo || "Assorted"
+              } &bull; ${item.colorInfo || "Standard"}
+                      </div>
+                      ${
+                        item.description
+                          ? `<div style="font-size:0.72rem;color:var(--text-secondary);">${item.description}</div>`
+                          : ""
+                      }
                     </div>
                   </div>
                 </td>
-                <td>${priceCellHtml}</td>
-                <td><strong>${item.qty} pcs</strong><br/><small style="color:var(--text-muted);">Min alert: ${
-                item.lowStockThreshold ?? 10
-              }</small></td>
+                <td><strong>${formatPeso(item.unitPrice || 0, true)}</strong></td>
                 <td>
-                  <span class="status-pill ${pillClass}">${cond}</span>
+                  <strong>${item.qty} pcs</strong>
+                  <div style="font-size:0.71rem;color:var(--text-muted);">Alert &le; ${
+                    item.lowStockThreshold ?? 10
+                  }</div>
                 </td>
+                <td><span class="status-pill ${pillClass}">${cond}</span></td>
                 <td>
                   <div class="qty-adjust-group">
-                    <button type="button" class="qty-btn" data-inv-id="${
+                    <button type="button" class="btn btn-light btn-sm" data-quick-restock-id="${
                       item.id
-                    }" data-delta="-1" title="Deduct 1 pc" ${
-                item.qty <= 0 ? "disabled" : ""
-              }>-</button>
-                    <button type="button" class="qty-btn" data-inv-id="${
+                    }" title="Restock product">+ Restock</button>
+                    <button type="button" class="btn btn-light btn-sm" data-qty-id="${
                       item.id
-                    }" data-delta="1" title="Add 1 pc">+</button>
-                    <button type="button" class="btn btn-light btn-sm" data-inv-id="${
+                    }" data-delta="-1" title="Decrease by 1">&minus;1</button>
+                    <button type="button" class="btn btn-light btn-sm" data-edit-item-id="${
                       item.id
-                    }" data-delta="10">+10 Restock</button>
+                    }" title="Edit product">Edit</button>
+                    <button type="button" class="btn btn-danger-outline btn-sm" data-del-item-id="${
+                      item.id
+                    }" title="Remove product">Delete</button>
                   </div>
                 </td>
               </tr>`;
             })
             .join("")
-        : `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:18px;">${
+        : `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:20px;">${
             blankItems.length === 0
-              ? "No finished goods products in inventory yet. Add your first product using the form on the right."
-              : "No products match your search or stock filter."
+              ? 'No finished goods products yet. Click <strong>+ Restock Products</strong> to add inventory.'
+              : "No matching products found."
           }</td></tr>`;
 
-    const customRows =
+    const completedRowsHtml =
       completedCustomItems.length > 0
         ? completedCustomItems
             .map(
               (item) => `<tr>
-            <td><strong>${item.itemName}</strong></td>
-            <td>Order #${item.linkedOrderId || "N/A"}</td>
-            <td><strong>${item.qty} pcs</strong></td>
-            <td><span class="status-pill status-pending">Ready for Pickup</span></td>
-            <td>
-              <button type="button" class="btn btn-light btn-sm" data-open-release="${
-                item.linkedOrderId || ""
-              }">
-                Go to Order Fulfillment &rarr;
-              </button>
-            </td>
-          </tr>`
+                <td><strong>${item.itemName}</strong></td>
+                <td>${item.linkedOrderId ? `#${item.linkedOrderId}` : "—"}</td>
+                <td><strong>${item.qty} pcs</strong></td>
+                <td><span class="status-pill status-pending">Pending Release</span></td>
+                <td>
+                  <button type="button" class="btn btn-light btn-sm" data-go-wf="${
+                    item.linkedOrderId || ""
+                  }">Release &rarr;</button>
+                </td>
+              </tr>`
             )
             .join("")
-        : `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:14px;">No custom orders currently waiting for pickup.</td></tr>`;
+        : `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:12px;">No completed custom orders awaiting pickup.</td></tr>`;
 
-    const saleProductOptions =
-      blankItems.length > 0
-        ? blankItems
-            .map(
-              (i) =>
-                `<option value="${i.id}" ${
-                  i.id === selectedSaleProductId ? "selected" : ""
-                }>${i.itemName} — ${formatPeso(i.unitPrice || 0)}/pc (${
-                  i.qty
-                } in stock)</option>`
-            )
-            .join("")
-        : `<option value="">No products available — add a product first</option>`;
-
-    const finishedGoodsSales = ctx.state.salesLogbook
-      .filter((e) => e.paymentType === "Walk-In Stock Sale")
-      .slice(0, 6);
-
-    const recentSalesRows =
-      finishedGoodsSales.length > 0
-        ? finishedGoodsSales
-            .map((e) => {
-              const unitP =
-                e.unitPrice || Math.round(e.amountPaid / Math.max(1, e.qty));
-              return `<tr>
-                <td><strong>${e.logNo}</strong></td>
-                <td>${e.dateTime}</td>
-                <td><strong>${e.particulars}</strong></td>
-                <td>${e.clientName}</td>
-                <td><strong>${e.qty} pcs</strong></td>
-                <td>${formatPeso(unitP, true)}</td>
-                <td><strong style="color:var(--green-text);">${formatPeso(
-                  e.amountPaid,
-                  true
-                )}</strong></td>
-              </tr>`;
-            })
-            .join("")
-        : `<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:14px;">No finished goods sales recorded yet.</td></tr>`;
-
-    const editProdTarget = editingProductId
-      ? blankItems.find((i) => i.id === editingProductId) || null
-      : null;
-
-    const subcatOptionsHtml = FINISHED_GOODS_SUBCATEGORIES.map((sc) => {
-      const selected =
-        (editProdTarget?.productSubcategory || "Stock Jersey") === sc
-          ? "selected"
-          : "";
-      return `<option value="${sc}" ${selected}>${sc}</option>`;
-    }).join("");
-
+    const movements = ctx.state.inventoryMovements || [];
     const movementRowsHtml =
-      (ctx.state.inventoryMovements || []).length > 0
-        ? (ctx.state.inventoryMovements || [])
+      movements.length > 0
+        ? movements
             .slice(0, 20)
-            .map((m) => {
-              const deltaCls =
-                m.qtyChange > 0
-                  ? "color:var(--green-text);"
-                  : m.qtyChange < 0
-                  ? "color:var(--brand-red);"
-                  : "";
-              return `<tr>
-                <td style="white-space:nowrap;"><strong>${m.movementCode}</strong><br/><small style="color:var(--text-muted);">${m.timestamp}</small></td>
+            .map(
+              (m) => `<tr>
+                <td><strong>${m.movementCode}</strong><br/><small style="color:var(--text-muted);">${m.timestamp}</small></td>
                 <td><strong>${m.itemName}</strong></td>
                 <td><span class="module-tag tag-blue">${m.movementType}</span></td>
-                <td><strong style="${deltaCls}">${
-                m.qtyChange > 0 ? `+${m.qtyChange}` : m.qtyChange
-              } pcs</strong></td>
+                <td><strong style="color:${
+                  m.qtyChange >= 0 ? "var(--green-text)" : "var(--brand-red)"
+                };">${m.qtyChange > 0 ? `+${m.qtyChange}` : m.qtyChange} pcs</strong></td>
                 <td>${m.previousQty} &rarr; <strong>${m.newQty} pcs</strong></td>
-                <td>${m.reason || "—"}${
-                m.referenceCode
-                  ? ` <small style="color:var(--text-muted);">(${m.referenceCode})</small>`
-                  : ""
-              }</td>
-                <td><small>${m.actorName}</small></td>
-              </tr>`;
-            })
+                <td>${m.reason || "—"}</td>
+              </tr>`
+            )
             .join("")
-        : `<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:14px;">No finished goods stock movements recorded yet.</td></tr>`;
+        : `<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:12px;">No stock movements recorded yet.</td></tr>`;
 
-    container.innerHTML = `
-      <input type="file" id="invExistingRowPhotoInput" accept="image/jpeg,image/png,image/webp,image/*" hidden />
+    // Build Restock / Add / Edit Product Modal Pop-Up
+    const editTarget: InventoryItem | undefined = blankItems.find(
+      (i) => i.id === targetItemId
+    );
+    const activeModalItem =
+      modalMode === "edit" || modalMode === "restock" ? editTarget : undefined;
 
-      <!-- Inventory Summary KPIs -->
-      <div class="kpi-strip">
-        <div class="kpi-box">
-          <span class="kpi-label">Total Finished Products</span>
-          <strong class="kpi-val">${blankItems.length}</strong>
-          <span class="kpi-meta">Ready-made sportswear items (no raw materials)</span>
-        </div>
-        <div class="kpi-box">
-          <span class="kpi-label">In Stock</span>
-          <strong class="kpi-val kpi-green">${inStockCount}</strong>
-          <span class="kpi-meta">Above low-stock threshold</span>
-        </div>
-        <div class="kpi-box">
-          <span class="kpi-label">Low Stock</span>
-          <strong class="kpi-val kpi-amber">${lowStockCount}</strong>
-          <span class="kpi-meta">At or below product threshold</span>
-        </div>
-        <div class="kpi-box">
-          <span class="kpi-label">Out of Stock (0 pcs)</span>
-          <strong class="kpi-val kpi-red">${outOfStockCount}</strong>
-          <span class="kpi-meta">Unavailable — restock required</span>
-        </div>
-      </div>
-
-      <div class="control-grid-inventory">
-        <!-- LEFT: FINISHED GOODS INVENTORY TABLE -->
-        <section class="module-card">
-          <div class="module-top">
-            <h2>Finished Goods Inventory</h2>
-            <div class="toolbar-group">
-              <input
-                type="search"
-                id="invSearchInput"
-                class="toolbar-input"
-                placeholder="Search product name, status, or price..."
-                value="${searchQuery}"
-              />
-              <button type="button" id="invSearchBtn" class="btn btn-red btn-sm" title="Search inventory products">
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <circle cx="11" cy="11" r="8"/>
-                  <line x1="21" y1="21" x2="16.65" y2="16.65"/>
-                </svg>
-                <span>Search</span>
-              </button>
-              ${
-                searchQuery.trim()
-                  ? `<button type="button" id="invClearSearchBtn" class="btn btn-light btn-sm" title="Clear search">Clear</button>`
-                  : ""
-              }
-            </div>
+    const modalHtml = modalOpen
+      ? `
+      <div id="invRestockModal" class="jm-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="invRestockModalTitle">
+        <div class="jm-modal-card jm-restock-modal">
+          <div class="jm-modal-head">
+            <h3 id="invRestockModalTitle">${
+              modalMode === "edit"
+                ? "Edit Finished Product"
+                : modalMode === "restock"
+                ? "Restock Existing Product"
+                : "Restock Products"
+            }</h3>
+            <button type="button" class="modal-close-btn" id="invCloseModalBtn" aria-label="Close">&times;</button>
           </div>
 
-          <div class="toolbar-group" style="padding-bottom:4px;">
-            <button type="button" class="btn ${
-              stockFilter === "ALL" ? "btn-red" : "btn-light"
-            } btn-sm" data-stock-filter="ALL">All (${blankItems.length})</button>
-            <button type="button" class="btn ${
-              stockFilter === "In Stock" ? "btn-red" : "btn-light"
-            } btn-sm" data-stock-filter="In Stock">In Stock (${inStockCount})</button>
-            <button type="button" class="btn ${
-              stockFilter === "Low Stock" ? "btn-red" : "btn-light"
-            } btn-sm" data-stock-filter="Low Stock">Low Stock (${lowStockCount})</button>
-            <button type="button" class="btn ${
-              stockFilter === "Out of Stock" ? "btn-red" : "btn-light"
-            } btn-sm" data-stock-filter="Out of Stock">Out of Stock (${outOfStockCount})</button>
-          </div>
+          ${
+            modalMode !== "edit"
+              ? `<div style="display:flex;gap:6px;margin-bottom:12px;">
+                  <button type="button" id="invModeNewBtn" class="btn ${
+                    modalMode === "new" ? "btn-red" : "btn-light"
+                  } btn-sm" style="flex:1;">+ Add New Product</button>
+                  <button type="button" id="invModeRestockBtn" class="btn ${
+                    modalMode === "restock" ? "btn-red" : "btn-light"
+                  } btn-sm" style="flex:1;" ${
+                    blankItems.length === 0 ? "disabled" : ""
+                  }>Update Existing Stock</button>
+                </div>`
+              : ""
+          }
 
-          <div class="table-scroll">
-            <table class="clean-table">
-              <thead>
-                <tr>
-                  <th>Product, Details &amp; Image</th>
-                  <th>Selling Price</th>
-                  <th>Stock Qty</th>
-                  <th>Status</th>
-                  <th>Quick Stock Adjust</th>
-                </tr>
-              </thead>
-              <tbody>${blankRows}</tbody>
-            </table>
-          </div>
-        </section>
-
-        <!-- RIGHT: ADD, EDIT OR RESTOCK FINISHED GOODS PRODUCT -->
-        <section class="module-card">
-          <div class="module-top">
-            <h2>${
-              editProdTarget
-                ? `Edit Finished Product — ${editProdTarget.itemName}`
-                : "Add or Restock Finished Goods Product"
-            }</h2>
+          <form id="invRestockForm" novalidate>
             ${
-              editProdTarget
-                ? `<button type="button" id="invCancelEditProdBtn" class="btn btn-light btn-sm">Cancel Edit</button>`
-                : `<span class="module-tag tag-red">Finished Goods Only</span>`
+              modalMode === "restock"
+                ? `<div class="field">
+                    <label for="invExistingSelect">Select Existing Product *</label>
+                    <select id="invExistingSelect">
+                      ${blankItems
+                        .map(
+                          (item) =>
+                            `<option value="${item.id}" ${
+                              item.id === targetItemId ? "selected" : ""
+                            }>${item.itemName} (Current: ${item.qty} pcs • ${formatPeso(
+                              item.unitPrice
+                            )})</option>`
+                        )
+                        .join("")}
+                    </select>
+                  </div>`
+                : ""
             }
-          </div>
 
-          <form id="invAddStockForm" novalidate>
-            <div class="field">
-              <label for="invNewItemName">Product Name *</label>
-              <input type="text" id="invNewItemName" value="${
-                editProdTarget ? editProdTarget.itemName : ""
-              }" placeholder="e.g., Ready-to-Wear Pro Basketball Jersey" required />
+            <div class="form-grid-2">
+              <div class="field">
+                <label for="invModalName">Product Name *</label>
+                <input type="text" id="invModalName" value="${
+                  activeModalItem ? activeModalItem.itemName : ""
+                }" placeholder="e.g., Pro Sublimation Basketball Jersey" ${
+      modalMode === "restock" ? "readonly" : ""
+    } required />
+              </div>
+              <div class="field">
+                <label for="invModalCategory">Product Category *</label>
+                <select id="invModalCategory">
+                  ${FINISHED_GOODS_CATEGORIES.map(
+                    (cat) =>
+                      `<option value="${cat}" ${
+                        (activeModalItem?.productSubcategory || "Stock Jersey") ===
+                        cat
+                          ? "selected"
+                          : ""
+                      }>${cat}</option>`
+                  ).join("")}
+                </select>
+              </div>
             </div>
 
             <div class="form-grid-2">
               <div class="field">
-                <label for="invNewSubcatSelect">Product Category</label>
-                <select id="invNewSubcatSelect">${subcatOptionsHtml}</select>
+                <label for="invModalSize">Size Specifications</label>
+                <input type="text" id="invModalSize" value="${
+                  activeModalItem?.sizeInfo || ""
+                }" placeholder="e.g., S, M, L, XL" />
               </div>
               <div class="field">
-                <label for="invNewThresholdInput">Low-Stock Alert Threshold (pcs)</label>
-                <input type="number" id="invNewThresholdInput" min="1" value="${
-                  editProdTarget ? editProdTarget.lowStockThreshold ?? 10 : 10
-                }" required />
-              </div>
-            </div>
-
-            <div class="form-grid-2">
-              <div class="field">
-                <label for="invNewSizeInput">Size Info</label>
-                <input type="text" id="invNewSizeInput" value="${
-                  editProdTarget ? editProdTarget.sizeInfo || "Assorted" : ""
-                }" placeholder="e.g., M / L / XL or Assorted" />
-              </div>
-              <div class="field">
-                <label for="invNewColorInput">Color / Colorway</label>
-                <input type="text" id="invNewColorInput" value="${
-                  editProdTarget ? editProdTarget.colorInfo || "Standard" : ""
+                <label for="invModalColor">Color / Colorway</label>
+                <input type="text" id="invModalColor" value="${
+                  activeModalItem?.colorInfo || ""
                 }" placeholder="e.g., Red / Black" />
               </div>
             </div>
 
             <div class="field">
-              <label for="invNewDescInput">Product Description / Details</label>
-              <input type="text" id="invNewDescInput" value="${
-                editProdTarget ? editProdTarget.description || "" : ""
-              }" placeholder="e.g., Breathable finished drifit jersey, ready to sell" />
+              <label for="invModalSpecs">Product Specifications / Details</label>
+              <input type="text" id="invModalSpecs" value="${
+                activeModalItem?.description || ""
+              }" placeholder="e.g., Breathable drifit mesh, full sublimation" />
             </div>
 
-            <div class="form-grid-2">
+            <div class="form-grid-3">
               <div class="field">
-                <label for="invNewItemPrice">Selling Price (\u20B1) *</label>
-                <input type="number" id="invNewItemPrice" min="1" step="1" value="${
-                  editProdTarget ? editProdTarget.unitPrice : ""
-                }" placeholder="Enter price" required />
-              </div>
-              <div class="field">
-                <label for="invNewItemQty">${
-                  editProdTarget
-                    ? "Current Stock Qty (pcs)"
-                    : "Quantity to Add (pcs) *"
+                <label for="invModalQty">${
+                  modalMode === "edit"
+                    ? "Stock Quantity (pcs) *"
+                    : "Quantity to Stock (pcs) *"
                 }</label>
-                <input type="number" id="invNewItemQty" min="0" value="${
-                  editProdTarget ? editProdTarget.qty : ""
-                }" placeholder="Enter quantity" required />
+                <input type="number" id="invModalQty" min="${
+                  modalMode === "edit" ? "0" : "1"
+                }" value="${
+      modalMode === "edit" ? activeModalItem?.qty ?? 0 : ""
+    }" placeholder="e.g., 20" required />
+              </div>
+              <div class="field">
+                <label for="invModalPrice">Unit Price (\u20B1) *</label>
+                <input type="number" id="invModalPrice" min="1" step="0.01" value="${
+                  activeModalItem?.unitPrice || ""
+                }" placeholder="e.g., 350" required />
+              </div>
+              <div class="field">
+                <label for="invModalThreshold">Low-Stock Alert</label>
+                <input type="number" id="invModalThreshold" min="1" value="${
+                  activeModalItem?.lowStockThreshold ?? 10
+                }" />
               </div>
             </div>
 
-            <input type="file" id="invProductImageInput" accept="image/jpeg,image/png,image/webp,image/*" hidden />
-            <div class="upload-box">
-              <div class="upload-box-info">
+            <div class="upload-box" style="margin-top:4px;">
+              <input type="file" id="invModalImageInput" accept="image/jpeg,image/png,image/webp,image/*" hidden />
+              <div class="upload-left">
                 ${
-                  stagedProductImage || editProdTarget?.imageUrl
+                  stagedImage || activeModalItem?.imageUrl
                     ? `<img src="${
-                        stagedProductImage || editProdTarget?.imageUrl
-                      }" alt="Product Preview" class="upload-thumb" data-preview-src="${
-                        stagedProductImage || editProdTarget?.imageUrl
-                      }" data-preview-title="Product Image Preview" />`
-                    : `<div class="upload-placeholder-icon" aria-hidden="true">
-                        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                          <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
-                          <circle cx="8.5" cy="8.5" r="1.5"></circle>
-                          <polyline points="21 15 16 10 5 21"></polyline>
-                        </svg>
-                      </div>`
+                        stagedImage || activeModalItem?.imageUrl
+                      }" alt="Preview" class="upload-thumb" />`
+                    : `<div class="upload-placeholder-icon">+</div>`
                 }
                 <div class="upload-meta">
-                  <span class="upload-title">Product Image</span>
+                  <span class="upload-title">Product Photo</span>
                   <span class="upload-sub">${
-                    stagedProductImage
-                      ? stagedProductImageName || "Image ready to save"
-                      : "JPG, PNG, or WEBP (Default placeholder if none)"
+                    stagedImageName || "Optional (JPG, PNG, WEBP)"
                   }</span>
                 </div>
               </div>
-              <div class="upload-actions">
-                ${
-                  stagedProductImage
-                    ? `<button type="button" class="btn btn-light btn-sm" id="invTriggerImageBtn">Replace</button>
-                       <button type="button" class="btn btn-danger-outline btn-sm" id="invRemoveImageBtn">Remove</button>`
-                    : `<button type="button" class="btn btn-light btn-sm" id="invTriggerImageBtn">+ Upload Product Image</button>`
-                }
-              </div>
+              <button type="button" id="invModalPickImgBtn" class="btn btn-light btn-sm">Upload</button>
             </div>
 
-            <div class="module-footer-actions">
-              <button type="submit" class="btn btn-red" style="width:100%;">
-                ${
-                  editProdTarget
-                    ? "Save Product Updates"
-                    : "+ Save Product to Inventory"
-                }
-              </button>
+            <div class="jm-modal-actions">
+              <button type="button" id="invCancelModalBtn" class="btn btn-light">Cancel</button>
+              <button type="submit" class="btn btn-red">${
+                modalMode === "edit"
+                  ? "Save Changes"
+                  : modalMode === "restock"
+                  ? "Confirm Restock"
+                  : "Save Product"
+              }</button>
             </div>
           </form>
-        </section>
+        </div>
       </div>
+    `
+      : "";
 
-      <!-- CONSOLIDATED FINISHED GOODS SALE -->
+    container.innerHTML = `
+      <input type="file" id="invQuickPhotoInput" accept="image/jpeg,image/png,image/webp,image/*" hidden />
+
+      <!-- MAIN FINISHED GOODS INVENTORY PANEL -->
       <section class="module-card">
         <div class="module-top">
-          <h2>Record Finished Goods Sale (Consolidated Single-Entry Transaction)</h2>
-          <button type="button" class="btn btn-light btn-sm" id="invViewAllSalesBtn">
-            Open Full Sales History &rarr;
-          </button>
+          <div class="title-with-tip">
+            <h2>Finished Goods Inventory</h2>
+            ${renderInfoTip("Manage ready-to-sell sportswear inventory. Click Restock Products to add new items or replenish existing stock.")}
+          </div>
+          <div class="toolbar-group">
+            <input
+              type="search"
+              id="invSearchInput"
+              class="toolbar-input"
+              placeholder="Search products..."
+              value="${searchQuery}"
+            />
+            <button type="button" id="openRestockModalBtn" class="btn btn-red btn-sm">
+              + Restock Products
+            </button>
+          </div>
         </div>
 
-        <form id="invQuickSaleForm" novalidate style="padding-bottom:8px;border-bottom:1px solid var(--border-color);">
-          <div class="form-grid-5">
-            <div class="field">
-              <label for="invSaleProductSelect">Select Product</label>
-              <select id="invSaleProductSelect" ${
-                blankItems.length === 0 ? "disabled" : ""
-              }>${saleProductOptions}</select>
-            </div>
-            <div class="field">
-              <label for="invSaleCustomerInput">Customer Name</label>
-              <input type="text" id="invSaleCustomerInput" placeholder="Enter customer name" required />
-            </div>
-            <div class="field">
-              <label for="invSaleQtyInput">Quantity Sold (pcs)</label>
-              <input type="number" id="invSaleQtyInput" min="1" value="1" ${
-                blankItems.length === 0 ? "disabled" : ""
-              } required />
-            </div>
-            <div class="field">
-              <label for="invSaleUnitPriceInput">Unit Price (\u20B1)</label>
-              <input type="number" id="invSaleUnitPriceInput" value="${
-                activeSaleProduct ? activeSaleProduct.unitPrice || 0 : 0
-              }" readonly />
-            </div>
-            <div class="field">
-              <label for="invSaleTotalInput">Total Amount (\u20B1)</label>
-              <input type="number" id="invSaleTotalInput" value="${
-                activeSaleProduct ? activeSaleProduct.unitPrice || 0 : 0
-              }" readonly />
-            </div>
-          </div>
-          <div class="form-grid-3">
-            <div class="field">
-              <label for="invSaleMethodSelect">Payment Method</label>
-              <select id="invSaleMethodSelect">
-                <option value="Cash">Cash</option>
-                <option value="GCash">GCash (Ref # Required)</option>
-                <option value="Bank Transfer">Bank Transfer</option>
-                <option value="Maya">Maya</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="invSaleRefInput">Payment Reference # (Required for GCash)</label>
-              <input type="text" id="invSaleRefInput" placeholder="Enter GCash / bank reference number" />
-            </div>
-            <div style="display:flex;align-items:end;justify-content:flex-end;padding-bottom:10px;">
-              <button type="submit" class="btn btn-red" ${
-                blankItems.length === 0 ? "disabled" : ""
-              }>
-                Confirm Sale &amp; Deduct Stock
-              </button>
-            </div>
-          </div>
-        </form>
+        <div class="toolbar-group" style="padding-bottom:6px;">
+          <button type="button" class="btn ${
+            stockFilter === "ALL" ? "btn-red" : "btn-light"
+          } btn-sm" data-stock-filter="ALL">All (${blankItems.length})</button>
+          <button type="button" class="btn ${
+            stockFilter === "In Stock" ? "btn-red" : "btn-light"
+          } btn-sm" data-stock-filter="In Stock">In Stock (${inStockCount})</button>
+          <button type="button" class="btn ${
+            stockFilter === "Low Stock" ? "btn-red" : "btn-light"
+          } btn-sm" data-stock-filter="Low Stock">Low Stock (${lowStockCount})</button>
+          <button type="button" class="btn ${
+            stockFilter === "Out of Stock" ? "btn-red" : "btn-light"
+          } btn-sm" data-stock-filter="Out of Stock">Out of Stock (${outOfStockCount})</button>
+        </div>
 
         <div class="table-scroll">
           <table class="clean-table">
             <thead>
               <tr>
-                <th>Transaction ID</th>
-                <th>Transaction Date</th>
-                <th>Product</th>
-                <th>Customer</th>
-                <th>Quantity Sold</th>
+                <th>Product &amp; Specs</th>
                 <th>Unit Price</th>
-                <th>Total Amount</th>
+                <th>Stock Qty</th>
+                <th>Status</th>
+                <th>Actions</th>
               </tr>
             </thead>
-            <tbody>${recentSalesRows}</tbody>
+            <tbody>${rowsHtml}</tbody>
           </table>
         </div>
       </section>
@@ -595,710 +423,523 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
       <!-- COMPLETED CUSTOM ORDERS READY FOR PICKUP -->
       <section class="module-card">
         <div class="module-top">
-          <h2>Completed Custom Orders Ready for Pickup</h2>
+          <div class="title-with-tip">
+            <h2>Completed Custom Orders Ready for Pickup</h2>
+            ${renderInfoTip("Custom orders that finished production and are staged for customer release.")}
+          </div>
           <span class="module-tag tag-green">${completedCustomItems.length} Ready</span>
         </div>
         <div class="table-scroll">
           <table class="clean-table">
             <thead>
               <tr>
-                <th>Custom Order Package</th>
-                <th>Order ID</th>
+                <th>Custom Order Batch</th>
+                <th>Order #</th>
                 <th>Qty</th>
                 <th>Status</th>
                 <th>Action</th>
               </tr>
             </thead>
-            <tbody>${customRows}</tbody>
+            <tbody>${completedRowsHtml}</tbody>
           </table>
         </div>
       </section>
 
-      <!-- FINISHED GOODS STOCK MOVEMENT HISTORY -->
+      <!-- COMPACT STOCK MOVEMENT HISTORY (COLLAPSIBLE TO REDUCE SCROLL) -->
       <section class="module-card">
         <div class="module-top">
-          <div>
-            <h2>Finished Goods Stock Movement History</h2>
-            <p class="module-subtitle">Complete chronological log of stock additions, deductions, walk-in sales, and completed order releases</p>
+          <div class="title-with-tip">
+            <h2>Stock Movement History (${movements.length})</h2>
+            ${renderInfoTip("Chronological ledger of restocks, manual adjustments, and completed custom order releases.")}
           </div>
-          <span class="module-tag tag-blue">${
-            (ctx.state.inventoryMovements || []).length
-          } Movement(s)</span>
+          <button type="button" id="invToggleMovementsBtn" class="btn btn-light btn-sm">
+            ${showMovements ? "Hide History" : "Show History"}
+          </button>
         </div>
-        <div class="table-scroll">
-          <table class="clean-table">
-            <thead>
-              <tr>
-                <th>Code &amp; Date</th>
-                <th>Product</th>
-                <th>Movement Type</th>
-                <th>Change</th>
-                <th>Qty Before &rarr; After</th>
-                <th>Reason / Reference</th>
-                <th>Recorded By</th>
-              </tr>
-            </thead>
-            <tbody>${movementRowsHtml}</tbody>
-          </table>
-        </div>
+        ${
+          showMovements
+            ? `<div class="table-scroll">
+                <table class="clean-table">
+                  <thead>
+                    <tr>
+                      <th>Code &amp; Date</th>
+                      <th>Product</th>
+                      <th>Type</th>
+                      <th>Change</th>
+                      <th>Before &rarr; After</th>
+                      <th>Reason</th>
+                    </tr>
+                  </thead>
+                  <tbody>${movementRowsHtml}</tbody>
+                </table>
+              </div>`
+            : ""
+        }
       </section>
+
+      ${modalHtml}
     `;
   }
 
+  function openModal(mode: ModalMode, itemId = ""): void {
+    modalMode = mode;
+    const stockItems = ctx.state.inventory.filter(
+      (i) => i.category === "Stock Apparel"
+    );
+    targetItemId = itemId || stockItems[0]?.id || "";
+    stagedImage = undefined;
+    stagedImageName = undefined;
+    modalOpen = true;
+    render();
+  }
+
+  function closeModal(): void {
+    modalOpen = false;
+    stagedImage = undefined;
+    stagedImageName = undefined;
+    render();
+  }
+
+  // ---------------- Delegated Events ----------------
   container?.addEventListener("input", (e) => {
-    const target = e.target as HTMLElement;
+    const target = e.target as HTMLInputElement;
     if (target.id === "invSearchInput") {
-      searchQuery = (target as HTMLInputElement).value;
+      searchQuery = target.value;
       render();
       restoreInputFocus("invSearchInput");
-      return;
-    }
-
-    if (target.id === "invSaleQtyInput") {
-      const qty = Math.max(
-        1,
-        Number((target as HTMLInputElement).value) || 1
-      );
-      const unitInput = document.getElementById(
-        "invSaleUnitPriceInput"
-      ) as HTMLInputElement | null;
-      const totalInput = document.getElementById(
-        "invSaleTotalInput"
-      ) as HTMLInputElement | null;
-      const unitPrice = Number(unitInput?.value) || 350;
-      if (totalInput) totalInput.value = String(qty * unitPrice);
     }
   });
 
   container?.addEventListener("change", async (e) => {
-    const target = e.target as HTMLElement;
+    const target = e.target as HTMLInputElement | HTMLSelectElement;
 
-    if (target.id === "invSaleProductSelect") {
-      selectedSaleProductId = (target as HTMLSelectElement).value;
+    if (target.id === "invExistingSelect") {
+      targetItemId = target.value;
+      stagedImage = undefined;
+      stagedImageName = undefined;
       render();
       return;
     }
 
-    if (target.id === "invProductImageInput") {
+    if (target.id === "invModalImageInput") {
       const file = (target as HTMLInputElement).files?.[0];
       if (!file) return;
       try {
-        stagedProductImage = await compressImageFile(file, 720, 0.82);
-        stagedProductImageName = file.name;
+        stagedImage = await compressImageFile(file, 480, 0.8);
+        stagedImageName = file.name;
         render();
-        ctx.showToast(`Product image "${file.name}" ready.`);
       } catch (err) {
-        logError("InventoryModule", "Failed to process new product image.", err);
-        ctx.showToast("Please select a valid JPG, PNG, or WEBP image.");
+        logError("Inventory", "Failed to compress product photo.", err);
+        ctx.showToast("Failed to process image. Use JPG, PNG, or WEBP.");
       }
       return;
     }
 
-    if (target.id === "invExistingRowPhotoInput") {
+    if (target.id === "invQuickPhotoInput" && pendingPhotoItemId) {
       const file = (target as HTMLInputElement).files?.[0];
-      if (!file || !pendingPhotoItemId) return;
       const item = ctx.state.inventory.find((i) => i.id === pendingPhotoItemId);
       pendingPhotoItemId = null;
-      if (!item) return;
+      if (!file || !item) return;
       try {
-        item.imageUrl = await compressImageFile(file, 720, 0.82);
-        appendAuditLog(
-          ctx.state,
-          "Inventory",
-          `Updated product image for "${item.itemName}".`,
-          { actionType: "inventory_update" }
-        );
+        item.imageUrl = await compressImageFile(file, 480, 0.8);
         ctx.refreshAll();
-        ctx.showToast(`Updated image for "${item.itemName}".`);
+        ctx.showToast(`Photo updated for ${item.itemName}.`);
       } catch (err) {
-        logError("InventoryModule", "Failed to update row product photo.", err);
-        ctx.showToast("Could not upload product image.");
+        logError("Inventory", "Quick photo upload failed.", err);
+        ctx.showToast("Unable to upload image.");
       }
     }
   });
 
-  container?.addEventListener("click", (e) => {
+  container?.addEventListener("click", async (e) => {
     const target = e.target as HTMLElement;
 
-    if (
-      handleImagePreviewClick(target, ctx.openImagePreview, "Product Image")
-    ) {
+    if (handleImagePreviewClick(target, ctx.openImagePreview, "Product Photo")) {
       return;
     }
 
-    if (target.id === "invTriggerImageBtn") {
-      (
-        document.getElementById("invProductImageInput") as HTMLInputElement | null
-      )?.click();
+    if (target.closest("#openRestockModalBtn")) {
+      openModal("new");
       return;
     }
 
-    if (target.id === "invRemoveImageBtn") {
-      stagedProductImage = undefined;
-      stagedProductImageName = undefined;
+    if (target.closest("#invCloseModalBtn") || target.closest("#invCancelModalBtn")) {
+      closeModal();
+      return;
+    }
+
+    if (target.id === "invRestockModal") {
+      closeModal();
+      return;
+    }
+
+    if (target.closest("#invModeNewBtn")) {
+      openModal("new");
+      return;
+    }
+
+    if (target.closest("#invModeRestockBtn")) {
+      openModal("restock");
+      return;
+    }
+
+    if (target.closest("#invModalPickImgBtn")) {
+      document.getElementById("invModalImageInput")?.click();
+      return;
+    }
+
+    if (target.closest("#invToggleMovementsBtn")) {
+      showMovements = !showMovements;
       render();
       return;
     }
 
-    if (target.id === "invViewAllSalesBtn") {
-      ctx.navigateTo("sales-logbook");
-      return;
-    }
-
-    if (target.closest("#invSearchBtn")) {
-      const input = document.getElementById(
-        "invSearchInput"
-      ) as HTMLInputElement | null;
-      searchQuery = input ? input.value : searchQuery;
-      render();
-      ctx.showToast(
-        searchQuery.trim()
-          ? `Showing inventory results for "${searchQuery.trim()}".`
-          : "Showing all finished goods products."
-      );
-      return;
-    }
-
-    if (target.id === "invClearSearchBtn") {
-      searchQuery = "";
-      render();
-      ctx.showToast("Cleared inventory search.");
-      return;
-    }
-
-    if (target.id === "invCancelEditProdBtn") {
-      editingProductId = null;
-      stagedProductImage = undefined;
-      stagedProductImageName = undefined;
-      render();
-      return;
-    }
-
-    const editProdBtn = target.closest(
-      "[data-edit-product-id]"
-    ) as HTMLElement | null;
-    if (editProdBtn) {
-      editingProductId = editProdBtn.getAttribute("data-edit-product-id");
-      stagedProductImage = undefined;
-      stagedProductImageName = undefined;
-      render();
-      return;
-    }
-
-    const uploadRowBtn = target.closest(
-      "[data-upload-photo-id]"
-    ) as HTMLElement | null;
-    if (uploadRowBtn) {
-      pendingPhotoItemId = uploadRowBtn.getAttribute("data-upload-photo-id");
-      (
-        document.getElementById(
-          "invExistingRowPhotoInput"
-        ) as HTMLInputElement | null
-      )?.click();
-      return;
-    }
-
-    const filterBtn = target.closest(
-      "[data-stock-filter]"
-    ) as HTMLElement | null;
+    const filterBtn = target.closest("[data-stock-filter]") as HTMLElement | null;
     if (filterBtn) {
-      stockFilter = filterBtn.getAttribute("data-stock-filter") as StockFilter;
-      render();
-      return;
-    }
-
-    const editPriceBtn = target.closest(
-      "[data-edit-price-id]"
-    ) as HTMLElement | null;
-    if (editPriceBtn) {
-      editingPriceItemId = editPriceBtn.getAttribute("data-edit-price-id");
-      render();
-      return;
-    }
-
-    if (target.closest("[data-cancel-price-id]")) {
-      editingPriceItemId = null;
-      render();
-      return;
-    }
-
-    const savePriceBtn = target.closest(
-      "[data-save-price-id]"
-    ) as HTMLElement | null;
-    if (savePriceBtn) {
-      const id = savePriceBtn.getAttribute("data-save-price-id");
-      const input = document.getElementById(
-        `inlinePriceInput_${id}`
-      ) as HTMLInputElement | null;
-      const newPrice = Number(input?.value);
-      if (!newPrice || newPrice <= 0) {
-        ctx.showToast("Please enter a valid positive selling price.");
-        return;
+      const f = filterBtn.getAttribute("data-stock-filter") as StockFilter | null;
+      if (f) {
+        stockFilter = f;
+        render();
       }
+      return;
+    }
+
+    const uploadWrap = target.closest("[data-upload-photo-id]") as HTMLElement | null;
+    if (uploadWrap) {
+      pendingPhotoItemId = uploadWrap.getAttribute("data-upload-photo-id");
+      document.getElementById("invQuickPhotoInput")?.click();
+      return;
+    }
+
+    const restockBtn = target.closest(
+      "[data-quick-restock-id]"
+    ) as HTMLElement | null;
+    if (restockBtn) {
+      const id = restockBtn.getAttribute("data-quick-restock-id") || "";
+      openModal("restock", id);
+      return;
+    }
+
+    const editBtn = target.closest("[data-edit-item-id]") as HTMLElement | null;
+    if (editBtn) {
+      const id = editBtn.getAttribute("data-edit-item-id") || "";
+      openModal("edit", id);
+      return;
+    }
+
+    const delBtn = target.closest("[data-del-item-id]") as HTMLElement | null;
+    if (delBtn) {
+      const id = delBtn.getAttribute("data-del-item-id") || "";
       const item = ctx.state.inventory.find((i) => i.id === id);
-      if (item) {
-        const previousPrice = item.unitPrice || 0;
-        item.unitPrice = newPrice;
-        editingPriceItemId = null;
-        appendAuditLog(
-          ctx.state,
-          "Inventory",
-          `Updated selling price of "${item.itemName}" from ${formatPeso(
-            previousPrice,
-            true
-          )} to ${formatPeso(newPrice, true)}.`,
-          {
-            actionType: "price_change",
-            recordAffected: item.itemName,
-            previousValue: formatPeso(previousPrice, true),
-            updatedValue: formatPeso(newPrice, true),
-          }
-        );
-        ctx.refreshAll();
-        ctx.showToast(
-          `Updated price of "${item.itemName}" to ${formatPeso(newPrice, true)}.`
-        );
-      }
-      return;
-    }
-
-    const adjBtn = target.closest("[data-inv-id]") as HTMLElement | null;
-    if (adjBtn) {
-      const invId = adjBtn.getAttribute("data-inv-id");
-      const delta = Number(adjBtn.getAttribute("data-delta")) || 0;
-      const item = ctx.state.inventory.find((i) => i.id === invId);
       if (!item) return;
 
+      const ok = await ctx.confirmAction({
+        title: "Delete Finished Product",
+        message: `Are you sure you want to remove "${item.itemName}" from Finished Goods Inventory?`,
+        confirmLabel: "Delete",
+        tone: "danger",
+      });
+      if (!ok) return;
+
+      ctx.state.inventory = ctx.state.inventory.filter((i) => i.id !== id);
+      appendAuditLog(
+        ctx.state,
+        "Inventory",
+        `Deleted finished product ${item.itemName}.`,
+        {
+          actionType: "inventory_update",
+          recordAffected: item.itemName,
+          previousValue: `${item.qty} pcs`,
+          updatedValue: "Removed",
+        }
+      );
+      ctx.refreshAll();
+      ctx.showToast(`Removed "${item.itemName}".`);
+      return;
+    }
+
+    const qtyBtn = target.closest("[data-qty-id]") as HTMLElement | null;
+    if (qtyBtn) {
+      const id = qtyBtn.getAttribute("data-qty-id") || "";
+      const delta = Number(qtyBtn.getAttribute("data-delta") || "0");
+      const item = ctx.state.inventory.find((i) => i.id === id);
+      if (!item || !delta) return;
+
       if (item.qty + delta < 0) {
-        ctx.showToast(
-          `Cannot deduct stock: "${item.itemName}" already has 0 pcs in stock.`
-        );
+        ctx.showToast("Cannot reduce stock below 0 pcs.");
         return;
       }
 
-      const prevQty = item.qty;
-      item.qty = prevQty + delta;
-      const threshold = item.lowStockThreshold ?? 10;
-      item.status = computeStockStatus(item.qty, threshold);
+      const ok = await ctx.confirmAction({
+        title: "Adjust Stock Quantity",
+        message: `Update "${item.itemName}" stock from ${item.qty} pcs to ${
+          item.qty + delta
+        } pcs?`,
+        confirmLabel: "Confirm",
+      });
+      if (!ok) return;
+
+      const prev = item.qty;
+      item.qty = prev + delta;
+      item.status = computeStockStatus(item.qty, item.lowStockThreshold ?? 10);
 
       recordInventoryMovement(ctx.state, {
         inventoryItemId: item.id,
         itemName: item.itemName,
-        movementType: delta >= 10 ? "Restock" : "Manual Adjustment",
+        movementType: "Manual Adjustment",
         qtyChange: delta,
-        previousQty: prevQty,
+        previousQty: prev,
         newQty: item.qty,
-        reason: delta > 0 ? `Added ${delta} pcs` : `Deducted ${Math.abs(delta)} pcs`,
+        referenceCode: item.id,
+        reason: "Quick stock adjustment",
       });
 
-      if (item.qty === 0 && delta < 0) {
+      if (item.status === "Low Stock" || item.status === "Out of Stock") {
         pushNotification(ctx.state, {
-          title: `Out of Stock Alert — ${item.itemName}`,
-          message: `${item.itemName} has 0 pcs left and is now Out of Stock.`,
+          title: `${item.status} — ${item.itemName}`,
+          message: `${item.itemName} now has ${item.qty} pcs remaining.`,
           category: "Inventory",
-          severity: "urgent",
-          targetPage: "inventory",
-        });
-      } else if (item.qty > 0 && item.qty <= threshold && delta < 0) {
-        pushNotification(ctx.state, {
-          title: `Low Stock Alert — ${item.itemName}`,
-          message: `${item.itemName} has ${item.qty} pcs remaining (threshold: ${threshold}).`,
-          category: "Inventory",
-          severity: "warning",
+          severity: item.qty === 0 ? "urgent" : "warning",
           targetPage: "inventory",
         });
       }
 
-      appendAuditLog(
-        ctx.state,
-        "Inventory",
-        `Adjusted ${item.itemName} stock by ${
-          delta > 0 ? `+${delta}` : delta
-        } pcs (Now: ${item.qty} pcs — ${item.status}).`,
-        {
-          actionType: "inventory_update",
-          recordAffected: item.itemName,
-          previousValue: `${prevQty} pcs`,
-          updatedValue: `${item.qty} pcs (${item.status})`,
-        }
-      );
       ctx.refreshAll();
+      ctx.showToast(`${item.itemName} updated to ${item.qty} pcs.`);
       return;
     }
 
-    const releaseBtn = target.closest(
-      "[data-open-release]"
-    ) as HTMLElement | null;
-    if (releaseBtn) {
-      const orderId = releaseBtn.getAttribute("data-open-release") || undefined;
-      ctx.navigateTo("workflow", orderId);
+    const wfBtn = target.closest("[data-go-wf]") as HTMLElement | null;
+    if (wfBtn) {
+      const oid = wfBtn.getAttribute("data-go-wf") || undefined;
+      ctx.navigateTo("workflow", oid);
     }
   });
 
-  container?.addEventListener("submit", (e) => {
+  container?.addEventListener("submit", async (e) => {
     const form = e.target as HTMLFormElement;
+    if (form.id !== "invRestockForm") return;
+    e.preventDefault();
+    if (isSubmittingRestock) return;
 
-    if (form.id === "invAddStockForm") {
-      e.preventDefault();
-      const name = (
-        document.getElementById("invNewItemName") as HTMLInputElement
-      ).value.trim();
-      const productSubcategory =
-        (
-          document.getElementById(
-            "invNewSubcatSelect"
-          ) as HTMLSelectElement | null
-        )?.value || "Stock Jersey";
-      const lowStockThreshold = Math.max(
-        1,
-        Number(
-          (
-            document.getElementById(
-              "invNewThresholdInput"
-            ) as HTMLInputElement | null
-          )?.value
-        ) || 10
-      );
-      const sizeInfo =
-        (
-          document.getElementById("invNewSizeInput") as HTMLInputElement | null
-        )?.value.trim() || "Assorted";
-      const colorInfo =
-        (
-          document.getElementById("invNewColorInput") as HTMLInputElement | null
-        )?.value.trim() || "Standard";
-      const description =
-        (
-          document.getElementById("invNewDescInput") as HTMLInputElement | null
-        )?.value.trim() || "";
-      const unitPrice = Number(
-        (document.getElementById("invNewItemPrice") as HTMLInputElement).value
-      );
-      const qty = Number(
-        (document.getElementById("invNewItemQty") as HTMLInputElement).value
-      );
+    const name = (
+      document.getElementById("invModalName") as HTMLInputElement | null
+    )?.value.trim();
+    const category =
+      (
+        document.getElementById("invModalCategory") as HTMLSelectElement | null
+      )?.value || "Stock Jersey";
+    const sizeInfo =
+      (document.getElementById("invModalSize") as HTMLInputElement | null)?.value.trim() ||
+      "Assorted";
+    const colorInfo =
+      (document.getElementById("invModalColor") as HTMLInputElement | null)?.value.trim() ||
+      "Standard";
+    const specs =
+      (document.getElementById("invModalSpecs") as HTMLInputElement | null)?.value.trim() ||
+      "";
+    const qty = Number(
+      (document.getElementById("invModalQty") as HTMLInputElement | null)?.value || "0"
+    );
+    const price = Number(
+      (document.getElementById("invModalPrice") as HTMLInputElement | null)?.value || "0"
+    );
+    const threshold = Math.max(
+      1,
+      Number(
+        (document.getElementById("invModalThreshold") as HTMLInputElement | null)
+          ?.value || "10"
+      )
+    );
 
-      if (!name) {
-        ctx.showToast("Please enter a product name.");
-        return;
-      }
-      if (Number.isNaN(unitPrice) || unitPrice <= 0) {
-        ctx.showToast(
-          "Please enter a valid selling price greater than \u20B10."
-        );
-        return;
-      }
-      if (Number.isNaN(qty) || qty < 0) {
-        ctx.showToast("Quantity cannot be negative.");
-        return;
-      }
+    if (!name) {
+      ctx.showToast("Please enter the product name.");
+      return;
+    }
+    if (price <= 0) {
+      ctx.showToast("Please enter a valid unit price greater than \u20B10.");
+      return;
+    }
+    if (modalMode !== "edit" && qty < 1) {
+      ctx.showToast("Quantity to stock must be at least 1 pc.");
+      return;
+    }
+    if (modalMode === "edit" && qty < 0) {
+      ctx.showToast("Stock quantity cannot be negative.");
+      return;
+    }
 
-      if (editingProductId) {
-        const targetItem = ctx.state.inventory.find(
-          (i) => i.id === editingProductId
-        );
-        if (targetItem) {
-          const prevSummary = `${targetItem.itemName} | ${formatPeso(
-            targetItem.unitPrice,
-            true
-          )} | ${targetItem.qty} pcs`;
-          const prevQty = targetItem.qty;
-          const prevPrice = targetItem.unitPrice;
+    const confirmMsg =
+      modalMode === "edit"
+        ? `Save updated details for "${name}" (${qty} pcs at ${formatPeso(price, true)})?`
+        : modalMode === "restock"
+        ? `Add +${qty} pcs restock to "${name}" at ${formatPeso(price, true)}?`
+        : `Add "${name}" (${qty} pcs at ${formatPeso(price, true)}) to Finished Goods Inventory?`;
 
-          targetItem.itemName = name;
-          targetItem.productSubcategory = productSubcategory;
-          targetItem.description = description;
-          targetItem.sizeInfo = sizeInfo;
-          targetItem.colorInfo = colorInfo;
-          targetItem.unitPrice = unitPrice;
-          targetItem.lowStockThreshold = lowStockThreshold;
-          targetItem.qty = qty;
-          if (stagedProductImage) targetItem.imageUrl = stagedProductImage;
-          targetItem.status = computeStockStatus(qty, lowStockThreshold);
+    isSubmittingRestock = true;
+    const confirmed = await ctx.confirmAction({
+      title:
+        modalMode === "edit"
+          ? "Update Product"
+          : modalMode === "restock"
+          ? "Confirm Product Restock"
+          : "Add Finished Product",
+      message: confirmMsg,
+      confirmLabel: "Confirm",
+    });
+    if (!confirmed) {
+      isSubmittingRestock = false;
+      return;
+    }
 
-          if (qty !== prevQty) {
-            recordInventoryMovement(ctx.state, {
-              inventoryItemId: targetItem.id,
-              itemName: targetItem.itemName,
-              movementType: "Manual Adjustment",
-              qtyChange: qty - prevQty,
-              previousQty: prevQty,
-              newQty: qty,
-              reason: "Edited product stock quantity",
-            });
-          }
+    try {
 
-          appendAuditLog(
-            ctx.state,
-            "Inventory",
-            `Updated finished goods product "${name}" (${qty} pcs @ ${formatPeso(
-              unitPrice,
-              true
-            )}, threshold: ${lowStockThreshold}).`,
-            {
-              actionType:
-                prevPrice !== unitPrice ? "price_change" : "inventory_update",
-              recordAffected: name,
-              previousValue: prevSummary,
-              updatedValue: `${name} | ${formatPeso(unitPrice, true)} | ${qty} pcs`,
-            }
-          );
+    if (modalMode === "edit") {
+      const existing = ctx.state.inventory.find((i) => i.id === targetItemId);
+      if (!existing) return;
+      const prevQty = existing.qty;
+      existing.itemName = name;
+      existing.productSubcategory = category;
+      existing.sizeInfo = sizeInfo;
+      existing.colorInfo = colorInfo;
+      existing.description = specs;
+      existing.unitPrice = price;
+      existing.lowStockThreshold = threshold;
+      existing.qty = qty;
+      existing.status = computeStockStatus(qty, threshold);
+      if (stagedImage) existing.imageUrl = stagedImage;
 
-          editingProductId = null;
-          stagedProductImage = undefined;
-          stagedProductImageName = undefined;
-          ctx.refreshAll();
-          ctx.showToast(`Updated product "${name}".`);
-        }
-        return;
-      }
-
-      const existing = ctx.state.inventory.find(
-        (i) =>
-          i.category === "Stock Apparel" &&
-          i.itemName.toLowerCase() === name.toLowerCase()
-      );
-
-      if (existing) {
-        const prevQty = existing.qty;
-        existing.qty += qty;
-        existing.unitPrice = unitPrice;
-        existing.productSubcategory = productSubcategory;
-        existing.description = description || existing.description;
-        existing.sizeInfo = sizeInfo || existing.sizeInfo;
-        existing.colorInfo = colorInfo || existing.colorInfo;
-        existing.lowStockThreshold = lowStockThreshold;
-        if (stagedProductImage) existing.imageUrl = stagedProductImage;
-        existing.status = computeStockStatus(existing.qty, lowStockThreshold);
-
+      if (qty !== prevQty) {
         recordInventoryMovement(ctx.state, {
           inventoryItemId: existing.id,
           itemName: existing.itemName,
-          movementType: "Restock",
-          qtyChange: qty,
+          movementType: "Manual Adjustment",
+          qtyChange: qty - prevQty,
           previousQty: prevQty,
-          newQty: existing.qty,
-          reason: `Restocked +${qty} pcs`,
-        });
-
-        appendAuditLog(
-          ctx.state,
-          "Inventory",
-          `Restocked "${name}" (+${qty} pcs @ ${formatPeso(unitPrice, true)}).`,
-          {
-            actionType: "inventory_update",
-            recordAffected: name,
-            previousValue: `${prevQty} pcs`,
-            updatedValue: `${existing.qty} pcs (${existing.status})`,
-          }
-        );
-      } else {
-        const newId = `INV-${Date.now()}`;
-        const newStatus = computeStockStatus(qty, lowStockThreshold);
-        ctx.state.inventory.unshift({
-          id: newId,
-          itemName: name,
-          category: "Stock Apparel",
-          productSubcategory,
-          description,
-          sizeInfo,
-          colorInfo,
-          qty,
-          unitPrice,
-          imageUrl: stagedProductImage,
-          lowStockThreshold,
-          status: newStatus,
-        });
-
-        recordInventoryMovement(ctx.state, {
-          inventoryItemId: newId,
-          itemName: name,
-          movementType: "Initial Stock",
-          qtyChange: qty,
-          previousQty: 0,
           newQty: qty,
-          reason: `Added new finished goods product (${productSubcategory})`,
+          referenceCode: existing.id,
+          reason: "Product details updated",
         });
-
-        if (qty === 0) {
-          pushNotification(ctx.state, {
-            title: `Out of Stock Alert — ${name}`,
-            message: `${name} was added with 0 pcs in stock.`,
-            category: "Inventory",
-            severity: "urgent",
-            targetPage: "inventory",
-          });
-        } else if (qty <= lowStockThreshold) {
-          pushNotification(ctx.state, {
-            title: `Low Stock Alert — ${name}`,
-            message: `${name} has ${qty} pcs (at/below threshold of ${lowStockThreshold} pcs).`,
-            category: "Inventory",
-            severity: "warning",
-            targetPage: "inventory",
-          });
-        }
-
-        appendAuditLog(
-          ctx.state,
-          "Inventory",
-          `Added finished product "${name}" (${qty} pcs @ ${formatPeso(
-            unitPrice,
-            true
-          )}).`,
-          {
-            actionType: "inventory_update",
-            recordAffected: name,
-            previousValue: "0 pcs",
-            updatedValue: `${qty} pcs @ ${formatPeso(unitPrice, true)}`,
-          }
-        );
       }
+      appendAuditLog(
+        ctx.state,
+        "Inventory",
+        `Updated finished product "${existing.itemName}" (${qty} pcs, ${formatPeso(price, true)}).`,
+        {
+          actionType: "inventory_update",
+          recordAffected: existing.itemName,
+          previousValue: `${prevQty} pcs`,
+          updatedValue: `${qty} pcs`,
+        }
+      );
+      closeModal();
+      ctx.refreshAll();
+      ctx.showToast(`Product "${existing.itemName}" updated.`);
+      return;
+    }
 
-      stagedProductImage = undefined;
-      stagedProductImageName = undefined;
+    // Restock existing product OR match existing by exact name
+    const existingMatch =
+      modalMode === "restock"
+        ? ctx.state.inventory.find((i) => i.id === targetItemId)
+        : ctx.state.inventory.find(
+            (i) =>
+              i.category === "Stock Apparel" &&
+              i.itemName.trim().toLowerCase() === name.toLowerCase()
+          );
 
+    if (existingMatch) {
+      const prevQty = existingMatch.qty;
+      existingMatch.qty += qty;
+      existingMatch.unitPrice = price;
+      existingMatch.productSubcategory = category;
+      existingMatch.sizeInfo = sizeInfo;
+      existingMatch.colorInfo = colorInfo;
+      if (specs) existingMatch.description = specs;
+      existingMatch.lowStockThreshold = threshold;
+      existingMatch.status = computeStockStatus(
+        existingMatch.qty,
+        threshold
+      );
+      if (stagedImage) existingMatch.imageUrl = stagedImage;
+
+      recordInventoryMovement(ctx.state, {
+        inventoryItemId: existingMatch.id,
+        itemName: existingMatch.itemName,
+        movementType: "Restock",
+        qtyChange: qty,
+        previousQty: prevQty,
+        newQty: existingMatch.qty,
+        referenceCode: existingMatch.id,
+        reason: `Restocked +${qty} pcs`,
+      });
+      appendAuditLog(
+        ctx.state,
+        "Inventory",
+        `Restocked ${existingMatch.itemName} (+${qty} pcs -> ${existingMatch.qty} pcs).`,
+        {
+          actionType: "inventory_update",
+          recordAffected: existingMatch.itemName,
+          previousValue: `${prevQty} pcs`,
+          updatedValue: `${existingMatch.qty} pcs`,
+        }
+      );
+      closeModal();
       ctx.refreshAll();
       ctx.showToast(
-        `Saved "${name}" (${qty} pcs at ${formatPeso(unitPrice, true)}/pc).`
+        `Restocked "${existingMatch.itemName}" (+${qty} pcs). New stock: ${existingMatch.qty} pcs.`
       );
       return;
     }
 
-    if (form.id === "invQuickSaleForm") {
-      e.preventDefault();
-      const prodSelect = document.getElementById(
-        "invSaleProductSelect"
-      ) as HTMLSelectElement;
-      const customerInput = document.getElementById(
-        "invSaleCustomerInput"
-      ) as HTMLInputElement;
-      const qtyInput = document.getElementById(
-        "invSaleQtyInput"
-      ) as HTMLInputElement;
-      const methodSelect = document.getElementById(
-        "invSaleMethodSelect"
-      ) as HTMLSelectElement | null;
-      const refInput = document.getElementById(
-        "invSaleRefInput"
-      ) as HTMLInputElement | null;
+    // Brand new Finished Goods product
+    const sku = `INV-FG-${String(ctx.state.inventory.length + 1).padStart(
+      3,
+      "0"
+    )}-${Date.now().toString().slice(-3)}`;
+    const newItem: InventoryItem = {
+      id: sku,
+      itemName: name,
+      category: "Stock Apparel",
+      productSubcategory: category,
+      sizeInfo,
+      colorInfo,
+      description: specs,
+      qty,
+      unitPrice: price,
+      lowStockThreshold: threshold,
+      imageUrl: stagedImage,
+      status: computeStockStatus(qty, threshold),
+    };
+    ctx.state.inventory.unshift(newItem);
 
-      const productId = prodSelect?.value;
-      const customer = customerInput?.value.trim() || "Walk-In Customer";
-      const qtySold = Math.max(1, Number(qtyInput?.value) || 1);
-      const paymentMethod = (methodSelect?.value || "Cash") as PaymentMethod;
-      const normRef = normalizePaymentRef(refInput?.value || "");
-
-      const stockItem = ctx.state.inventory.find((i) => i.id === productId);
-      if (!stockItem) {
-        ctx.showToast("Please select a valid product.");
-        return;
+    recordInventoryMovement(ctx.state, {
+      inventoryItemId: sku,
+      itemName: name,
+      movementType: "Initial Stock",
+      qtyChange: qty,
+      previousQty: 0,
+      newQty: qty,
+      referenceCode: sku,
+      reason: "Added via Restock Products",
+    });
+    appendAuditLog(
+      ctx.state,
+      "Inventory",
+      `Added finished product "${name}" (${qty} pcs @ ${formatPeso(price, true)}).`,
+      {
+        actionType: "inventory_update",
+        recordAffected: name,
+        previousValue: "0 pcs",
+        updatedValue: `${qty} pcs`,
       }
-      if (stockItem.qty <= 0) {
-        ctx.showToast(
-          `"${stockItem.itemName}" is Out of Stock (0 pcs available).`
-        );
-        return;
-      }
-      if (stockItem.qty < qtySold) {
-        ctx.showToast(
-          `Insufficient stock for "${stockItem.itemName}" (Only ${stockItem.qty} pcs available).`
-        );
-        return;
-      }
-      if (paymentMethod === "GCash" && normRef.length < 4) {
-        ctx.showToast(
-          "Please enter the customer's GCash reference number (min. 4 characters)."
-        );
-        return;
-      }
-      if (normRef && hasDuplicatePaymentReference(ctx.state, normRef)) {
-        ctx.showToast(
-          `Duplicate payment reference number "${normRef}" has already been recorded.`
-        );
-        return;
-      }
+    );
 
-      const linkedCust = findOrCreateCustomer(ctx.state, {
-        fullName: customer,
-      });
-
-      const unitPrice = stockItem.unitPrice || 350;
-      const totalAmount = qtySold * unitPrice;
-      const prevQty = stockItem.qty;
-
-      stockItem.qty -= qtySold;
-      stockItem.status = computeStockStatus(
-        stockItem.qty,
-        stockItem.lowStockThreshold ?? 10
-      );
-
-      const entry = appendLogbookEntry(ctx.state, {
-        orderId: "WALK-IN",
-        customerId: linkedCust?.id,
-        clientName: customer,
-        particulars: stockItem.itemName,
-        productId: stockItem.id,
-        qty: qtySold,
-        unitPrice,
-        paymentType: "Walk-In Stock Sale" as LogbookPaymentType,
-        paymentMethod,
-        referenceNumber: normRef || undefined,
-        amountPaid: totalAmount,
-        balanceRemaining: 0,
-        remarks: `${qtySold} pcs × ${formatPeso(unitPrice)} (${stockItem.status})`,
-      });
-
-      recordInventoryMovement(ctx.state, {
-        inventoryItemId: stockItem.id,
-        itemName: stockItem.itemName,
-        movementType: "Walk-In Sale",
-        qtyChange: -qtySold,
-        previousQty: prevQty,
-        newQty: stockItem.qty,
-        referenceCode: entry.logNo,
-        reason: `Sold to ${customer} via ${paymentMethod}`,
-      });
-
-      const lowThreshold = stockItem.lowStockThreshold ?? 10;
-      if (stockItem.qty === 0) {
-        pushNotification(ctx.state, {
-          title: `Out of Stock — ${stockItem.itemName}`,
-          message: `${stockItem.itemName} reached 0 pcs after selling ${qtySold} pcs (${entry.logNo}).`,
-          category: "Inventory",
-          severity: "urgent",
-          targetPage: "inventory",
-        });
-      } else if (stockItem.qty <= lowThreshold) {
-        pushNotification(ctx.state, {
-          title: `Low Stock Alert — ${stockItem.itemName}`,
-          message: `${stockItem.itemName} has ${stockItem.qty} pcs remaining after ${entry.logNo}.`,
-          category: "Inventory",
-          severity: "warning",
-          targetPage: "inventory",
-        });
-      }
-
-      appendAuditLog(
-        ctx.state,
-        "Sales",
-        `Sold ${qtySold} pcs of "${stockItem.itemName}" (${formatPeso(
-          unitPrice
-        )}/pc = ${formatPeso(totalAmount, true)}) via ${paymentMethod} in ${
-          entry.logNo
-        }.`,
-        {
-          actionType: "payment",
-          recordAffected: stockItem.itemName,
-          previousValue: `${prevQty} pcs`,
-          updatedValue: `${stockItem.qty} pcs (${stockItem.status})`,
-        }
-      );
-      ctx.refreshAll();
-      ctx.showToast(
-        `Recorded consolidated sale ${entry.logNo}: ${qtySold} pcs of ${
-          stockItem.itemName
-        } (${formatPeso(totalAmount, true)}).`
-      );
+    closeModal();
+    ctx.refreshAll();
+    ctx.showToast(`Added "${name}" (${qty} pcs) to Finished Goods Inventory.`);
+    } finally {
+      isSubmittingRestock = false;
     }
   });
 

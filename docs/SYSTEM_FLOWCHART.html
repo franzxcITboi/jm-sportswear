@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>JM Maker Sportswear — Web System Flowcharts</title>
+    <script type="module">
+      import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+      mermaid.initialize({
+        startOnLoad: true,
+        theme: "base",
+        themeVariables: {
+          primaryColor: "#fee2e2",
+          primaryTextColor: "#111827",
+          primaryBorderColor: "#c62828",
+          lineColor: "#475569",
+          secondaryColor: "#f8fafc",
+          tertiaryColor: "#eff6ff",
+          fontFamily: "Inter, Arial, sans-serif",
+        },
+      });
+    </script>
+    <style>
+      body {
+        font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        background: #f8fafc;
+        color: #111827;
+        margin: 0;
+        padding: 24px;
+      }
+      .sheet {
+        max-width: 1080px;
+        margin: 0 auto;
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 14px;
+        padding: 28px 32px;
+        box-shadow: 0 10px 30px rgba(15, 23, 42, 0.06);
+      }
+      .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        border-bottom: 3px solid #c62828;
+        padding-bottom: 14px;
+        margin-bottom: 22px;
+      }
+      .header h1 {
+        margin: 0;
+        font-size: 1.45rem;
+        color: #111827;
+      }
+      .header p {
+        margin: 4px 0 0;
+        font-size: 0.88rem;
+        color: #475569;
+      }
+      .print-btn {
+        background: #c62828;
+        color: #ffffff;
+        border: none;
+        padding: 10px 16px;
+        border-radius: 8px;
+        font-weight: 700;
+        font-size: 0.86rem;
+        cursor: pointer;
+      }
+      h2 {
+        margin: 26px 0 10px;
+        font-size: 1.08rem;
+        color: #991b1b;
+        border-left: 4px solid #c62828;
+        padding-left: 10px;
+      }
+      .diagram-card {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 10px;
+        padding: 16px;
+        overflow-x: auto;
+        page-break-inside: avoid;
+      }
+      @media print {
+        body { background: #ffffff; padding: 0; }
+        .sheet { border: none; box-shadow: none; padding: 10px; }
+        .print-btn { display: none; }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="sheet">
+      <div class="header">
+        <div>
+          <h1>JM MAKER SPORTSWEAR &mdash; WEB SYSTEM FLOWCHARTS</h1>
+          <p>Point of Sale &amp; Finished Goods Inventory System with Staff Attendance Monitoring, 2FA OTP &amp; Sales Analytics</p>
+        </div>
+        <button class="print-btn" onclick="window.print()">Print / Save PDF</button>
+      </div>
+
+      <h2>1. Master End-to-End Web Application Flowchart</h2>
+      <div class="diagram-card">
+        <pre class="mermaid">
+flowchart TD
+    Start(["Start: Open Website"]) --> AuthCheck{"Owner Signed In<br/>& OTP Verified?"}
+    AuthCheck -- No --> Gate["Pre-Login Verification Pop-Up<br/>(Verify Gmail OTP or +63 Mobile OTP First)"]
+    Gate --> OtpCheck{"6-Digit OTP Valid?"}
+    OtpCheck -- No --> Gate
+    OtpCheck -- Yes --> LoginPage["Owner Sign-In Page (index.html)"]
+    LoginPage --> Action{"Choose Action"}
+    Action -- "Sign In" --> Step1["Enter Owner Gmail & Password"]
+    Step1 --> Valid{"Valid Credentials?"}
+    Valid -- No --> LoginPage
+    Valid -- Yes --> Dash
+
+    Action -- "Create Account" --> Reg["Enter Name, Gmail, +63 Mobile, Password<br/>+ Verify 6-Digit OTP"] --> Dash
+    Action -- "Forgot Password" --> Reset["Verify Gmail or +63 Mobile OTP<br/>& Set New Password"] --> LoginPage
+
+    AuthCheck -- Yes --> Dash["Simplified Dashboard<br/>Top: Revenue Graph | Custom Orders<br/>Bottom: Finished Goods Monitoring"]
+
+    Dash --> Menu{"Collapsible Sidebar & Upper-Right Menu"}
+    Menu --> Inv["Finished Goods<br/>(+ Restock Products Pop-Up)"]
+    Menu --> Pos["Custom Orders & POS<br/>(Auto Payment Link + Generate Receipt)"]
+    Menu --> Wf["Order Fulfillment<br/>(Editable 4 Steps + Edit Log)"]
+    Menu --> Pay["Payment Proofs<br/>(Auto Links + Approve / Reject)"]
+    Menu --> Hist["Sales History Ledger"]
+    Menu --> Rep["Sales Reports<br/>(Daily / Weekly / Monthly / Trend Graphs)"]
+    Menu --> Staff["Staff Monitoring<br/>(+ Add Staff Pop-Up + Attendance)"]
+    Menu --> Notif["Notifications<br/>(Hover/Tap Bell Preview)"]
+    Menu --> Profile["Upper-Right Profile Menu<br/>(Avatar, 2FA Settings, Theme, Sign Out)"]
+    Profile -- "Sign Out + Confirm" --> LoginPage
+        </pre>
+      </div>
+
+      <h2>2. Custom Order POS, Automatic Payment Link, Verification &amp; Receipt (PAID / TO PAY)</h2>
+      <div class="diagram-card">
+        <pre class="mermaid">
+flowchart TD
+    Form["Create Custom Order<br/>(Team Name, +63 Mobile, Specs, Sizes, Discount)"] --> Method{"Payment Method"}
+    Method -- Cash --> NoRef["Hide Reference # Field"]
+    Method -- "GCash / Bank / Maya" --> Ref["Show Reference # Field"]
+    NoRef --> Confirm["Confirmation Pop-Up"]
+    Ref --> Confirm
+    Confirm -- Cancel --> Form
+    Confirm -- Confirm --> Saved["Save Order + Auto-Generate<br/>Tokenized Payment Link"]
+    Saved --> Buyer["Customer Opens Link & Uploads Proof"]
+    Buyer --> Review{"Owner Review<br/>(Confirm Pop-Up)"}
+    Review -- Reject --> Buyer
+    Review -- Approve --> Credited["Credit Order & Sales History"]
+    Saved --> Receipt["Click 'Generate Receipt'"]
+    Credited --> Receipt
+    Receipt --> Paid{"Verified Paid >= Total?"}
+    Paid -- Yes --> RPaid["Receipt Status: PAID<br/>(Print / Save .html / Share)"]
+    Paid -- No --> RToPay["Receipt Status: TO PAY<br/>(Shows Remaining Balance)"]
+        </pre>
+      </div>
+
+      <h2>3. Editable Order Fulfillment, Finished Goods Restocking &amp; Staff Attendance</h2>
+      <div class="diagram-card">
+        <pre class="mermaid">
+flowchart LR
+    subgraph WF ["Editable 4-Step Fulfillment"]
+      A["1. Order Received"] --> B["2. Production"] --> C["3. Quality Inspection"] --> D["4. Ready for Release"] --> E{"PAID?"}
+      E -- Yes --> F["Released"]
+      E -- No --> G["Hold Until Paid"]
+      Edit["Edit Steps Modal + Reason"] -.-> B
+    end
+    subgraph FG ["Finished Goods Restock Modal"]
+      R1["Click '+ Restock Products'"] --> R2["Add New or Update Existing"] --> R3["Confirm Pop-Up"] --> R4["Update Stock & Movement Log"]
+    end
+    subgraph ST ["Staff Attendance (Owner-Only)"]
+      S1["Click '+ Add Staff' Modal"] --> S2["Staff Directory (+63 Mobile)"] --> S3["Mark Daily Attendance<br/>(Present/Late/Half Day/Absent/Leave)"] --> S4["Attendance History & Print"]
+    end
+        </pre>
+      </div>
+    </div>
+  </body>
+</html>

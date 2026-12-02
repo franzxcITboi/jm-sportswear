@@ -5,10 +5,7 @@
 // Payments, Sales Logbook, Notifications, Audit Logs, and Owner Profile).
 // ============================================================================
 
-import {
-  DEFAULT_LOGO_PATH,
-  XXL_SURCHARGE_PER_PIECE,
-} from "../config/constants";
+import { DEFAULT_LOGO_PATH } from "../config/constants";
 import type {
   AuditLogRow,
   CustomerRow,
@@ -22,7 +19,10 @@ import type {
   PaymentProofSubmissionRow,
   PaymentVerificationLinkRow,
   SalesLogbookRow,
+  StaffAttendanceRow,
   StaffMemberRow,
+  StaffSalaryPaymentRow,
+  StaffSalaryRecordRow,
   StaffTaskRow,
 } from "../types/database.types";
 import type {
@@ -30,6 +30,7 @@ import type {
   CustomerRecord,
   CustomOrder,
   FulfillmentChecklist,
+  FulfillmentEditLog,
   InventoryItem,
   InventoryMovementEntry,
   NotificationCategory,
@@ -39,7 +40,10 @@ import type {
   PaymentVerificationLink,
   SalesLogbookEntry,
   SizeBreakdown,
+  StaffAttendanceRecord,
   StaffMember,
+  StaffSalaryPayment,
+  StaffSalaryRecord,
   StaffTask,
   StockCondition,
 } from "../types/system.types";
@@ -108,7 +112,7 @@ export function mapBreakdownToSizeInserts(
     owner_id: ownerId,
     size_code: code,
     quantity: Math.max(0, Number(sizes[code]) || 0),
-    surcharge_per_piece: code === "XXL" ? XXL_SURCHARGE_PER_PIECE : 0,
+    surcharge_per_piece: 0,
   }));
 }
 
@@ -168,6 +172,9 @@ export function mapOrderRowToDomain(
     stage: row.stage,
     specsVerified: Boolean(row.specs_verified),
     fulfillmentChecklist: mapChecklistRowToDomain(checklistRow),
+    fulfillmentEditHistory: Array.isArray(row.fulfillment_edit_history)
+      ? (row.fulfillment_edit_history as unknown as FulfillmentEditLog[])
+      : [],
     assignedStaffId:
       row.assigned_staff_id && staffUuidToCode
         ? staffUuidToCode.get(row.assigned_staff_id)
@@ -327,7 +334,8 @@ export function mapNotificationRowToDomain(
     severity: row.severity,
     timestamp: formatDbTimestamp(row.created_at),
     read: row.is_read,
-    targetPage: row.target_page,
+    targetPage:
+      row.target_page === "customers" ? "pos-specs" : row.target_page,
     linkedOrderId: row.linked_order_id
       ? orderUuidToCode.get(row.linked_order_id)
       : undefined,
@@ -379,6 +387,11 @@ export function mapStaffMemberRowToDomain(row: StaffMemberRow): StaffMember {
     availabilityStatus: row.availability_status,
     accountStatus: row.account_status,
     shiftSchedule: row.shift_schedule,
+    salaryRate: Number(row.salary_rate) || 0,
+    salaryPeriod:
+      row.salary_period === "Weekly" || row.salary_period === "Monthly"
+        ? row.salary_period
+        : "Daily",
     permissions: {
       canManagePOS: Boolean(row.perm_pos),
       canManageOrders: Boolean(row.perm_orders),
@@ -390,6 +403,70 @@ export function mapStaffMemberRowToDomain(row: StaffMemberRow): StaffMember {
       ? formatDbTimestamp(row.last_login_at)
       : undefined,
     createdAt: formatDbTimestamp(row.created_at),
+  };
+}
+
+export function mapStaffAttendanceRowToDomain(
+  row: StaffAttendanceRow,
+  staffUuidToCode: Map<string, string>
+): StaffAttendanceRecord {
+  const staffCode = staffUuidToCode.get(row.staff_member_id) || row.staff_member_id;
+  return {
+    id: `${staffCode}_${row.attendance_date}`,
+    dbId: row.id,
+    staffMemberId: staffCode,
+    attendanceDate: row.attendance_date,
+    status: row.status,
+    timeIn: row.time_in || "",
+    timeOut: row.time_out || "",
+    remarks: row.remarks || "",
+    updatedAt: formatDbTimestamp(row.updated_at || row.created_at),
+  };
+}
+
+export function mapStaffSalaryRecordRowToDomain(
+  row: StaffSalaryRecordRow,
+  staffUuidToCode: Map<string, string>
+): StaffSalaryRecord {
+  const staffCode = staffUuidToCode.get(row.staff_member_id) || row.staff_member_id;
+  return {
+    id: row.record_code,
+    dbId: row.id,
+    staffMemberId: staffCode,
+    salaryRate: Number(row.salary_rate) || 0,
+    salaryPeriod: row.salary_period,
+    periodLabel: row.period_label,
+    unitsWorked: Number(row.units_worked) || 1,
+    totalEarned: Number(row.total_earned) || 0,
+    amountPaid: Number(row.amount_paid) || 0,
+    remainingBalance: Number(row.remaining_balance) || 0,
+    status: row.status,
+    lastPaymentDate: row.last_payment_date || undefined,
+    notes: row.notes || "",
+    updatedAt: formatDbLogbookTimestamp(row.updated_at || row.created_at),
+  };
+}
+
+export function mapStaffSalaryPaymentRowToDomain(
+  row: StaffSalaryPaymentRow,
+  staffUuidToCode: Map<string, string>,
+  salaryUuidToCode: Map<string, string>
+): StaffSalaryPayment {
+  const staffCode = staffUuidToCode.get(row.staff_member_id) || row.staff_member_id;
+  const recCode = salaryUuidToCode.get(row.salary_record_id) || row.salary_record_id;
+  return {
+    id: row.payment_code,
+    dbId: row.id,
+    salaryRecordId: recCode,
+    staffMemberId: staffCode,
+    salaryPeriod: row.salary_period,
+    periodLabel: row.period_label,
+    amountPaid: Number(row.amount_paid) || 0,
+    remainingAfter: Number(row.remaining_after) || 0,
+    paymentDate: row.payment_date,
+    paymentMethod: row.payment_method,
+    notes: row.notes || "",
+    recordedAt: formatDbLogbookTimestamp(row.recorded_at || row.created_at),
   };
 }
 

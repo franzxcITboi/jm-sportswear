@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Owner/Manager Portal | JM Maker Sportswear</title>
+    <title>Owner Portal | JM Maker Sportswear</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -13,49 +13,89 @@
     <link rel="stylesheet" href="./src/styles/login.css" />
   </head>
   <body>
-    <!-- SECURITY PIN ACCESS GATE (Required before using the website) -->
-    <div id="sitePinGate" class="pin-gate-backdrop" role="dialog" aria-modal="true" aria-labelledby="pinGateTitle">
-      <div class="pin-gate-card" id="pinGateCard">
-        <div class="logo-box" style="margin-bottom:1.1rem;">
-          <img src="./images/logo.png" alt="JM Maker Sportswear Logo" style="width:92px;height:92px;border-radius:50%;object-fit:cover;border:3px solid var(--brand-red);margin:0 auto 0.65rem;display:block;background:#fff;" />
-          <h2 id="pinGateTitle">Security PIN Required</h2>
-          <p class="verse">Authorized Access Gate</p>
-          <p class="motto" style="margin-top:0.45rem;">Enter the 8-digit Owner Security PIN to unlock JM Maker Sportswear.</p>
+    <!-- PRE-LOGIN VERIFICATION POP-UP (Verify Gmail or +63 Mobile OTP before Login Page) -->
+    <div id="siteOtpGate" class="otp-gate-backdrop" role="dialog" aria-modal="true" aria-labelledby="otpGateTitle">
+      <div class="otp-gate-card" id="otpGateCard">
+        <div class="logo-box" style="margin-bottom:0.95rem;">
+          <img src="./images/logo.png" alt="JM Maker Sportswear Logo" class="otp-gate-logo" />
+          <h2 id="otpGateTitle">Owner Verification</h2>
+          <p class="verse">Two-Step Verification (2FA)</p>
+          <p class="motto" style="margin-top:0.35rem;">*Verify your Gmail or +63 mobile number to access the login page.</p>
         </div>
-        <div id="pinGateStatus" class="status-banner status-error" role="alert" hidden></div>
-        <form id="sitePinGateForm" novalidate style="display:flex;flex-direction:column;gap:0.9rem;">
+
+        <div id="otpGateStatus" class="status-banner" role="alert" hidden></div>
+
+        <form id="siteOtpGateForm" novalidate style="display:flex;flex-direction:column;gap:0.75rem;">
           <div class="input-group">
-            <label for="sitePinInput">Owner Security PIN</label>
-            <div class="password-wrapper">
-              <input
-                type="password"
-                id="sitePinInput"
-                inputmode="numeric"
-                maxlength="8"
-                placeholder="Enter 8-digit security PIN"
-                autocomplete="off"
-                required
-              />
-              <button
-                type="button"
-                id="toggleSitePinBtn"
-                class="toggle-password-btn"
-                aria-label="Show PIN"
-              >
-                Show
+            <label>Preferred Verification Method</label>
+            <div class="otp-channel-row">
+              <button type="button" id="gateGmailTab" class="otp-channel-btn active">
+                Gmail OTP
+              </button>
+              <button type="button" id="gateMobileTab" class="otp-channel-btn">
+                Mobile OTP (+63)
               </button>
             </div>
-            <span class="error-msg" id="sitePinError"></span>
           </div>
-          <button type="submit" id="unlockSiteBtn" class="login-btn">
-            <span class="btn-text">Unlock System</span>
+
+          <div class="input-group" id="gateGmailWrap">
+            <label for="gateGmailInput">Owner Gmail Address</label>
+            <input
+              type="email"
+              id="gateGmailInput"
+              placeholder="Enter your Gmail address"
+              autocomplete="email"
+            />
+            <span class="error-msg" id="gateGmailError"></span>
+          </div>
+
+          <div class="input-group" id="gateMobileWrap" hidden>
+            <label for="gateMobileInput">Philippine Mobile Number</label>
+            <input
+              type="tel"
+              id="gateMobileInput"
+              maxlength="13"
+              placeholder="09171234567 or 639171234567"
+              autocomplete="tel"
+            />
+            <span class="error-msg" id="gateMobileError"></span>
+          </div>
+
+          <div class="otp-inline-row">
+            <button type="button" id="gateSendOtpBtn" class="secondary-btn" style="flex:0 0 auto;padding:0.6rem 0.95rem;">
+              Send 6-Digit Code
+            </button>
+            <span id="gateCooldownText" class="otp-meta-hint"></span>
+          </div>
+
+          <div id="gateNoticeBox" class="otp-notice-box" hidden></div>
+
+          <div class="input-group">
+            <label for="gateOtpCodeInput">6-Digit Verification Code</label>
+            <input
+              type="text"
+              id="gateOtpCodeInput"
+              inputmode="numeric"
+              maxlength="6"
+              placeholder="Enter 6-digit OTP"
+              autocomplete="one-time-code"
+            />
+            <span class="error-msg" id="gateOtpCodeError"></span>
+          </div>
+
+          <button type="submit" id="gateVerifyBtn" class="login-btn">
+            <span class="btn-spinner" aria-hidden="true"></span>
+            <span class="btn-text">Verify &amp; Continue to Login</span>
           </button>
         </form>
-        <p class="owner-notice" style="text-align:center;margin-top:1rem;">JM Maker Sportswear &bull; Protected POS Portal</p>
+
+        <p class="owner-notice" style="text-align:center;margin-top:0.9rem;">
+          JM Maker Sportswear &bull; Authorized Owner Access Only
+        </p>
       </div>
     </div>
 
-    <!-- VIEW 1: OWNER AUTHENTICATION (SIGN IN & OWNER ACCOUNT CREATION) -->
+    <!-- OWNER LOGIN & ACCOUNT SETUP (Unlocked after Pre-Login OTP Verification) -->
     <div id="authView" class="login-container" hidden>
       <div class="login-card">
         <div class="logo-box">
@@ -71,7 +111,7 @@
         <!-- Owner Sign-In Form -->
         <form id="loginForm" novalidate>
           <div class="input-group">
-            <label for="email">Email / Username</label>
+            <label for="email">Owner Gmail</label>
             <div class="input-icon-wrapper">
               <span class="input-lead-icon" aria-hidden="true">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -125,6 +165,7 @@
               <input type="checkbox" id="rememberMe" />
               <span>Remember my email</span>
             </label>
+            <a href="#" id="reopenOtpGateLink" class="forgot-link">Change 2FA Method</a>
           </div>
 
           <button type="submit" id="loginBtn" class="login-btn">
@@ -133,30 +174,76 @@
           </button>
         </form>
 
-        <!-- Owner/Manager Account Creation Form -->
+        <!-- Owner Account Creation Form (OTP-Verified — No Security PIN) -->
         <form id="registerOwnerForm" novalidate hidden>
-          <div class="form-section-badge">Owner/Manager Account Setup</div>
+          <div class="form-section-badge">Owner Account Setup (2FA Enabled)</div>
 
           <div class="input-group">
-            <label for="regOwnerName">Owner/Manager Full Name</label>
+            <label for="regOwnerName">Owner Full Name</label>
             <input
               type="text"
               id="regOwnerName"
-              placeholder="Enter owner/manager full name"
+              placeholder="Enter owner full name"
               autocomplete="name"
             />
             <span class="error-msg" id="regOwnerNameError"></span>
           </div>
 
           <div class="input-group">
-            <label for="regEmail">Owner/Manager Gmail Address</label>
+            <label for="regEmail">Owner Gmail Address</label>
             <input
               type="email"
               id="regEmail"
-              placeholder="Enter your Gmail address"
+              placeholder="owner@gmail.com"
               autocomplete="email"
             />
             <span class="error-msg" id="regEmailError"></span>
+          </div>
+
+          <div class="input-group">
+            <label for="regMobile">Philippine Mobile Number</label>
+            <input
+              type="tel"
+              id="regMobile"
+              maxlength="13"
+              placeholder="09171234567 or 639171234567"
+              autocomplete="tel"
+            />
+            <span class="error-msg" id="regMobileError"></span>
+          </div>
+
+          <div class="input-group">
+            <label>Preferred 2FA Method &amp; Verification</label>
+            <div class="otp-channel-row">
+              <button type="button" id="regChannelGmailBtn" class="otp-channel-btn active">
+                Gmail OTP
+              </button>
+              <button type="button" id="regChannelMobileBtn" class="otp-channel-btn">
+                Mobile OTP (+63)
+              </button>
+            </div>
+          </div>
+
+          <div class="otp-inline-row">
+            <button type="button" id="regSendOtpBtn" class="secondary-btn" style="flex:0 0 auto;padding:0.55rem 0.9rem;">
+              Send Verification Code
+            </button>
+            <span id="regOtpStatusText" class="otp-meta-hint"></span>
+          </div>
+
+          <div id="regOtpNoticeBox" class="otp-notice-box" hidden></div>
+
+          <div class="input-group">
+            <label for="regOtpCode">6-Digit OTP Code</label>
+            <input
+              type="text"
+              id="regOtpCode"
+              inputmode="numeric"
+              maxlength="6"
+              placeholder="Enter 6-digit code"
+              autocomplete="one-time-code"
+            />
+            <span class="error-msg" id="regOtpError"></span>
           </div>
 
           <div class="input-group">
@@ -199,31 +286,18 @@
             <span class="error-msg" id="regConfirmPasswordError"></span>
           </div>
 
-          <div class="input-group">
-            <label for="regOwnerPin">Owner Security PIN</label>
-            <input
-              type="password"
-              id="regOwnerPin"
-              maxlength="8"
-              inputmode="numeric"
-              placeholder="Enter 8-digit Owner Security PIN"
-              autocomplete="off"
-            />
-            <span class="error-msg" id="regOwnerPinError"></span>
-          </div>
-
           <button type="submit" id="registerOwnerBtn" class="login-btn">
             <span class="btn-spinner" aria-hidden="true"></span>
-            <span class="btn-text">Create Owner/Manager Account</span>
+            <span class="btn-text">Verify OTP &amp; Create Owner Account</span>
           </button>
         </form>
 
         <div class="card-footer">
           <p class="auth-switch-text">
-            <span id="authSwitchPrompt">Setting up your owner/manager login?</span>
+            <span id="authSwitchPrompt">Setting up your owner login?</span>
             <a href="#" id="toggleAuthModeLink" class="auth-switch-link">Create Account</a>
           </p>
-          <p class="owner-notice">Authorized Owner/Manager Access Only</p>
+          <p class="owner-notice">Authorized Owner Access Only &bull; Verified via 2FA OTP</p>
         </div>
       </div>
 
@@ -232,7 +306,7 @@
       </div>
     </div>
 
-    <!-- Forgot Password Modal -->
+    <!-- Forgot Password Modal (OTP Verification via Gmail or +63 Mobile — No Security PIN) -->
     <div id="forgotModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="forgotModalTitle" hidden>
       <div class="modal-card">
         <div class="modal-header">
@@ -240,26 +314,53 @@
           <button type="button" id="closeForgotModalBtn" class="modal-close-btn" aria-label="Close modal">&times;</button>
         </div>
         <p class="modal-desc">
-          Verify your registered Gmail address and Owner Security PIN to set a new password.
+          Verify via 6-digit OTP using your Gmail or +63 mobile number to reset your password.
         </p>
         <form id="forgotForm" novalidate>
           <div class="input-group">
-            <label for="recoveryEmail">Registered Gmail Address</label>
-            <input type="email" id="recoveryEmail" placeholder="Enter your Gmail address" />
-            <span class="error-msg" id="recoveryError"></span>
+            <label>Verification Method</label>
+            <div class="otp-channel-row">
+              <button type="button" id="forgotChannelGmailBtn" class="otp-channel-btn active">
+                Gmail OTP
+              </button>
+              <button type="button" id="forgotChannelMobileBtn" class="otp-channel-btn">
+                Mobile OTP (+63)
+              </button>
+            </div>
           </div>
 
           <div class="input-group">
-            <label for="recoveryPin">Owner Security PIN</label>
+            <label for="recoveryEmail">Registered Gmail Address</label>
+            <input type="email" id="recoveryEmail" placeholder="owner@gmail.com" />
+            <span class="error-msg" id="recoveryError"></span>
+          </div>
+
+          <div class="input-group" id="recoveryMobileWrap" hidden>
+            <label for="recoveryMobile">Registered Mobile Number</label>
+            <input type="tel" id="recoveryMobile" maxlength="13" placeholder="09171234567 or 639171234567" />
+            <span class="error-msg" id="recoveryMobileError"></span>
+          </div>
+
+          <div class="otp-inline-row">
+            <button type="button" id="recoverySendOtpBtn" class="secondary-btn" style="flex:0 0 auto;padding:0.55rem 0.9rem;">
+              Send 6-Digit Code
+            </button>
+            <span id="recoveryOtpStatus" class="otp-meta-hint"></span>
+          </div>
+
+          <div id="recoveryOtpNoticeBox" class="otp-notice-box" hidden></div>
+
+          <div class="input-group">
+            <label for="recoveryOtpCode">6-Digit Verification Code</label>
             <input
-              type="password"
-              id="recoveryPin"
-              maxlength="8"
+              type="text"
+              id="recoveryOtpCode"
+              maxlength="6"
               inputmode="numeric"
-              placeholder="Enter 8-digit Owner Security PIN"
-              autocomplete="off"
+              placeholder="Enter 6-digit OTP"
+              autocomplete="one-time-code"
             />
-            <span class="error-msg" id="recoveryPinError"></span>
+            <span class="error-msg" id="recoveryOtpError"></span>
           </div>
 
           <div class="input-group">
@@ -283,7 +384,7 @@
             <button type="button" id="cancelForgotBtn" class="secondary-btn">Cancel</button>
             <button type="submit" id="sendRecoveryBtn" class="login-btn modal-submit-btn">
               <span class="btn-spinner" aria-hidden="true"></span>
-              <span class="btn-text">Update Password</span>
+              <span class="btn-text">Verify OTP &amp; Update Password</span>
             </button>
           </div>
         </form>

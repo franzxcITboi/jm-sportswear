@@ -1,29 +1,64 @@
 // ============================================================================
-// JM MAKER SPORTSWEAR — OWNER/MANAGER PAYMENT VERIFICATION & LINK MODULE
-// Generates unique tokenized payment verification links (4-digit Order IDs),
-// copies/revokes links, inspects uploaded screenshots, and approves or rejects
-// buyer payment proof submissions.
+// JM MAKER SPORTSWEAR — PAYMENT PROOF & AUTOMATIC PAYMENT LINK MODULE
+// Master Overhaul (Part 6):
+//   - Removed "Customer Payment Link (Configurable Shareable Link)" panel
+//   - Explicit "Generate Payment Link" button tied to the selected custom
+//     order's exact outstanding balance (prevents duplicate active links)
+//   - Clear payment statuses: Awaiting Payment, Proof Submitted, Verified, Rejected
+//   - Owner-only "Confirm Payment" action with exact confirmation dialog and
+//     atomic duplicate-verification safeguards (frontend + Supabase RPC)
+//   - Supports partial payments until verified payments equal total order due
 // ============================================================================
 
-import { getOwnerSession, isOwnerAuthorized } from "../services/authService";
+import { getOwnerSession } from "../services/authService";
 import { paymentAdapter } from "../services/paymentAdapter";
-import { generateNextFourDigitOrderId } from "../services/paymentLinkService";
 import { isPaymentLinkExpired } from "../services/paymentValidation";
-import { updateOwnerProfileInSupabase } from "../services/supabaseRepository";
 import type {
+  CustomOrder,
   PaymentProofStatus,
   PaymentProofSubmission,
   PaymentVerificationLink,
 } from "../types/system.types";
+import { computeRemainingBalance, roundCurrency } from "../utils/calculations";
 import {
   copyToClipboard,
   handleImagePreviewClick,
   restoreInputFocus,
 } from "../utils/dom";
 import { formatPeso } from "../utils/formatters";
+import { renderInfoTip } from "../utils/infoTip";
 import type { ModuleContext } from "./moduleTypes";
 
 type StatusFilter = "ALL" | PaymentProofStatus;
+
+function formatProofStatusLabel(status: PaymentProofStatus): string {
+  if (status === "Pending Verification") return "Proof Submitted";
+  if (status === "Approved") return "Verified";
+  return "Rejected";
+}
+
+function formatLinkDisplayStatus(
+  link: PaymentVerificationLink,
+  submissions: PaymentProofSubmission[]
+): { label: string; pillCls: string } {
+  if (link.status === "Revoked") {
+    return { label: "Revoked", pillCls: "status-out" };
+  }
+  if (link.status === "Expired" || isPaymentLinkExpired(link)) {
+    return { label: "Expired", pillCls: "status-out" };
+  }
+  const latestSub = submissions.find((s) => s.linkToken === link.token);
+  if (latestSub?.status === "Approved") {
+    return { label: "Verified", pillCls: "status-available" };
+  }
+  if (latestSub?.status === "Pending Verification" || link.status === "Submitted") {
+    return { label: "Proof Submitted", pillCls: "status-pending" };
+  }
+  if (latestSub?.status === "Rejected") {
+    return { label: "Awaiting Payment (Resubmit)", pillCls: "status-low-warn" };
+  }
+  return { label: "Awaiting Payment", pillCls: "status-processing" };
+}
 
 export function initPaymentVerificationModule(ctx: ModuleContext): {
   render: () => void;
@@ -32,234 +67,170 @@ export function initPaymentVerificationModule(ctx: ModuleContext): {
   let statusFilter: StatusFilter = "ALL";
   let searchQuery = "";
   let rejectingSubmissionId: string | null = null;
-  let lastGeneratedLinkId: string | null = null;
-  let linkOrderSelection = "";
-  let lastSyncedGlobalOrderId = "";
-  let customOrderIdDraft = "";
+  let selectedLinkOrderId = "";
+  let highlightedLinkToken = "";
+  let inFlightSubmissionId: string | null = null;
 
-  function updateSidebarBadge(pendingCount: number): void {
-    const badge = document.getElementById("navPaymentsBadge");
-    if (!badge) return;
-    badge.textContent = String(pendingCount);
-    badge.hidden = pendingCount === 0;
+  /**
+   * Ensures active custom orders with an outstanding balance have an up-to-date
+   * non-duplicate active payment verification link.
+   */
+  function syncAutoLinksForActiveOrders(): boolean {
+    const ownerSession = getOwnerSession();
+    if (!ownerSession) return false;
+    let createdAny = false;
+
+    for (const order of ctx.state.orders || []) {
+      if (order.stage === "Cancelled") continue;
+      const balance = computeRemainingBalance(order.totalAmount, order.amountPaid);
+      if (balance <= 0) continue;
+
+      const existingActive = (ctx.state.paymentVerificationLinks || []).find(
+        (l) =>
+          l.orderId === order.id &&
+          l.status === "Active" &&
+          !isPaymentLinkExpired(l)
+      );
+
+      if (existingActive) {
+        if (roundCurrency(existingActive.expectedAmount) !== balance) {
+          existingActive.expectedAmount = balance;
+        }
+        continue;
+      }
+
+      const hasPendingProof = (ctx.state.paymentProofSubmissions || []).some(
+        (s) => s.orderId === order.id && s.status === "Pending Verification"
+      );
+      if (hasPendingProof) continue;
+
+      const res = paymentAdapter.createVerificationLink(
+        ctx.state,
+        ownerSession,
+        {
+          orderId: order.id,
+          buyerName: order.clientName,
+          expectedAmount: balance,
+          expiresInDays: 7,
+        }
+      );
+      if (res.success) createdAny = true;
+    }
+
+    return createdAny;
+  }
+
+  function getOrGenerateOrderPaymentLink(order: CustomOrder): {
+    success: boolean;
+    link?: PaymentVerificationLink;
+    reused?: boolean;
+    error?: string;
+  } {
+    const balance = computeRemainingBalance(order.totalAmount, order.amountPaid);
+    if (balance <= 0) {
+      return {
+        success: false,
+        error: `Order #${order.id} is already fully PAID with no remaining balance.`,
+      };
+    }
+
+    const existingActive = (ctx.state.paymentVerificationLinks || []).find(
+      (l) =>
+        l.orderId === order.id &&
+        l.status === "Active" &&
+        !isPaymentLinkExpired(l)
+    );
+    if (existingActive) {
+      existingActive.expectedAmount = balance;
+      return { success: true, link: existingActive, reused: true };
+    }
+
+    const res = paymentAdapter.createVerificationLink(
+      ctx.state,
+      getOwnerSession(),
+      {
+        orderId: order.id,
+        buyerName: order.clientName,
+        expectedAmount: balance,
+        expiresInDays: 7,
+      }
+    );
+    if (!res.success || !res.data) {
+      return {
+        success: false,
+        error: res.error || "Unable to generate payment link.",
+      };
+    }
+    return { success: true, link: res.data, reused: false };
   }
 
   function render(): void {
+    syncAutoLinksForActiveOrders();
+
+    const orders = ctx.state.orders || [];
+    const unpaidOrders = orders.filter(
+      (o) =>
+        o.stage !== "Cancelled" &&
+        computeRemainingBalance(o.totalAmount, o.amountPaid) > 0
+    );
+
+    if (
+      !selectedLinkOrderId ||
+      !unpaidOrders.some((o) => o.id === selectedLinkOrderId)
+    ) {
+      const preferred =
+        unpaidOrders.find((o) => o.id === ctx.state.selectedOrderId) ||
+        unpaidOrders[0];
+      selectedLinkOrderId = preferred?.id || "";
+    }
+
     const submissions: PaymentProofSubmission[] =
       ctx.state.paymentProofSubmissions || [];
     const links: PaymentVerificationLink[] =
       ctx.state.paymentVerificationLinks || [];
 
-    const pendingCount = submissions.filter(
+    const awaitingCount = links.filter(
+      (l) => l.status === "Active" && !isPaymentLinkExpired(l)
+    ).length;
+    const submittedCount = submissions.filter(
       (s) => s.status === "Pending Verification"
     ).length;
-    updateSidebarBadge(pendingCount);
+    const verifiedCount = submissions.filter(
+      (s) => s.status === "Approved"
+    ).length;
+    const rejectedCount = submissions.filter(
+      (s) => s.status === "Rejected"
+    ).length;
+
+    const badge = document.getElementById("navPaymentsBadge");
+    if (badge) {
+      badge.textContent = String(submittedCount);
+      badge.hidden = submittedCount === 0;
+    }
 
     if (!container) return;
 
-    const ownerSession = getOwnerSession();
-    if (!isOwnerAuthorized(ownerSession)) {
-      container.innerHTML = `
-        <section class="module-card" style="text-align:center;padding:36px 20px;">
-          <span class="module-tag tag-red" style="align-self:center;margin-bottom:8px;">OWNER/MANAGER LOGIN REQUIRED</span>
-          <h2 style="font-size:1.08rem;margin-bottom:6px;">Payment Verification Is Restricted to the Owner/Manager</h2>
-          <p style="color:var(--text-muted);font-size:0.86rem;max-width:520px;margin:0 auto 16px;">
-            Please sign in with the authorized Owner/Manager account to generate payment links or approve/reject submissions.
-          </p>
-          <div style="display:flex;justify-content:center;gap:10px;">
-            <a href="./index.html" class="btn btn-red" style="text-decoration:none;">Sign In as Owner/Manager</a>
-          </div>
-        </section>
-      `;
-      return;
-    }
-
-    const activeLinksCount = links.filter(
-      (l) => l.status === "Active" && !isPaymentLinkExpired(l)
-    ).length;
-    const approvedCount = submissions.filter((s) => s.status === "Approved").length;
-    const rejectedCount = submissions.filter((s) => s.status === "Rejected").length;
-
-    const activeOrders = ctx.state.orders.filter((o) => o.stage !== "Cancelled");
-    const globalOrderId = ctx.state.selectedOrderId;
-    if (
-      globalOrderId &&
-      globalOrderId !== lastSyncedGlobalOrderId &&
-      activeOrders.some((o) => o.id === globalOrderId)
-    ) {
-      linkOrderSelection = globalOrderId;
-      lastSyncedGlobalOrderId = globalOrderId;
-    } else if (
-      (!linkOrderSelection ||
-        (linkOrderSelection !== "__CUSTOM__" &&
-          !activeOrders.some((o) => o.id === linkOrderSelection))) &&
-      activeOrders.length > 0
-    ) {
-      linkOrderSelection = activeOrders[0].id;
-      lastSyncedGlobalOrderId = activeOrders[0].id;
-    } else if (activeOrders.length === 0) {
-      linkOrderSelection = "__CUSTOM__";
-      if (!customOrderIdDraft) {
-        customOrderIdDraft = generateNextFourDigitOrderId(ctx.state);
-      }
-    }
-
-    const selectedOrder = activeOrders.find((o) => o.id === linkOrderSelection);
-    const isCustomLinkTarget = linkOrderSelection === "__CUSTOM__";
-
-    const defaultBuyerName = selectedOrder ? selectedOrder.clientName : "";
-    const defaultExpectedAmount = selectedOrder
-      ? Math.max(0, selectedOrder.totalAmount - selectedOrder.amountPaid) ||
-        selectedOrder.totalAmount
-      : 0;
-
-    const orderOptionsHtml =
-      activeOrders
-        .map((o) => {
-          const bal = Math.max(0, o.totalAmount - o.amountPaid);
-          return `<option value="${o.id}" ${
-            o.id === linkOrderSelection ? "selected" : ""
-          }>Order #${o.id} — ${o.clientName} (${
-            bal > 0
-              ? `Bal: ${formatPeso(bal)}`
-              : `Total: ${formatPeso(o.totalAmount)}`
-          })</option>`;
-        })
-        .join("") +
-      `<option value="__CUSTOM__" ${
-        isCustomLinkTarget ? "selected" : ""
-      }>Custom Buyer / Walk-In Transaction</option>`;
-
-    const latestLink = lastGeneratedLinkId
-      ? links.find((l) => l.id === lastGeneratedLinkId) || null
-      : null;
-    const latestLinkUrl = latestLink
-      ? paymentAdapter.buildVerificationUrl(latestLink.token)
+    const highlightedLink = highlightedLinkToken
+      ? links.find((l) => l.token === highlightedLinkToken)
+      : undefined;
+    const highlightedUrl = highlightedLink
+      ? paymentAdapter.buildVerificationUrl(highlightedLink.token)
       : "";
 
-    const generatedLinkBannerHtml = latestLink
-      ? `<div class="generated-link-box" style="margin-top:12px;padding:12px 14px;border:1px solid var(--brand-red-border);background:var(--brand-red-soft);border-radius:10px;display:flex;flex-direction:column;gap:8px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;">
-            <strong style="font-size:0.84rem;color:var(--brand-red);">Unique Payment Verification Link Ready (${latestLink.orderLabel})</strong>
-            <span class="status-pill status-available">Active Link</span>
-          </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-            <input
-              type="text"
-              readonly
-              value="${latestLinkUrl}"
-              class="toolbar-input"
-              style="flex:1;min-width:240px;background:#ffffff;font-family:monospace;font-size:0.78rem;"
-            />
-            <button type="button" class="btn btn-red btn-sm" data-copy-link-token="${latestLink.token}">
-              Copy Link
-            </button>
-            <a
-              href="${latestLinkUrl}"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="btn btn-light btn-sm"
-              style="text-decoration:none;"
-            >
-              Open Buyer Page &#8599;
-            </a>
-          </div>
-          <small style="color:var(--text-muted);font-size:0.74rem;">
-            Send this link to the buyer via Messenger, SMS, or Email. No login or account is required.
-          </small>
-        </div>`
-      : "";
-
-    const linksRowsHtml =
-      links.length > 0
-        ? links
-            .map((lnk) => {
-              const expired =
-                lnk.status !== "Revoked" &&
-                lnk.status !== "Submitted" &&
-                isPaymentLinkExpired(lnk);
-              const displayStatus = expired ? "Expired" : lnk.status;
-              const statusCls =
-                displayStatus === "Active"
-                  ? "status-available"
-                  : displayStatus === "Submitted"
-                  ? "status-pending"
-                  : "status-out";
-              const url = paymentAdapter.buildVerificationUrl(lnk.token);
-              const shortToken = `${lnk.token.slice(0, 7)}••••${lnk.token.slice(
-                -4
-              )}`;
-              const expiryDateLabel = new Date(
-                lnk.expiresAt
-              ).toLocaleDateString("en-US", {
-                month: "short",
-                day: "2-digit",
-                year: "numeric",
-              });
-
-              return `
-                <tr>
-                  <td>
-                    <button
-                      type="button"
-                      class="breadcrumb-link"
-                      data-open-pos-order="${lnk.orderId}"
-                      title="Open in Custom Orders & POS"
-                      style="font-size:0.84rem;text-align:left;"
-                    >
-                      ${lnk.orderLabel}
-                    </button><br/>
-                    <small style="color:var(--text-muted);">Buyer: ${lnk.buyerName}</small>
-                  </td>
-                  <td><strong>${formatPeso(lnk.expectedAmount, true)}</strong></td>
-                  <td>
-                    <code style="font-size:0.78rem;">${shortToken}</code><br/>
-                    <small style="color:var(--text-muted);">Expires: ${expiryDateLabel}</small>
-                  </td>
-                  <td><span class="status-pill ${statusCls}">${displayStatus}</span></td>
-                  <td>
-                    <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                      <button
-                        type="button"
-                        class="btn btn-light btn-sm"
-                        data-copy-link-token="${lnk.token}"
-                        ${
-                          displayStatus === "Revoked" ||
-                          displayStatus === "Expired"
-                            ? "disabled"
-                            : ""
-                        }
-                      >
-                        Copy Link
-                      </button>
-                      ${
-                        displayStatus !== "Revoked" &&
-                        displayStatus !== "Expired"
-                          ? `<a
-                              href="${url}"
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              class="btn btn-light btn-sm"
-                              style="text-decoration:none;"
-                            >
-                              Open &#8599;
-                            </a>
-                            <button
-                              type="button"
-                              class="btn btn-danger-outline btn-sm"
-                              data-revoke-link="${lnk.id}"
-                            >
-                              Revoke
-                            </button>`
-                          : ""
-                      }
-                    </div>
-                  </td>
-                </tr>
-              `;
+    const orderSelectOptions =
+      unpaidOrders.length > 0
+        ? unpaidOrders
+            .map((o) => {
+              const bal = computeRemainingBalance(o.totalAmount, o.amountPaid);
+              return `<option value="${o.id}" ${
+                selectedLinkOrderId === o.id ? "selected" : ""
+              }>Order #${o.id} &mdash; ${o.clientName} (Balance: ${formatPeso(
+                bal,
+                true
+              )})</option>`;
             })
             .join("")
-        : `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:18px;">No payment verification links generated yet. Create one above to send to a buyer.</td></tr>`;
+        : `<option value="">All active custom orders are PAID</option>`;
 
     const filteredSubmissions = submissions.filter((sub) => {
       const matchesStatus =
@@ -267,14 +238,69 @@ export function initPaymentVerificationModule(ctx: ModuleContext): {
       const q = searchQuery.trim().toLowerCase();
       const matchesSearch =
         !q ||
-        sub.submissionCode.toLowerCase().includes(q) ||
-        sub.orderId.toLowerCase().includes(q) ||
         sub.buyerName.toLowerCase().includes(q) ||
-        sub.referenceNumber.toLowerCase().includes(q);
+        sub.orderId.toLowerCase().includes(q) ||
+        sub.referenceNumber.toLowerCase().includes(q) ||
+        sub.submissionCode.toLowerCase().includes(q);
       return matchesStatus && matchesSearch;
     });
 
-    const proofRowsHtml =
+    const linkRows =
+      links.length > 0
+        ? links
+            .map((link) => {
+              const statusInfo = formatLinkDisplayStatus(link, submissions);
+              const linkedOrder = orders.find((o) => o.id === link.orderId);
+              const orderRem = linkedOrder
+                ? computeRemainingBalance(
+                    linkedOrder.totalAmount,
+                    linkedOrder.amountPaid
+                  )
+                : 0;
+              const isLinkActive =
+                link.status === "Active" && !isPaymentLinkExpired(link);
+              const url = paymentAdapter.buildVerificationUrl(link.token);
+              return `<tr>
+                <td>
+                  <strong>Order #${link.orderId}</strong> &mdash; ${link.buyerName}
+                  <div style="font-size:0.72rem;color:var(--text-muted);word-break:break-all;">${url}</div>
+                </td>
+                <td>
+                  <strong>${formatPeso(link.expectedAmount, true)}</strong>
+                  ${
+                    linkedOrder
+                      ? `<div style="font-size:0.71rem;color:${
+                          orderRem <= 0 ? "var(--green-text)" : "var(--text-muted)"
+                        };">${
+                          orderRem <= 0
+                            ? "Order PAID"
+                            : `Balance: ${formatPeso(orderRem, true)}`
+                        }</div>`
+                      : ""
+                  }
+                </td>
+                <td><span class="status-pill ${statusInfo.pillCls}">${statusInfo.label}</span></td>
+                <td>
+                  <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                    <button type="button" class="btn btn-red btn-sm" data-copy-link-token="${
+                      link.token
+                    }">Copy Link</button>
+                    <a href="${url}" target="_blank" rel="noopener noreferrer" class="btn btn-light btn-sm" style="text-decoration:none;">Open &#8599;</a>
+                    ${
+                      isLinkActive
+                        ? `<button type="button" class="btn btn-danger-outline btn-sm" data-revoke-link-id="${link.id}">Revoke</button>`
+                        : orderRem > 0
+                        ? `<button type="button" class="btn btn-light btn-sm" data-regen-order-id="${link.orderId}">Generate Payment Link</button>`
+                        : ""
+                    }
+                  </div>
+                </td>
+              </tr>`;
+            })
+            .join("")
+        : `<tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:16px;">No active custom order payment links yet. Select an order above and click <strong>Generate Payment Link</strong>.</td></tr>`;
+
+    const subRows =
       filteredSubmissions.length > 0
         ? filteredSubmissions
             .map((sub) => {
@@ -284,617 +310,351 @@ export function initPaymentVerificationModule(ctx: ModuleContext): {
                   : sub.status === "Rejected"
                   ? "status-out"
                   : "status-pending";
+              const statusLabel = formatProofStatusLabel(sub.status);
               const isRejecting = rejectingSubmissionId === sub.id;
-              const sizeKb = Math.max(
-                1,
-                Math.round((sub.proofFileSizeBytes || 1024) / 1024)
-              );
+              const isBusy = inFlightSubmissionId === sub.id;
 
-              return `
-                <tr>
-                  <td>
-                    <strong>${sub.submissionCode}</strong><br/>
-                    <small style="color:var(--text-muted);">${sub.submittedAt}</small>
-                  </td>
-                  <td>
-                    <strong>${sub.buyerName}</strong><br/>
-                    <button
-                      type="button"
-                      class="module-tag tag-blue"
-                      data-open-pos-order="${sub.orderId}"
-                      title="View Order #${sub.orderId} in Custom Orders & POS"
-                      style="margin-top:3px;display:inline-block;cursor:pointer;border:1px solid var(--border-strong);"
-                    >
-                      ${sub.orderLabel} &rarr;
-                    </button>
-                  </td>
-                  <td>
-                    <strong style="font-size:0.94rem;color:var(--green-text);">${formatPeso(
-                      sub.amount,
-                      true
-                    )}</strong><br/>
-                    <small style="color:var(--text-secondary);">Ref #: <code>${
-                      sub.referenceNumber
-                    }</code></small>
-                    ${
-                      sub.buyerNotes
-                        ? `<br/><small style="color:var(--text-muted);font-style:italic;">Notes: "${sub.buyerNotes}"</small>`
-                        : ""
-                    }
-                  </td>
-                  <td>
-                    <button
-                      type="button"
-                      class="proof-inline-chip"
-                      data-preview-src="${sub.proofImageDataUrl}"
-                      data-preview-title="Payment Proof ${sub.submissionCode} — ${sub.buyerName}"
-                    >
-                      <img src="${sub.proofImageDataUrl}" alt="Payment receipt" />
-                      <span>Inspect Proof</span>
-                    </button><br/>
-                    <small style="color:var(--text-muted);font-size:0.7rem;">${
-                      sub.proofFileName
-                    } (${sizeKb} KB)</small>
-                  </td>
-                  <td>
-                    <span class="status-pill ${statusCls}">${sub.status}</span>
-                    ${
-                      sub.verifiedAt
-                        ? `<br/><small style="color:var(--text-muted);font-size:0.72rem;">By ${
-                            sub.verifiedBy || "Owner/Manager"
-                          } &bull; ${sub.verifiedAt}</small>`
-                        : `<br/><small style="color:var(--amber-text);font-size:0.72rem;">Waiting for Owner/Manager review</small>`
-                    }
-                    ${
-                      sub.rejectionReason
-                        ? `<div class="rejection-note-box"><strong>Rejection Reason:</strong> ${sub.rejectionReason}</div>`
-                        : ""
-                    }
-                  </td>
-                  <td>
-                    ${
-                      sub.status === "Approved"
-                        ? `<span style="font-size:0.76rem;font-weight:600;color:var(--green-text);">&#10003; Approved &amp; Logged</span>`
-                        : isRejecting
-                        ? `<div class="inline-reject-box">
-                            <input
-                              type="text"
-                              id="rejectReasonInput_${sub.id}"
-                              placeholder="Enter rejection reason..."
-                              class="toolbar-input"
-                              style="width:100%;margin-bottom:6px;"
-                            />
-                            <div style="display:flex;gap:6px;">
-                              <button type="button" class="btn btn-red btn-sm" data-confirm-reject="${sub.id}">
-                                Confirm Reject
-                              </button>
-                              <button type="button" class="btn btn-light btn-sm" data-cancel-reject="${sub.id}">
-                                Cancel
-                              </button>
+              return `<tr>
+                <td>
+                  <strong>${sub.submissionCode}</strong>
+                  <div style="font-size:0.72rem;color:var(--text-muted);">${sub.submittedAt}</div>
+                </td>
+                <td>
+                  <strong>Order #${sub.orderId} &mdash; ${sub.buyerName}</strong>
+                  ${
+                    sub.buyerNotes
+                      ? `<div style="font-size:0.72rem;color:var(--text-secondary);">${sub.buyerNotes}</div>`
+                      : ""
+                  }
+                </td>
+                <td>
+                  <strong>${sub.paymentMethod}</strong><br/>
+                  <code>${sub.referenceNumber}</code>
+                </td>
+                <td><strong style="color:var(--green-text);">${formatPeso(
+                  sub.amount,
+                  true
+                )}</strong></td>
+                <td>
+                  <button type="button" class="proof-inline-chip" data-preview-src="${
+                    sub.proofImageDataUrl
+                  }" data-preview-title="Payment Proof — #${sub.orderId}">
+                    <img src="${sub.proofImageDataUrl}" alt="Proof" />
+                    <span>Inspect</span>
+                  </button>
+                </td>
+                <td>
+                  <span class="status-pill ${statusCls}">${statusLabel}</span>
+                  ${
+                    sub.rejectionReason
+                      ? `<div style="font-size:0.72rem;color:var(--brand-red);margin-top:3px;">${sub.rejectionReason}</div>`
+                      : ""
+                  }
+                </td>
+                <td>
+                  ${
+                    sub.status === "Pending Verification"
+                      ? isRejecting
+                        ? `<div style="display:flex;flex-direction:column;gap:4px;min-width:190px;">
+                            <input type="text" id="rejectReasonInput_${sub.id}" class="toolbar-input" placeholder="Short rejection reason..." />
+                            <div style="display:flex;gap:4px;">
+                              <button type="button" class="btn btn-red btn-sm" data-confirm-reject-id="${sub.id}" ${isBusy ? "disabled" : ""}>Confirm Reject</button>
+                              <button type="button" class="btn btn-light btn-sm" data-cancel-reject>Cancel</button>
                             </div>
                           </div>`
-                        : `<div style="display:flex;gap:6px;flex-wrap:wrap;">
-                            <button type="button" class="btn btn-red btn-sm" data-approve-proof="${sub.id}">
-                              &#10003; Approve
-                            </button>
-                            <button type="button" class="btn btn-danger-outline btn-sm" data-start-reject="${sub.id}">
-                              &#10005; Reject
-                            </button>
+                        : `<div style="display:flex;gap:5px;flex-wrap:wrap;">
+                            <button type="button" class="btn btn-red btn-sm" data-approve-sub-id="${sub.id}" ${isBusy ? "disabled" : ""}>${
+                            isBusy ? "Verifying..." : "Confirm Payment"
+                          }</button>
+                            <button type="button" class="btn btn-danger-outline btn-sm" data-start-reject-id="${sub.id}" ${isBusy ? "disabled" : ""}>Reject</button>
                           </div>`
-                    }
-                  </td>
-                </tr>
-              `;
+                      : `<span style="font-size:0.74rem;color:var(--text-muted);">${
+                          sub.verifiedAt || "Processed"
+                        }</span>`
+                  }
+                </td>
+              </tr>`;
             })
             .join("")
-        : `<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:24px;">
-            ${
-              submissions.length === 0
-                ? "No payment proofs submitted yet. Generate a unique Payment Verification Link above and send it to your buyer."
-                : "No submitted payment proofs match your search or status filter."
-            }
-          </td></tr>`;
-
-    const storePayLink = (ctx.state.storePaymentLink || "").trim();
-    const storePayLabel =
-      ctx.state.storePaymentLinkLabel ||
-      "Official JM Maker Customer Payment Link";
+        : `<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:18px;">No submitted payment proofs yet.</td></tr>`;
 
     container.innerHTML = `
-      <div class="kpi-strip">
+      <div class="kpi-strip compact-kpi-strip">
         <div class="kpi-box">
-          <span class="kpi-label">Active Verification Links</span>
-          <strong class="kpi-val">${activeLinksCount}</strong>
-          <span class="kpi-meta">${links.length} total link(s) created</span>
+          <span class="kpi-label">Awaiting Payment</span>
+          <strong class="kpi-val">${awaitingCount}</strong>
         </div>
         <div class="kpi-box">
-          <span class="kpi-label">Pending Verification</span>
-          <strong class="kpi-val ${pendingCount > 0 ? "kpi-amber" : ""}">${pendingCount}</strong>
-          <span class="kpi-meta">Submitted proofs awaiting review</span>
+          <span class="kpi-label">Proof Submitted</span>
+          <strong class="kpi-val ${submittedCount > 0 ? "kpi-amber" : ""}">${submittedCount}</strong>
         </div>
         <div class="kpi-box">
-          <span class="kpi-label">Approved Payments</span>
-          <strong class="kpi-val kpi-green">${approvedCount}</strong>
-          <span class="kpi-meta">Verified &amp; credited to Sales History</span>
+          <span class="kpi-label">Verified</span>
+          <strong class="kpi-val kpi-green">${verifiedCount}</strong>
         </div>
         <div class="kpi-box">
-          <span class="kpi-label">Rejected Submissions</span>
+          <span class="kpi-label">Rejected</span>
           <strong class="kpi-val ${rejectedCount > 0 ? "kpi-red" : ""}">${rejectedCount}</strong>
-          <span class="kpi-meta">Returned with feedback</span>
         </div>
       </div>
 
+      <!-- AUTOMATIC PAYMENT LINK GENERATION (NO MANUAL CONFIG PANEL) -->
       <section class="module-card">
         <div class="module-top">
-          <div>
-            <h2>Customer Payment Link (Configurable Shareable Link)</h2>
-            <p class="module-subtitle">
-              Configure a simple clickable and copyable payment link that customers can use to send payments. Payments are recorded manually using the customer's reference number.
-            </p>
+          <div class="title-with-tip">
+            <h2>Automatic Order Payment Links</h2>
+            ${renderInfoTip("Select any custom order with an unpaid balance and click Generate Payment Link. Existing active links are reused automatically to prevent duplicates.")}
           </div>
-          <span class="module-tag ${
-            storePayLink ? "tag-green" : "tag-blue"
-          }">${storePayLink ? "Link Active" : "Not Set Yet"}</span>
+          <span class="module-tag tag-green">Auto-Balanced</span>
         </div>
 
-        <form id="storePaymentLinkForm" novalidate>
-          <div class="form-grid-2">
-            <div class="field">
-              <label for="storePaymentLinkInput">Customer Payment Link URL (https://...)</label>
-              <input
-                type="url"
-                id="storePaymentLinkInput"
-                placeholder="e.g., https://pay.jmmakersportswear.ph or your payment page link"
-                value="${storePayLink}"
-              />
-            </div>
-            <div class="field">
-              <label for="storePaymentLinkLabelInput">Link Display Label</label>
-              <input
-                type="text"
-                id="storePaymentLinkLabelInput"
-                placeholder="Official JM Maker Customer Payment Link"
-                value="${storePayLabel}"
-              />
-            </div>
-          </div>
-          <div class="module-footer-actions" style="justify-content:space-between;">
-            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-              ${
-                storePayLink
-                  ? `<button type="button" id="pvCopyStorePayLinkBtn" class="btn btn-light btn-sm">Copy Payment Link</button>
-                     <a href="${storePayLink}" target="_blank" rel="noopener noreferrer" class="btn btn-light btn-sm" style="text-decoration:none;">Open Link &#8599;</a>`
-                  : `<small style="color:var(--text-muted);">Once saved, this link appears in Custom Orders &amp; POS, invoices, and buyer proof pages.</small>`
-              }
-            </div>
-            <button type="submit" class="btn btn-red btn-sm">Save Payment Link</button>
-          </div>
-        </form>
+        <div class="pay-link-generator-bar">
+          <select id="payLinkOrderSelect" class="toolbar-input" style="flex:1;min-width:220px;" ${
+            unpaidOrders.length === 0 ? "disabled" : ""
+          }>${orderSelectOptions}</select>
+          <button type="button" id="payGenerateLinkBtn" class="btn btn-red btn-sm" ${
+            unpaidOrders.length === 0 ? "disabled" : ""
+          }>Generate Payment Link</button>
+        </div>
+
+        ${
+          highlightedLink && highlightedUrl
+            ? `<div class="auto-link-strip">
+                <div style="min-width:0;flex:1;">
+                  <strong>Ready to Share &mdash; Order #${highlightedLink.orderId} (${formatPeso(
+                highlightedLink.expectedAmount,
+                true
+              )})</strong>
+                  <div class="auto-link-url">
+                    <a href="${highlightedUrl}" target="_blank" rel="noopener noreferrer">${highlightedUrl}</a>
+                  </div>
+                </div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-red btn-sm" data-copy-link-token="${
+                    highlightedLink.token
+                  }">Copy Link</button>
+                  <a href="${highlightedUrl}" target="_blank" rel="noopener noreferrer" class="btn btn-light btn-sm" style="text-decoration:none;">Open &#8599;</a>
+                </div>
+              </div>`
+            : ""
+        }
+
+        <div class="table-scroll">
+          <table class="clean-table">
+            <thead>
+              <tr>
+                <th>Order &amp; Shareable Link</th>
+                <th>Amount Due</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>${linkRows}</tbody>
+          </table>
+        </div>
       </section>
 
-      <div class="control-grid">
-        <section class="module-card">
-          <div class="module-top">
-            <div>
-              <h2>Generate Payment Verification Link</h2>
-              <p class="module-subtitle">
-                Create a unique, direct link for a buyer to upload their payment screenshot without logging in
-              </p>
-            </div>
-            <span class="module-tag tag-red">No Buyer Login</span>
-          </div>
-
-          <form id="generatePaymentLinkForm" novalidate>
-            <div class="field">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                <label for="linkOrderSelect">Associate with Order / Transaction</label>
-                ${
-                  selectedOrder
-                    ? `<button type="button" class="breadcrumb-link" data-open-pos-order="${selectedOrder.id}" style="font-size:0.74rem;">
-                        View Order #${selectedOrder.id} in Custom Orders &amp; POS &rarr;
-                      </button>`
-                    : ""
-                }
-              </div>
-              <select id="linkOrderSelect">${orderOptionsHtml}</select>
-            </div>
-
-            <div class="form-grid-2">
-              ${
-                isCustomLinkTarget
-                  ? `<div class="field">
-                      <label for="linkCustomOrderId">Order ID (4 Digits)</label>
-                      <div style="display:flex;gap:6px;align-items:center;">
-                        <input
-                          type="text"
-                          id="linkCustomOrderId"
-                          maxlength="4"
-                          inputmode="numeric"
-                          pattern="[0-9]{4}"
-                          placeholder="4-digit ID (e.g., 1001)"
-                          value="${customOrderIdDraft}"
-                          style="flex:1;min-width:0;letter-spacing:0.08em;font-weight:700;"
-                          required
-                        />
-                        <button
-                          type="button"
-                          id="generateOrderIdBtn"
-                          class="btn btn-light btn-sm"
-                          title="Auto-generate a unique 4-digit Order ID"
-                          style="white-space:nowrap;height:36px;"
-                        >
-                          Generate ID
-                        </button>
-                      </div>
-                    </div>`
-                  : ""
-              }
-              <div class="field">
-                <label for="linkBuyerNameInput">Buyer / Team Name</label>
-                <input
-                  type="text"
-                  id="linkBuyerNameInput"
-                  placeholder="Enter buyer or team name"
-                  value="${defaultBuyerName}"
-                  required
-                />
-              </div>
-              <div class="field">
-                <label for="linkExpectedAmountInput">Expected Payment Amount (\u20B1)</label>
-                <input
-                  type="number"
-                  id="linkExpectedAmountInput"
-                  min="1"
-                  step="1"
-                  value="${defaultExpectedAmount || ""}"
-                  placeholder="Enter amount"
-                  required
-                />
-              </div>
-              <div class="field">
-                <label for="linkExpiryDaysSelect">Link Expiration</label>
-                <select id="linkExpiryDaysSelect">
-                  <option value="3">Expires in 3 Days</option>
-                  <option value="7" selected>Expires in 7 Days</option>
-                  <option value="14">Expires in 14 Days</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="module-footer-actions">
-              <button type="submit" class="btn btn-red">
-                + Generate Payment Verification Link
-              </button>
-            </div>
-          </form>
-
-          ${generatedLinkBannerHtml}
-        </section>
-
-        <section class="module-card">
-          <div class="module-top">
-            <div>
-              <h2>Generated Payment Links</h2>
-              <p class="module-subtitle">Copy links to send via Messenger/SMS/Email, or revoke links anytime</p>
-            </div>
-            <span class="module-tag tag-blue">${links.length} Link(s)</span>
-          </div>
-
-          <div class="table-scroll">
-            <table class="clean-table">
-              <thead>
-                <tr>
-                  <th>Associated Buyer / Order</th>
-                  <th>Amount</th>
-                  <th>Token &amp; Expiry</th>
-                  <th>Status</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>${linksRowsHtml}</tbody>
-            </table>
-          </div>
-        </section>
-      </div>
-
+      <!-- SUBMITTED BUYER PAYMENT PROOFS -->
       <section class="module-card">
         <div class="module-top">
-          <div>
-            <h2>Submitted Payment Proofs &amp; Verification Status</h2>
-            <p class="module-subtitle">
-              Inspect buyer payment screenshots, verify reference numbers, and approve or reject payments
-            </p>
+          <div class="title-with-tip">
+            <h2>Payment Proof Verification</h2>
+            ${renderInfoTip("Submitting proof does not mark an order paid. Click Confirm Payment only after verifying the received funds; balances, receipts, and sales reports update automatically.")}
           </div>
           <div class="toolbar-group">
-            <input
-              type="search"
-              id="payProofSearchInput"
-              class="toolbar-input"
-              placeholder="Search buyer, order #, ref #..."
-              value="${searchQuery}"
-            />
+            <input type="search" id="paySearchInput" class="toolbar-input" placeholder="Search order, customer, ref..." value="${searchQuery}" />
           </div>
         </div>
 
         <div class="toolbar-group" style="padding-bottom:6px;">
-          <button type="button" class="btn ${
-            statusFilter === "ALL" ? "btn-red" : "btn-light"
-          } btn-sm" data-proof-filter="ALL">All (${submissions.length})</button>
-          <button type="button" class="btn ${
-            statusFilter === "Pending Verification" ? "btn-red" : "btn-light"
-          } btn-sm" data-proof-filter="Pending Verification">Pending Verification (${pendingCount})</button>
-          <button type="button" class="btn ${
-            statusFilter === "Approved" ? "btn-red" : "btn-light"
-          } btn-sm" data-proof-filter="Approved">Approved (${approvedCount})</button>
-          <button type="button" class="btn ${
-            statusFilter === "Rejected" ? "btn-red" : "btn-light"
-          } btn-sm" data-proof-filter="Rejected">Rejected (${rejectedCount})</button>
+          <button type="button" class="btn ${statusFilter === "ALL" ? "btn-red" : "btn-light"} btn-sm" data-pay-filter="ALL">All (${submissions.length})</button>
+          <button type="button" class="btn ${statusFilter === "Pending Verification" ? "btn-red" : "btn-light"} btn-sm" data-pay-filter="Pending Verification">Proof Submitted (${submittedCount})</button>
+          <button type="button" class="btn ${statusFilter === "Approved" ? "btn-red" : "btn-light"} btn-sm" data-pay-filter="Approved">Verified (${verifiedCount})</button>
+          <button type="button" class="btn ${statusFilter === "Rejected" ? "btn-red" : "btn-light"} btn-sm" data-pay-filter="Rejected">Rejected (${rejectedCount})</button>
         </div>
 
         <div class="table-scroll">
           <table class="clean-table">
             <thead>
               <tr>
-                <th>Submission ID</th>
-                <th>Buyer &amp; Transaction</th>
-                <th>Amount &amp; Reference #</th>
-                <th>Payment Screenshot</th>
-                <th>Verification Status</th>
-                <th>Actions</th>
+                <th>Txn Code &amp; Date</th>
+                <th>Order / Customer</th>
+                <th>Method &amp; Ref</th>
+                <th>Amount</th>
+                <th>Proof</th>
+                <th>Status</th>
+                <th>Action</th>
               </tr>
             </thead>
-            <tbody>${proofRowsHtml}</tbody>
+            <tbody>${subRows}</tbody>
           </table>
         </div>
       </section>
     `;
   }
 
-  container?.addEventListener("change", (e) => {
-    const target = e.target as HTMLElement;
-    if (target.id === "linkOrderSelect") {
-      linkOrderSelection = (target as HTMLSelectElement).value;
-      if (linkOrderSelection === "__CUSTOM__") {
-        if (!customOrderIdDraft) {
-          customOrderIdDraft = generateNextFourDigitOrderId(ctx.state);
-        }
-        render();
-      } else {
-        ctx.state.selectedOrderId = linkOrderSelection;
-        lastSyncedGlobalOrderId = linkOrderSelection;
-        ctx.refreshAll();
-      }
-    }
-  });
-
   container?.addEventListener("input", (e) => {
-    const target = e.target as HTMLElement;
-    if (target.id === "linkCustomOrderId") {
-      const input = target as HTMLInputElement;
-      const digitsOnly = input.value.replace(/\D/g, "").slice(0, 4);
-      input.value = digitsOnly;
-      customOrderIdDraft = digitsOnly;
-      return;
-    }
-
-    if (target.id === "payProofSearchInput") {
-      searchQuery = (target as HTMLInputElement).value;
+    const target = e.target as HTMLInputElement;
+    if (target.id === "paySearchInput") {
+      searchQuery = target.value;
       render();
-      restoreInputFocus("payProofSearchInput");
+      restoreInputFocus("paySearchInput");
     }
   });
 
-  container?.addEventListener("submit", (e) => {
-    const form = e.target as HTMLFormElement;
-    if (form.id === "storePaymentLinkForm") {
-      e.preventDefault();
-      const urlInput = document.getElementById(
-        "storePaymentLinkInput"
-      ) as HTMLInputElement | null;
-      const labelInput = document.getElementById(
-        "storePaymentLinkLabelInput"
-      ) as HTMLInputElement | null;
-      const session = getOwnerSession();
-      const res = paymentAdapter.saveStorePaymentLink(
-        ctx.state,
-        session,
-        urlInput?.value || "",
-        labelInput?.value || ""
-      );
-      if (!res.success || !res.data) {
-        ctx.showToast(res.error || "Could not save customer payment link.");
-        return;
-      }
-      if (session?.userId) {
-        void updateOwnerProfileInSupabase(session.userId, {
-          storePaymentLink: res.data.url,
-          storePaymentLinkLabel: res.data.label,
-        });
-      }
-      ctx.refreshAll();
-      ctx.showToast(
-        res.data.url
-          ? "Saved customer payment link! It is now copyable and clickable across POS and buyer pages."
-          : "Cleared customer payment link."
-      );
-      return;
+  container?.addEventListener("change", (e) => {
+    const target = e.target as HTMLSelectElement;
+    if (target.id === "payLinkOrderSelect") {
+      selectedLinkOrderId = target.value;
     }
-
-    if (form.id !== "generatePaymentLinkForm") return;
-    e.preventDefault();
-
-    const orderSelect = document.getElementById(
-      "linkOrderSelect"
-    ) as HTMLSelectElement;
-    const customOrderInput = document.getElementById(
-      "linkCustomOrderId"
-    ) as HTMLInputElement | null;
-    const buyerNameInput = document.getElementById(
-      "linkBuyerNameInput"
-    ) as HTMLInputElement;
-    const amountInput = document.getElementById(
-      "linkExpectedAmountInput"
-    ) as HTMLInputElement;
-    const expirySelect = document.getElementById(
-      "linkExpiryDaysSelect"
-    ) as HTMLSelectElement;
-
-    const orderId =
-      orderSelect.value === "__CUSTOM__"
-        ? (customOrderInput?.value || "").trim()
-        : orderSelect.value;
-
-    const result = paymentAdapter.createVerificationLink(
-      ctx.state,
-      getOwnerSession(),
-      {
-        orderId,
-        buyerName: buyerNameInput.value,
-        expectedAmount: Number(amountInput.value),
-        expiresInDays: Number(expirySelect.value) || 7,
-      }
-    );
-
-    if (!result.success || !result.data) {
-      ctx.showToast(result.error || "Could not generate payment link.");
-      return;
-    }
-
-    lastGeneratedLinkId = result.data.id;
-    if (orderSelect.value === "__CUSTOM__") {
-      customOrderIdDraft = generateNextFourDigitOrderId(ctx.state);
-    }
-    ctx.refreshAll();
-    ctx.showToast(
-      `Generated unique verification link for ${result.data.orderLabel}. Click "Copy Link" to send it to the buyer.`
-    );
   });
 
   container?.addEventListener("click", async (e) => {
     const target = e.target as HTMLElement;
-
-    if (target.id === "pvCopyStorePayLinkBtn") {
-      const url = (ctx.state.storePaymentLink || "").trim();
-      if (url) {
-        await copyToClipboard(url);
-        ctx.showToast("Customer payment link copied to clipboard!");
-      }
-      return;
-    }
-
-    const openPosBtn = target.closest(
-      "[data-open-pos-order]"
-    ) as HTMLElement | null;
-    if (openPosBtn) {
-      const orderId = openPosBtn.getAttribute("data-open-pos-order") || "";
-      const matched = ctx.state.orders.find((o) => o.id === orderId);
-      if (matched) {
-        ctx.navigateTo("pos-specs", matched.id);
-      } else {
-        ctx.showToast(
-          `Order #${orderId} is a walk-in transaction not listed in Custom Orders.`
-        );
-      }
-      return;
-    }
-
-    if (target.id === "generateOrderIdBtn") {
-      customOrderIdDraft = generateNextFourDigitOrderId(ctx.state);
-      const idInput = document.getElementById(
-        "linkCustomOrderId"
-      ) as HTMLInputElement | null;
-      if (idInput) idInput.value = customOrderIdDraft;
-      ctx.showToast(`Generated 4-digit Order ID #${customOrderIdDraft}.`);
-      return;
-    }
-
     if (handleImagePreviewClick(target, ctx.openImagePreview, "Payment Proof")) {
       return;
     }
 
-    const copyBtn = target.closest(
-      "[data-copy-link-token]"
-    ) as HTMLElement | null;
-    if (copyBtn) {
-      const token = copyBtn.getAttribute("data-copy-link-token") || "";
-      if (!token) return;
-      const url = paymentAdapter.buildVerificationUrl(token);
-      const copied = await copyToClipboard(url);
+    if (target.closest("#payGenerateLinkBtn")) {
+      const order = ctx.state.orders.find((o) => o.id === selectedLinkOrderId);
+      if (!order) {
+        ctx.showToast("Select an active custom order with a balance due first.");
+        return;
+      }
+      const res = getOrGenerateOrderPaymentLink(order);
+      if (!res.success || !res.link) {
+        ctx.showToast(res.error || "Unable to generate payment link.");
+        return;
+      }
+      highlightedLinkToken = res.link.token;
+      ctx.refreshAll();
       ctx.showToast(
-        copied
-          ? "Payment verification link copied to clipboard!"
-          : `Link ready to copy: ${url}`
+        res.reused
+          ? `Active payment link ready for Order #${order.id} (${formatPeso(
+              res.link.expectedAmount,
+              true
+            )}).`
+          : `Payment link generated for Order #${order.id} (${formatPeso(
+              res.link.expectedAmount,
+              true
+            )}).`
       );
       return;
     }
 
-    const revokeBtn = target.closest(
-      "[data-revoke-link]"
-    ) as HTMLElement | null;
+    const filterBtn = target.closest("[data-pay-filter]") as HTMLElement | null;
+    if (filterBtn) {
+      statusFilter = (filterBtn.getAttribute("data-pay-filter") ||
+        "ALL") as StatusFilter;
+      render();
+      return;
+    }
+
+    const copyBtn = target.closest("[data-copy-link-token]") as HTMLElement | null;
+    if (copyBtn) {
+      const token = copyBtn.getAttribute("data-copy-link-token") || "";
+      const url = paymentAdapter.buildVerificationUrl(token);
+      const ok = await copyToClipboard(url);
+      ctx.showToast(ok ? "Payment link copied to clipboard." : "Could not copy.");
+      return;
+    }
+
+    const revokeBtn = target.closest("[data-revoke-link-id]") as HTMLElement | null;
     if (revokeBtn) {
-      const linkId = revokeBtn.getAttribute("data-revoke-link");
-      if (!linkId) return;
+      const linkId = revokeBtn.getAttribute("data-revoke-link-id") || "";
+      const confirmed = await ctx.confirmAction({
+        title: "Revoke Payment Link",
+        message: "Are you sure you want to revoke this payment link?",
+        confirmLabel: "Revoke",
+        tone: "danger",
+      });
+      if (!confirmed) return;
+
       const res = paymentAdapter.revokeVerificationLink(
         ctx.state,
         getOwnerSession(),
         linkId
       );
       if (!res.success) {
-        ctx.showToast(res.error || "Could not revoke link.");
+        ctx.showToast(res.error || "Unable to revoke link.");
         return;
       }
-      if (lastGeneratedLinkId === linkId) lastGeneratedLinkId = null;
       ctx.refreshAll();
-      ctx.showToast("Payment verification link revoked.");
+      ctx.showToast("Payment link revoked.");
       return;
     }
 
-    const filterBtn = target.closest(
-      "[data-proof-filter]"
-    ) as HTMLElement | null;
-    if (filterBtn) {
-      statusFilter = filterBtn.getAttribute("data-proof-filter") as StatusFilter;
-      render();
+    const regenBtn = target.closest("[data-regen-order-id]") as HTMLElement | null;
+    if (regenBtn) {
+      const orderId = regenBtn.getAttribute("data-regen-order-id") || "";
+      const order = ctx.state.orders.find((o) => o.id === orderId);
+      if (!order) return;
+
+      const rem = computeRemainingBalance(order.totalAmount, order.amountPaid);
+      if (rem <= 0) {
+        ctx.showToast(`Order #${order.id} is already fully PAID.`);
+        return;
+      }
+
+      const confirmed = await ctx.confirmAction({
+        title: "Generate Payment Link",
+        message: `Generate a payment link for Order #${order.id} (${
+          order.clientName
+        }) for the remaining balance of ${formatPeso(rem, true)}?`,
+        confirmLabel: "Confirm",
+      });
+      if (!confirmed) return;
+
+      const res = getOrGenerateOrderPaymentLink(order);
+      if (!res.success || !res.link) {
+        ctx.showToast(res.error || "Unable to generate payment link.");
+        return;
+      }
+      highlightedLinkToken = res.link.token;
+      ctx.refreshAll();
+      ctx.showToast(`Payment link generated for Order #${order.id}.`);
       return;
     }
 
-    const approveBtn = target.closest(
-      "[data-approve-proof]"
-    ) as HTMLElement | null;
+    const approveBtn = target.closest("[data-approve-sub-id]") as HTMLElement | null;
     if (approveBtn) {
-      const subId = approveBtn.getAttribute("data-approve-proof");
-      if (!subId) return;
-      const result = paymentAdapter.verifySubmission(
+      const subId = approveBtn.getAttribute("data-approve-sub-id") || "";
+      if (!subId || inFlightSubmissionId === subId) return;
+
+      const confirmed = await ctx.confirmAction({
+        title: "Confirm Payment",
+        message:
+          "Are you sure you want to confirm that this payment has been received and verified?",
+        confirmLabel: "Confirm",
+      });
+      if (!confirmed) return;
+
+      inFlightSubmissionId = subId;
+      render();
+      const res = await paymentAdapter.verifySubmissionAsync(
         ctx.state,
         getOwnerSession(),
         subId,
         "Approved"
       );
-      if (!result.success) {
-        ctx.showToast(result.error || "Failed to approve payment.");
+      inFlightSubmissionId = null;
+
+      if (!res.success) {
+        render();
+        ctx.showToast(res.error || "Failed to verify payment.");
         return;
       }
-      rejectingSubmissionId = null;
       ctx.refreshAll();
-      ctx.showToast(
-        `Approved ${result.data?.submissionCode} and recorded ${formatPeso(
-          result.data?.amount || 0,
-          true
-        )} to Sales History.`
-      );
+      ctx.showToast("Payment verified and credited to order, receipt, and sales report.");
       return;
     }
 
-    const startRejectBtn = target.closest(
-      "[data-start-reject]"
+    const startRejBtn = target.closest(
+      "[data-start-reject-id]"
     ) as HTMLElement | null;
-    if (startRejectBtn) {
-      rejectingSubmissionId = startRejectBtn.getAttribute("data-start-reject");
+    if (startRejBtn) {
+      rejectingSubmissionId = startRejBtn.getAttribute("data-start-reject-id");
       render();
-      const reasonInput = document.getElementById(
-        `rejectReasonInput_${rejectingSubmissionId}`
-      ) as HTMLInputElement | null;
-      reasonInput?.focus();
       return;
     }
 
@@ -904,32 +664,50 @@ export function initPaymentVerificationModule(ctx: ModuleContext): {
       return;
     }
 
-    const confirmRejectBtn = target.closest(
-      "[data-confirm-reject]"
+    const confirmRejBtn = target.closest(
+      "[data-confirm-reject-id]"
     ) as HTMLElement | null;
-    if (confirmRejectBtn) {
-      const subId = confirmRejectBtn.getAttribute("data-confirm-reject");
-      if (!subId) return;
+    if (confirmRejBtn) {
+      const subId = confirmRejBtn.getAttribute("data-confirm-reject-id") || "";
+      if (!subId || inFlightSubmissionId === subId) return;
+
       const reasonInput = document.getElementById(
         `rejectReasonInput_${subId}`
       ) as HTMLInputElement | null;
-      const result = paymentAdapter.verifySubmission(
+      const reason = reasonInput?.value.trim() || "";
+      if (reason.length < 5) {
+        ctx.showToast("Please enter a short rejection reason (min 5 characters).");
+        return;
+      }
+
+      const confirmed = await ctx.confirmAction({
+        title: "Reject Payment Proof",
+        message: `Reject this submission with reason: "${reason}"?`,
+        confirmLabel: "Confirm",
+        tone: "danger",
+      });
+      if (!confirmed) return;
+
+      inFlightSubmissionId = subId;
+      render();
+      const res = await paymentAdapter.verifySubmissionAsync(
         ctx.state,
         getOwnerSession(),
         subId,
         "Rejected",
-        reasonInput?.value || ""
+        reason
       );
-      if (!result.success) {
-        ctx.showToast(
-          result.error || "Please provide a clear rejection reason."
-        );
+      inFlightSubmissionId = null;
+
+      if (!res.success) {
+        render();
+        ctx.showToast(res.error || "Unable to reject submission.");
         return;
       }
       rejectingSubmissionId = null;
       ctx.refreshAll();
       ctx.showToast(
-        `Rejected ${result.data?.submissionCode}. The buyer can reopen their link to view the reason and resubmit.`
+        "Payment proof rejected. Customer can resubmit using their link."
       );
     }
   });

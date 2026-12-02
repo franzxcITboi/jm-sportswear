@@ -1,8 +1,23 @@
 // ============================================================================
-// JM MAKER SPORTSWEAR — AUTHENTICATION & ACCESS CONTROL TYPES
-// Supports Owner/Manager full administration plus Owner-managed Staff accounts
-// with Role-Based Access Control (RBAC) module permissions (Capstone Obj. 4).
+// JM MAKER SPORTSWEAR — AUTHENTICATION & TWO-STEP VERIFICATION (2FA) TYPES
+// Owner-only access protected by email/password plus 6-digit OTP verification
+// via either registered Gmail address or Philippine mobile number (+63).
 // ============================================================================
+
+export type OtpChannel = "gmail" | "mobile";
+
+export type OtpPurpose =
+  | "login_2fa"
+  | "owner_register"
+  | "password_reset"
+  | "restricted_action";
+
+export interface Owner2FASettings {
+  preferredMethod: OtpChannel;
+  gmailAddress: string;
+  mobileNumber: string;
+  enabled: boolean;
+}
 
 export interface LoginFormValues {
   email: string;
@@ -13,15 +28,19 @@ export interface LoginFormValues {
 export interface OwnerRegistrationValues {
   ownerName: string;
   email: string;
+  mobileNumber: string;
+  preferred2faMethod: OtpChannel;
   password: string;
   confirmPassword: string;
-  ownerPin: string;
+  otpVerified?: boolean;
 }
 
 export interface PasswordResetValues {
   email: string;
-  ownerPin: string;
+  mobileNumber?: string;
+  verificationChannel: OtpChannel;
   newPassword: string;
+  otpVerified?: boolean;
 }
 
 export interface ValidationResult {
@@ -29,9 +48,10 @@ export interface ValidationResult {
   errors: {
     ownerName?: string;
     email?: string;
+    mobileNumber?: string;
     password?: string;
     confirmPassword?: string;
-    ownerPin?: string;
+    otp?: string;
     auth?: string;
   };
 }
@@ -39,24 +59,18 @@ export interface ValidationResult {
 export interface OwnerAccount {
   ownerName: string;
   email: string;
+  mobileNumber?: string;
+  preferred2faMethod?: OtpChannel;
   password: string;
   createdAt: string;
 }
 
-export interface SessionModulePermissions {
-  canManagePOS: boolean;
-  canManageOrders: boolean;
-  canManageInventory: boolean;
-  canVerifyPayments: boolean;
-  canViewReports: boolean;
-}
-
 export interface OwnerSession {
   userId?: string;
-  staffMemberId?: string;
   email: string;
+  mobileNumber?: string;
+  preferred2faMethod?: OtpChannel;
   ownerName: string;
   loggedInAt: string;
-  role?: "owner_manager" | "owner" | "supervisor" | "staff";
-  permissions?: SessionModulePermissions;
+  role?: "owner_manager" | "owner";
 }

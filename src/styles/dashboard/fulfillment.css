@@ -467,3 +467,324 @@
   font-size: 0.78rem;
   color: var(--text-muted);
 }
+
+/* ============================================================================
+   PART 7: STEP-BY-STEP SQUARE PANEL DIAGRAM & PROGRESS PERCENTAGE BAR
+   ============================================================================ */
+.fulfill-progress-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-color);
+}
+
+.fulfill-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.79rem;
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.fulfill-progress-pct {
+  font-size: 0.92rem;
+  font-weight: 800;
+  color: var(--brand-red);
+}
+
+.fulfill-progress-track {
+  width: 100%;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  overflow: hidden;
+}
+
+.fulfill-progress-fill {
+  height: 100%;
+  background: var(--brand-red);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+.fulfill-progress-fill.is-complete {
+  background: var(--green-text);
+}
+
+/* Horizontal connected square step panels */
+.fulfill-flow-diagram {
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.fulfill-square-card {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 106px;
+  padding: 12px 13px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border-strong);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-family: inherit;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.14s ease;
+}
+
+.fulfill-square-card:hover {
+  border-color: var(--brand-red);
+  box-shadow: 0 4px 12px rgba(198, 40, 40, 0.1);
+  transform: translateY(-1px);
+}
+
+.fulfill-square-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.fulfill-square-num {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-strong);
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.fulfill-square-pill {
+  font-size: 0.67rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  border: 1px solid var(--border-color);
+  white-space: nowrap;
+}
+
+.fulfill-square-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fulfill-square-kicker {
+  font-size: 0.67rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.fulfill-square-title {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.25;
+}
+
+.fulfill-square-card.is-in-progress {
+  border-color: var(--brand-red);
+  background: var(--brand-red-soft);
+}
+
+.fulfill-square-card.is-in-progress .fulfill-square-num {
+  background: var(--brand-red);
+  border-color: var(--brand-red);
+  color: #ffffff;
+}
+
+.fulfill-square-card.is-in-progress .fulfill-square-pill {
+  background: var(--brand-red);
+  border-color: var(--brand-red);
+  color: #ffffff;
+}
+
+.fulfill-square-card.is-in-progress .fulfill-square-title {
+  color: var(--brand-red);
+}
+
+.fulfill-square-card.is-completed {
+  border-color: var(--green-border);
+  background: var(--green-bg);
+}
+
+.fulfill-square-card.is-completed .fulfill-square-num {
+  background: var(--green-text);
+  border-color: var(--green-text);
+  color: #ffffff;
+}
+
+.fulfill-square-card.is-completed .fulfill-square-pill {
+  background: #ffffff;
+  border-color: var(--green-border);
+  color: var(--green-text);
+}
+
+.fulfill-flow-arrow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.fulfill-flow-arrow.is-done-arrow {
+  color: var(--green-text);
+}
+
+/* Task Workspace, Review Grid & Checklist */
+.fulfill-task-card {
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.fulfill-done-card {
+  background: var(--green-bg);
+  border-color: var(--green-border);
+}
+
+.fulfill-task-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.fulfill-task-head h3 {
+  margin: 0;
+  font-size: 0.94rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.fulfill-step-eyebrow {
+  display: block;
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  color: var(--brand-red);
+  margin-bottom: 2px;
+}
+
+.fulfill-review-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+}
+
+.fulfill-review-box {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fulfill-box-label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.fulfill-review-box strong {
+  font-size: 0.84rem;
+  color: var(--text-primary);
+}
+
+.fulfill-review-box small {
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+}
+
+.fulfill-checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.fulfill-check-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  cursor: pointer;
+  font-size: 0.82rem;
+}
+
+.fulfill-check-row input[type="checkbox"] {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--brand-red);
+  flex-shrink: 0;
+}
+
+.fulfill-check-row.is-checked {
+  border-color: var(--green-border);
+  background: var(--green-bg);
+}
+
+.fulfill-task-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-color);
+}
+
+@media (max-width: 900px) {
+  .fulfill-flow-diagram {
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .fulfill-square-card {
+    min-height: 76px;
+  }
+
+  .fulfill-flow-arrow {
+    transform: rotate(90deg);
+    height: 18px;
+  }
+
+  .fulfill-review-grid {
+    grid-template-columns: 1fr;
+  }
+}

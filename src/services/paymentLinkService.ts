@@ -15,6 +15,7 @@ import type {
   PaymentVerificationLink,
   SystemState,
 } from "../types/system.types";
+import { getPaymentVerificationUrl } from "../utils/appUrl";
 import { formatPeso } from "../utils/formatters";
 import type { ServiceResult } from "./paymentProofService";
 import {
@@ -60,11 +61,7 @@ export function generateSecureVerificationToken(): string {
 
 /** Builds the clean shareable verification URL exposing ONLY the opaque token. */
 export function buildPaymentVerificationUrl(token: string): string {
-  const origin =
-    typeof window !== "undefined" && window.location?.origin
-      ? window.location.origin
-      : "http://localhost:5173";
-  return `${origin}/buyer.html?token=${encodeURIComponent(token)}`;
+  return getPaymentVerificationUrl(token);
 }
 
 /** Generates the next unique 4-digit Order ID (starting at 1001). */

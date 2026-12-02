@@ -1,9 +1,14 @@
 // ============================================================================
-// JM MAKER SPORTSWEAR — ORDER FULFILLMENT CONTROLLER MODULE
-// Coordinates fulfillment KPIs, queue search/filtering, checklist toggling,
-// sequential stage advancement with safeguards, and order cancel/restore.
+// JM MAKER SPORTSWEAR — ORDER FULFILLMENT MODULE (EDITABLE STEPS)
+// Overhauled per adviser feedback:
+//   - Editable Order Fulfillment Steps modal allowing the owner to correct
+//     stage, checklist flags, and order notes whenever errors occur
+//   - Transparent per-order Fulfillment Modification History log
+//   - Confirmation pop-ups on every stage change, edit, cancel, or restore
+//   - Compact spacing and ⓘ info tooltips
 // ============================================================================
 
+import { getOwnerSession } from "../../services/authService";
 import {
   appendAuditLog,
   getOrderChecklist,
@@ -11,7 +16,7 @@ import {
   pushNotification,
   syncCustomOrderInventory,
 } from "../../store/systemStore";
-import type { WorkflowStage } from "../../types/system.types";
+import type { FulfillmentEditLog, WorkflowStage } from "../../types/system.types";
 import { computeOrderPaymentStatus } from "../../utils/calculations";
 import { handleImagePreviewClick, restoreInputFocus } from "../../utils/dom";
 import {
@@ -20,6 +25,7 @@ import {
   formatSizeSummary,
   formatStageEcommerce,
 } from "../../utils/formatters";
+import { renderInfoTip } from "../../utils/infoTip";
 import type { ModuleContext } from "../moduleTypes";
 import { renderActiveFulfillmentWorkspace } from "./fulfillmentStepsView";
 
@@ -32,71 +38,40 @@ type FulfillmentFilter =
   | "Released"
   | "Cancelled";
 
+const ALL_STAGES: WorkflowStage[] = [
+  "Order Received",
+  "Production",
+  "Quality Inspection",
+  "Ready for Release",
+  "Released",
+  "Cancelled",
+];
+
 export function initWorkflowModule(ctx: ModuleContext): { render: () => void } {
   const container = document.getElementById("workflowPageContent");
   let statusFilter: FulfillmentFilter = "ALL";
   let searchQuery = "";
   let inlineErrorMsg = "";
+  let editModalOpen = false;
 
   function render(): void {
     if (!container) return;
     const orders = ctx.state.orders || [];
     const order = getSelectedOrder(ctx.state);
 
-    const step1Count = orders.filter((o) => o.stage === "Order Received").length;
-    const step2Count = orders.filter((o) => o.stage === "Production").length;
-    const step3Count = orders.filter(
-      (o) => o.stage === "Quality Inspection"
-    ).length;
-    const step4Count = orders.filter(
-      (o) => o.stage === "Ready for Release"
-    ).length;
-    const fulfilledCount = orders.filter((o) => o.stage === "Released").length;
-    const cancelledCount = orders.filter((o) => o.stage === "Cancelled").length;
-
-    const kpiHtml = `
-      <div class="kpi-strip">
-        <div class="kpi-box">
-          <span class="kpi-label">Review &amp; Prepare (Steps 1–2)</span>
-          <strong class="kpi-val ${
-            step1Count + step2Count > 0 ? "kpi-amber" : ""
-          }">${step1Count + step2Count}</strong>
-          <span class="kpi-meta">${step1Count} to review &bull; ${step2Count} preparing</span>
-        </div>
-        <div class="kpi-box">
-          <span class="kpi-label">Check &amp; Complete (Steps 3–4)</span>
-          <strong class="kpi-val">${step3Count + step4Count}</strong>
-          <span class="kpi-meta">${step3Count} checking &bull; ${step4Count} ready to complete</span>
-        </div>
-        <div class="kpi-box">
-          <span class="kpi-label">Fulfilled Orders</span>
-          <strong class="kpi-val kpi-green">${fulfilledCount}</strong>
-          <span class="kpi-meta">Completed &amp; released to customers</span>
-        </div>
-        <div class="kpi-box">
-          <span class="kpi-label">Cancelled Orders</span>
-          <strong class="kpi-val ${
-            cancelledCount > 0 ? "kpi-red" : ""
-          }">${cancelledCount}</strong>
-          <span class="kpi-meta">Inactive / cancelled</span>
-        </div>
-      </div>
-    `;
-
     if (!order || orders.length === 0) {
       container.innerHTML = `
-        ${kpiHtml}
         <section class="module-card">
           <div class="module-top">
-            <h2>Order Fulfillment Workspace</h2>
+            <div class="title-with-tip">
+              <h2>Order Fulfillment</h2>
+              ${renderInfoTip("Track and edit custom jersey progress across Order Received, Production, Quality Inspection, and Ready for Release.")}
+            </div>
             <span class="module-tag tag-blue">0 Orders</span>
           </div>
           <div class="empty-state-panel">
             <p class="empty-state-title">No orders to fulfill yet</p>
-            <p class="empty-state-desc">
-              Create a custom order in <strong>Custom Orders &amp; POS</strong> first. It will appear here automatically so you can process it through <strong>Step 1 (Review)</strong>, <strong>Step 2 (Prepare)</strong>, <strong>Step 3 (Check)</strong>, and <strong>Step 4 (Complete Fulfillment)</strong>.
-            </p>
-            <button type="button" id="wfCreateFirstOrderBtn" class="btn btn-red">
+            <button type="button" id="wfCreateFirstOrderBtn" class="btn btn-red btn-sm">
               + Create Custom Order &rarr;
             </button>
           </div>
@@ -112,8 +87,7 @@ export function initWorkflowModule(ctx: ModuleContext): { render: () => void } {
         !q ||
         o.id.toLowerCase().includes(q) ||
         o.clientName.toLowerCase().includes(q) ||
-        o.sublimationType.toLowerCase().includes(q) ||
-        formatStageEcommerce(o.stage).toLowerCase().includes(q);
+        o.sublimationType.toLowerCase().includes(q);
       return matchesStatus && matchesSearch;
     });
 
@@ -121,68 +95,46 @@ export function initWorkflowModule(ctx: ModuleContext): { render: () => void } {
       filteredOrders.length > 0
         ? filteredOrders
             .map((o) => {
+              const isSelected = o.id === order.id;
+              const isPaid =
+                computeOrderPaymentStatus(o.totalAmount, o.amountPaid) ===
+                "Fully Paid";
               const bal = Math.max(0, o.totalAmount - o.amountPaid);
-              const selected = o.id === order.id;
-              let statusBadgeCls = "status-pending";
-              if (o.stage === "Released") statusBadgeCls = "status-available";
-              else if (o.stage === "Cancelled") statusBadgeCls = "status-out";
-              else if (
-                o.stage === "Production" ||
-                o.stage === "Quality Inspection"
-              ) {
-                statusBadgeCls = "status-processing";
-              }
-
-              return `<tr class="${
-                selected ? "selected-order-row" : ""
-              }" data-pick-order="${o.id}">
-                <td><strong>#${o.id}</strong><br/><small style="color:var(--text-muted);">${
-                o.createdAt
-              }</small></td>
+              const stageCls =
+                o.stage === "Released"
+                  ? "status-available"
+                  : o.stage === "Cancelled"
+                  ? "status-out"
+                  : "status-pending";
+              return `<tr class="${isSelected ? "is-selected-row" : ""}" data-wf-select-id="${
+                o.id
+              }">
+                <td><strong>#${o.id}</strong><br/><small style="color:var(--text-muted);">${o.createdAt}</small></td>
                 <td><strong>${o.clientName}</strong></td>
-                <td>
-                  <strong>${o.sublimationType}</strong><br/>
-                  <small style="color:var(--text-muted);">${
-                    o.totalQty
-                  } pcs (${formatSizeSummary(o.sizes)})</small>
-                </td>
+                <td>${o.sublimationType}<br/><small style="color:var(--text-muted);">${
+                o.totalQty
+              } pcs (${formatSizeSummary(o.sizes)})</small></td>
                 <td>
                   <strong>${formatPeso(o.totalAmount)}</strong><br/>
-                  ${(() => {
-                    const st = computeOrderPaymentStatus(
-                      o.totalAmount,
-                      o.amountPaid
-                    );
-                    if (st === "Fully Paid") {
-                      return `<span class="status-pill status-available">Fully Paid</span>`;
-                    }
-                    if (st === "Partially Paid") {
-                      return `<span class="status-pill status-pending">Partially Paid • Bal: ${formatPeso(
-                        bal
-                      )}</span>`;
-                    }
-                    return `<span class="status-pill status-out">Unpaid • Bal: ${formatPeso(
-                      bal
-                    )}</span>`;
-                  })()}
+                  <span class="status-pill ${
+                    isPaid ? "status-available" : "status-pending"
+                  }" style="font-size:0.69rem;">${
+                isPaid ? "PAID" : `TO PAY ${formatPeso(bal)}`
+              }</span>
                 </td>
-                <td>
-                  <span class="status-pill ${statusBadgeCls}">${formatStageEcommerce(
+                <td><span class="status-pill ${stageCls}">${formatStageEcommerce(
                 o.stage
-              )}</span>
-                </td>
+              )}</span></td>
                 <td>
-                  <div class="qty-adjust-group" style="flex-wrap:wrap;">
+                  <div style="display:flex;gap:4px;">
                     <button type="button" class="btn ${
-                      selected ? "btn-red" : "btn-light"
-                    } btn-sm" data-select-order-btn="${o.id}">
-                      ${selected ? "Active" : "Work on Order"}
-                    </button>
+                      isSelected ? "btn-red" : "btn-light"
+                    } btn-sm" data-wf-open-id="${o.id}">${
+                isSelected ? "Active" : "Open"
+              }</button>
                     ${
                       o.stage !== "Released" && o.stage !== "Cancelled"
-                        ? `<button type="button" class="btn btn-danger-outline btn-sm" data-cancel-order="${o.id}">Cancel</button>`
-                        : o.stage === "Cancelled"
-                        ? `<button type="button" class="btn btn-light btn-sm" data-restore-order="${o.id}">Restore</button>`
+                        ? `<button type="button" class="btn btn-danger-outline btn-sm" data-wf-cancel-id="${o.id}">Cancel</button>`
                         : ""
                     }
                   </div>
@@ -190,81 +142,147 @@ export function initWorkflowModule(ctx: ModuleContext): { render: () => void } {
               </tr>`;
             })
             .join("")
-        : `<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:18px;">No orders match your filter or search.</td></tr>`;
+        : `<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:14px;">No matching orders.</td></tr>`;
 
-    const assignedStaffName = order.assignedStaffId
-      ? (ctx.state.staffMembers || []).find((s) => s.id === order.assignedStaffId)
-          ?.fullName
-      : undefined;
+    const chk = getOrderChecklist(order);
+    const editHistory = order.fulfillmentEditHistory || [];
+
+    const editModalHtml = editModalOpen
+      ? `
+      <div id="wfEditModal" class="jm-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="wfEditModalTitle">
+        <div class="jm-modal-card jm-restock-modal">
+          <div class="jm-modal-head">
+            <h3 id="wfEditModalTitle">Edit Fulfillment Steps &mdash; Order #${order.id}</h3>
+            <button type="button" class="modal-close-btn" id="wfCloseEditModalBtn" aria-label="Close">&times;</button>
+          </div>
+          <form id="wfEditFulfillmentForm" novalidate>
+            <div class="field">
+              <label for="wfEditStageSelect">Order Fulfillment Stage</label>
+              <select id="wfEditStageSelect">
+                ${ALL_STAGES.map(
+                  (st) =>
+                    `<option value="${st}" ${
+                      order.stage === st ? "selected" : ""
+                    }>${formatStageEcommerce(st)}</option>`
+                ).join("")}
+              </select>
+            </div>
+
+            <div class="field">
+              <label>Editable Step Checkpoints</label>
+              <div class="wf-edit-checks-grid">
+                <label class="wf-edit-check-item"><input type="checkbox" id="wfEditChkReviewed" ${chk.orderReviewed ? "checked" : ""} /> <span>Step 1: Order Reviewed</span></label>
+                <label class="wf-edit-check-item"><input type="checkbox" id="wfEditChkDesign" ${chk.designPrepared ? "checked" : ""} /> <span>Step 2: Design Prepared</span></label>
+                <label class="wf-edit-check-item"><input type="checkbox" id="wfEditChkProduced" ${chk.itemsProduced ? "checked" : ""} /> <span>Step 2: Items Produced</span></label>
+                <label class="wf-edit-check-item"><input type="checkbox" id="wfEditChkQty" ${chk.quantitiesVerified ? "checked" : ""} /> <span>Step 3: Quantities Verified</span></label>
+                <label class="wf-edit-check-item"><input type="checkbox" id="wfEditChkQuality" ${chk.qualityChecked ? "checked" : ""} /> <span>Step 3: Quality Inspected</span></label>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="wfEditOrderNotes">Order / Production Notes</label>
+              <input type="text" id="wfEditOrderNotes" value="${order.orderNotes || ""}" placeholder="Update order notes or instructions" />
+            </div>
+
+            <div class="field">
+              <label for="wfEditReasonInput">Reason for Modification *</label>
+              <input type="text" id="wfEditReasonInput" placeholder="e.g., Corrected stage after re-checking print alignment" required />
+            </div>
+
+            <div class="jm-modal-actions">
+              <button type="button" id="wfCancelEditModalBtn" class="btn btn-light">Cancel</button>
+              <button type="submit" class="btn btn-red">Save Fulfillment Changes</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    `
+      : "";
+
+    const historyPanelHtml =
+      editHistory.length > 0
+        ? `<div class="wf-history-box">
+            <strong>Fulfillment Modification History (${editHistory.length})</strong>
+            <div class="wf-history-list">
+              ${editHistory
+                .slice(0, 6)
+                .map(
+                  (h) => `<div class="wf-history-item">
+                    <span><strong>${h.field}:</strong> ${h.previousValue} &rarr; <strong>${h.updatedValue}</strong>${
+                    h.note ? ` <em>(${h.note})</em>` : ""
+                  }</span>
+                    <small>${h.timestamp}</small>
+                  </div>`
+                )
+                .join("")}
+            </div>
+          </div>`
+        : "";
 
     container.innerHTML = `
-      ${kpiHtml}
-      ${renderActiveFulfillmentWorkspace(order, inlineErrorMsg, assignedStaffName)}
+      ${renderActiveFulfillmentWorkspace(order, inlineErrorMsg, historyPanelHtml)}
 
       <section class="module-card">
         <div class="module-top">
-          <div>
-            <h2>Order Fulfillment Queue</h2>
-            <p class="module-subtitle">Click any order below to open it in the step-by-step workspace above.</p>
+          <div class="title-with-tip">
+            <h2>Fulfillment Queue (${orders.length})</h2>
+            ${renderInfoTip("Select any custom order to view or edit its fulfillment progress.")}
           </div>
-          <div class="toolbar-group">
-            <input
-              type="search"
-              id="wfSearchInput"
-              class="toolbar-input"
-              placeholder="Search order # or customer..."
-              value="${searchQuery}"
-            />
-          </div>
+          <input type="search" id="wfSearchInput" class="toolbar-input" placeholder="Search order # or customer..." value="${searchQuery}" />
         </div>
 
-        <div class="toolbar-group" style="padding-bottom:4px;">
-          <button type="button" class="btn ${
-            statusFilter === "ALL" ? "btn-red" : "btn-light"
-          } btn-sm" data-wf-filter="ALL">All (${orders.length})</button>
-          <button type="button" class="btn ${
-            statusFilter === "Order Received" ? "btn-red" : "btn-light"
-          } btn-sm" data-wf-filter="Order Received">1. Order Received (${step1Count})</button>
-          <button type="button" class="btn ${
-            statusFilter === "Production" ? "btn-red" : "btn-light"
-          } btn-sm" data-wf-filter="Production">2. Production (${step2Count})</button>
-          <button type="button" class="btn ${
-            statusFilter === "Quality Inspection" ? "btn-red" : "btn-light"
-          } btn-sm" data-wf-filter="Quality Inspection">3. Quality Inspection (${step3Count})</button>
-          <button type="button" class="btn ${
-            statusFilter === "Ready for Release" ? "btn-red" : "btn-light"
-          } btn-sm" data-wf-filter="Ready for Release">4. Ready for Release (${step4Count})</button>
-          <button type="button" class="btn ${
-            statusFilter === "Released" ? "btn-red" : "btn-light"
-          } btn-sm" data-wf-filter="Released">Released (${fulfilledCount})</button>
-          <button type="button" class="btn ${
-            statusFilter === "Cancelled" ? "btn-red" : "btn-light"
-          } btn-sm" data-wf-filter="Cancelled">Cancelled (${cancelledCount})</button>
+        <div class="toolbar-group" style="padding-bottom:6px;">
+          <button type="button" class="btn ${statusFilter === "ALL" ? "btn-red" : "btn-light"} btn-sm" data-wf-filter="ALL">All (${orders.length})</button>
+          <button type="button" class="btn ${statusFilter === "Order Received" ? "btn-red" : "btn-light"} btn-sm" data-wf-filter="Order Received">1. Received</button>
+          <button type="button" class="btn ${statusFilter === "Production" ? "btn-red" : "btn-light"} btn-sm" data-wf-filter="Production">2. Production</button>
+          <button type="button" class="btn ${statusFilter === "Quality Inspection" ? "btn-red" : "btn-light"} btn-sm" data-wf-filter="Quality Inspection">3. QC</button>
+          <button type="button" class="btn ${statusFilter === "Ready for Release" ? "btn-red" : "btn-light"} btn-sm" data-wf-filter="Ready for Release">4. Ready</button>
+          <button type="button" class="btn ${statusFilter === "Released" ? "btn-red" : "btn-light"} btn-sm" data-wf-filter="Released">Released</button>
         </div>
 
         <div class="table-scroll">
-          <table class="clean-table orders-queue-table">
+          <table class="clean-table">
             <thead>
               <tr>
-                <th>Order ID</th>
-                <th>Customer</th>
-                <th>Order Details &amp; Sizes</th>
-                <th>Total &amp; Payment</th>
-                <th>Current Step</th>
-                <th>Actions</th>
+                <th>Order #</th><th>Customer</th><th>Package &amp; Sizes</th><th>Payment</th><th>Stage</th><th>Actions</th>
               </tr>
             </thead>
             <tbody>${queueRows}</tbody>
           </table>
         </div>
       </section>
+
+      ${editModalHtml}
     `;
   }
 
+  function recordFulfillmentEdit(
+    order: NonNullable<ReturnType<typeof getSelectedOrder>>,
+    field: string,
+    previousValue: string,
+    updatedValue: string,
+    note?: string
+  ): void {
+    if (!order.fulfillmentEditHistory) order.fulfillmentEditHistory = [];
+    const entry: FulfillmentEditLog = {
+      id: `FE-${Date.now().toString(36)}`,
+      timestamp: formatLogbookDateNow(),
+      field,
+      previousValue,
+      updatedValue,
+      note,
+      editedBy: getOwnerSession()?.ownerName || "Owner",
+    };
+    order.fulfillmentEditHistory.unshift(entry);
+    if (order.fulfillmentEditHistory.length > 30) {
+      order.fulfillmentEditHistory = order.fulfillmentEditHistory.slice(0, 30);
+    }
+  }
+
   container?.addEventListener("input", (e) => {
-    const target = e.target as HTMLElement;
+    const target = e.target as HTMLInputElement;
     if (target.id === "wfSearchInput") {
-      searchQuery = (target as HTMLInputElement).value;
+      searchQuery = target.value;
       render();
       restoreInputFocus("wfSearchInput");
     }
@@ -272,384 +290,364 @@ export function initWorkflowModule(ctx: ModuleContext): { render: () => void } {
 
   container?.addEventListener("change", (e) => {
     const target = e.target as HTMLInputElement;
-    const field = target.getAttribute("data-check-field");
+    const field = target.getAttribute("data-check-field") as
+      | keyof ReturnType<typeof getOrderChecklist>
+      | null;
     if (!field) return;
     const order = getSelectedOrder(ctx.state);
     if (!order) return;
-    const checklist = getOrderChecklist(order);
-    if (
-      field === "designPrepared" ||
-      field === "itemsProduced" ||
-      field === "quantitiesVerified" ||
-      field === "qualityChecked"
-    ) {
-      checklist[field] = target.checked;
-      order.specsVerified =
-        checklist.quantitiesVerified && checklist.qualityChecked;
-      inlineErrorMsg = "";
-      ctx.refreshAll();
-    }
+    const chk = getOrderChecklist(order);
+    chk[field] = Boolean(target.checked);
+    inlineErrorMsg = "";
+    ctx.refreshAll();
   });
 
-  container?.addEventListener("click", (e) => {
+  container?.addEventListener("click", async (e) => {
     const target = e.target as HTMLElement;
+    if (handleImagePreviewClick(target, ctx.openImagePreview, "Design Template")) {
+      return;
+    }
 
-    if (target.id === "wfCreateFirstOrderBtn") {
+    if (target.closest("#wfCreateFirstOrderBtn")) {
       ctx.navigateTo("pos-specs");
       return;
     }
 
-    if (target.id === "wfOpenSalesBtn") {
-      ctx.navigateTo("sales-logbook");
-      return;
-    }
-
-    if (target.id === "wfGoPaymentProofsBtn") {
-      ctx.navigateTo("payment-proofs", getSelectedOrder(ctx.state)?.id);
+    if (target.closest("#wfEditFulfillmentBtn") || target.closest("[data-wf-edit-step]")) {
+      editModalOpen = true;
+      inlineErrorMsg = "";
+      render();
       return;
     }
 
     if (
-      handleImagePreviewClick(
-        target,
-        ctx.openImagePreview,
-        "Jersey Template",
-        true,
-        e
-      )
+      target.closest("#wfCloseEditModalBtn") ||
+      target.closest("#wfCancelEditModalBtn") ||
+      target.id === "wfEditModal"
     ) {
+      editModalOpen = false;
+      render();
+      return;
+    }
+
+    if (target.closest("#wfEditOrderDetailsBtn")) {
+      ctx.navigateTo("pos-specs", getSelectedOrder(ctx.state)?.id);
+      return;
+    }
+
+    if (target.closest("#wfGoPaymentProofsBtn")) {
+      ctx.navigateTo("payment-proofs", getSelectedOrder(ctx.state)?.id);
       return;
     }
 
     const filterBtn = target.closest("[data-wf-filter]") as HTMLElement | null;
     if (filterBtn) {
-      statusFilter = filterBtn.getAttribute(
-        "data-wf-filter"
-      ) as FulfillmentFilter;
+      statusFilter = (filterBtn.getAttribute("data-wf-filter") ||
+        "ALL") as FulfillmentFilter;
       render();
       return;
     }
 
-    const openPosBtn = target.closest("[data-open-pos]") as HTMLElement | null;
-    if (openPosBtn) {
-      e.stopPropagation();
-      ctx.navigateTo("pos-specs", openPosBtn.getAttribute("data-open-pos") || undefined);
+    const openBtn = target.closest("[data-wf-open-id]") as HTMLElement | null;
+    if (openBtn) {
+      const id = openBtn.getAttribute("data-wf-open-id");
+      if (id) {
+        ctx.state.selectedOrderId = id;
+        inlineErrorMsg = "";
+        ctx.refreshAll();
+      }
       return;
     }
 
+    const cancelBtn = target.closest("[data-wf-cancel-id]") as HTMLElement | null;
+    if (cancelBtn) {
+      const id = cancelBtn.getAttribute("data-wf-cancel-id");
+      const targetOrd = ctx.state.orders.find((o) => o.id === id);
+      if (!targetOrd) return;
+
+      const ok = await ctx.confirmAction({
+        title: "Cancel Custom Order",
+        message: `Are you sure you want to cancel Order #${targetOrd.id} (${targetOrd.clientName})?`,
+        confirmLabel: "Cancel Order",
+        tone: "danger",
+      });
+      if (!ok) return;
+
+      const prev = targetOrd.stage;
+      targetOrd.stage = "Cancelled";
+      syncCustomOrderInventory(ctx.state, targetOrd);
+      recordFulfillmentEdit(targetOrd, "Stage", prev, "Cancelled", "Cancelled by owner");
+      appendAuditLog(ctx.state, "Fulfillment", `Cancelled Order #${targetOrd.id}.`, {
+        actionType: "order_update",
+        relatedOrderId: targetOrd.id,
+        recordAffected: `Order #${targetOrd.id}`,
+        previousValue: prev,
+        updatedValue: "Cancelled",
+      });
+      ctx.refreshAll();
+      ctx.showToast(`Order #${targetOrd.id} cancelled.`);
+      return;
+    }
+
+    const order = getSelectedOrder(ctx.state);
+    if (!order) return;
+    const chk = getOrderChecklist(order);
+
     // Step 1 -> Step 2
-    if (target.id === "wfStep1ConfirmBtn") {
-      const order = getSelectedOrder(ctx.state);
-      if (!order) return;
-      if (!order.clientName.trim() || order.totalQty <= 0) {
-        inlineErrorMsg =
-          "Order details are incomplete (missing customer name or jersey quantities). Edit the order first in Custom Orders & POS.";
-        render();
-        ctx.showToast(inlineErrorMsg);
-        return;
-      }
-      const prevStage = order.stage;
-      const checklist = getOrderChecklist(order);
-      checklist.orderReviewed = true;
+    if (target.closest("#wfStep1ConfirmBtn")) {
+      const ok = await ctx.confirmAction({
+        title: "Confirm Step 1 Review",
+        message: `Move Order #${order.id} to Step 2 — Production?`,
+        confirmLabel: "Confirm",
+      });
+      if (!ok) return;
+
+      const prev = order.stage;
+      chk.orderReviewed = true;
+      order.specsVerified = true;
       order.stage = "Production";
       inlineErrorMsg = "";
-      syncCustomOrderInventory(ctx.state, order);
-      appendAuditLog(
-        ctx.state,
-        "Fulfillment",
-        `Step 1 completed: Reviewed Order #${order.id} (${order.clientName}) and moved to Production.`,
-        {
-          actionType: "order_update",
-          relatedOrderId: order.id,
-          recordAffected: `Order #${order.id}`,
-          previousValue: prevStage,
-          updatedValue: "Production",
-        }
-      );
+      recordFulfillmentEdit(order, "Stage", prev, "Production", "Step 1 reviewed");
+      appendAuditLog(ctx.state, "Fulfillment", `Order #${order.id} moved to Production.`, {
+        actionType: "order_update",
+        relatedOrderId: order.id,
+        recordAffected: `Order #${order.id}`,
+        previousValue: prev,
+        updatedValue: "Production",
+      });
       ctx.refreshAll();
-      ctx.showToast(
-        `Step 1 complete! Order #${order.id} moved to Step 2 – Production.`
-      );
+      ctx.showToast(`Order #${order.id} moved to Production.`);
       return;
     }
 
     // Step 2 -> Step 3
-    if (target.id === "wfStep2DoneBtn") {
-      const order = getSelectedOrder(ctx.state);
-      if (!order) return;
-      const checklist = getOrderChecklist(order);
-      if (!checklist.designPrepared || !checklist.itemsProduced) {
-        const missing: string[] = [];
-        if (!checklist.designPrepared)
-          missing.push("Design Layout, Colorway & Print Setup");
-        if (!checklist.itemsProduced)
-          missing.push(`All ${order.totalQty} Ordered Pieces`);
-        inlineErrorMsg = `Please complete all preparation tasks before checking the order. Remaining: ${missing.join(
-          " and "
-        )}.`;
+    if (target.closest("#wfStep2DoneBtn")) {
+      if (!chk.designPrepared || !chk.itemsProduced) {
+        inlineErrorMsg = "Please complete all preparation tasks before advancing.";
         render();
-        ctx.showToast("Complete all Step 2 preparation tasks first.");
         return;
       }
-      const prevStage = order.stage;
+      const ok = await ctx.confirmAction({
+        title: "Complete Production",
+        message: `Advance Order #${order.id} to Step 3 — Quality Inspection?`,
+        confirmLabel: "Confirm",
+      });
+      if (!ok) return;
+
+      const prev = order.stage;
       order.stage = "Quality Inspection";
-      inlineErrorMsg = "";
       syncCustomOrderInventory(ctx.state, order);
-      appendAuditLog(
-        ctx.state,
-        "Fulfillment",
-        `Step 2 completed: Produced all ${order.totalQty} pcs for Order #${order.id} and moved to Quality Inspection.`,
-        {
-          actionType: "order_update",
-          relatedOrderId: order.id,
-          recordAffected: `Order #${order.id}`,
-          previousValue: prevStage,
-          updatedValue: "Quality Inspection",
-        }
-      );
+      inlineErrorMsg = "";
+      recordFulfillmentEdit(order, "Stage", prev, "Quality Inspection", "Production done");
       ctx.refreshAll();
-      ctx.showToast(
-        `Step 2 complete! Order #${order.id} moved to Step 3 – Quality Inspection.`
-      );
+      ctx.showToast(`Order #${order.id} moved to Quality Inspection.`);
       return;
     }
 
     // Step 3 -> Step 4
-    if (target.id === "wfStep3DoneBtn") {
-      const order = getSelectedOrder(ctx.state);
-      if (!order) return;
-      const checklist = getOrderChecklist(order);
-      if (!checklist.quantitiesVerified || !checklist.qualityChecked) {
-        const missing: string[] = [];
-        if (!checklist.quantitiesVerified)
-          missing.push("Exact Quantities & Sizes");
-        if (!checklist.qualityChecked)
-          missing.push("Print Clarity, Colorway & Stitching Quality");
-        inlineErrorMsg = `Please verify all required checks before proceeding to Step 4. Missing: ${missing.join(
-          " and "
-        )}.`;
+    if (target.closest("#wfStep3DoneBtn")) {
+      if (!chk.quantitiesVerified || !chk.qualityChecked) {
+        inlineErrorMsg = "Please verify quantities and quality check before advancing.";
         render();
-        ctx.showToast("Complete both Step 3 verification checks first.");
         return;
       }
-      const prevStage = order.stage;
-      order.specsVerified = true;
-      order.stage = "Ready for Release";
-      inlineErrorMsg = "";
-      syncCustomOrderInventory(ctx.state, order);
-      pushNotification(ctx.state, {
-        title: `Order Ready for Release — Order #${order.id}`,
-        message: `${order.clientName} (${order.totalQty} pcs) passed Quality Inspection and is ready for customer pickup/release.`,
-        category: "Fulfillment",
-        severity: "info",
-        targetPage: "workflow",
-        linkedOrderId: order.id,
+      const ok = await ctx.confirmAction({
+        title: "Complete Quality Inspection",
+        message: `Mark Order #${order.id} as Ready for Release?`,
+        confirmLabel: "Confirm",
       });
-      appendAuditLog(
-        ctx.state,
-        "Fulfillment",
-        `Step 3 completed: Verified quantities & quality for Order #${order.id}. Moved to Ready for Release.`,
-        {
-          actionType: "order_update",
-          relatedOrderId: order.id,
-          recordAffected: `Order #${order.id}`,
-          previousValue: prevStage,
-          updatedValue: "Ready for Release",
-        }
-      );
-      ctx.refreshAll();
-      ctx.showToast(
-        `Step 3 complete! Order #${order.id} is now Ready for Release.`
-      );
-      return;
-    }
+      if (!ok) return;
 
-    // Step 4 -> Released
-    if (target.id === "wfConfirmReleaseBtn") {
-      const order = getSelectedOrder(ctx.state);
-      if (!order) return;
-      const checklist = getOrderChecklist(order);
-      const balance = Math.max(0, order.totalAmount - order.amountPaid);
-
-      if (!order.clientName.trim() || order.totalQty <= 0) {
-        inlineErrorMsg =
-          "Cannot complete fulfillment: customer details or quantities are missing.";
-        render();
-        ctx.showToast(inlineErrorMsg);
-        return;
-      }
-      if (!checklist.quantitiesVerified || !checklist.qualityChecked) {
-        inlineErrorMsg =
-          "Cannot complete fulfillment: Step 3 quantity and quality checks must be completed first.";
-        render();
-        ctx.showToast(inlineErrorMsg);
-        return;
-      }
-      if (balance > 0) {
-        inlineErrorMsg = `Cannot complete release yet: Order #${
-          order.id
-        } still has an unpaid balance of ${formatPeso(
-          balance,
-          true
-        )}. Please record or verify full payment first.`;
-        render();
-        ctx.showToast(
-          `Unpaid balance of ${formatPeso(
-            balance
-          )} must be settled before releasing.`
-        );
-        return;
-      }
-
-      const prevStage = order.stage;
-      checklist.orderReviewed = true;
-      order.specsVerified = true;
-      order.stage = "Released";
-      order.fulfilledAt = formatLogbookDateNow();
-      inlineErrorMsg = "";
+      const prev = order.stage;
+      order.stage = "Ready for Release";
       syncCustomOrderInventory(ctx.state, order);
-
+      inlineErrorMsg = "";
+      recordFulfillmentEdit(order, "Stage", prev, "Ready for Release", "QC passed");
       pushNotification(ctx.state, {
-        title: `Order Released — Order #${order.id}`,
-        message: `${order.clientName} (${order.totalQty} pcs) completed all fulfillment steps and was released.`,
+        title: `Order Ready for Release — #${order.id}`,
+        message: `${order.clientName} (${order.totalQty} pcs) passed inspection.`,
         category: "Fulfillment",
         severity: "success",
         targetPage: "workflow",
         linkedOrderId: order.id,
       });
-
-      appendAuditLog(
-        ctx.state,
-        "Fulfillment",
-        `Step 4 completed: Marked Order #${order.id} (${order.clientName}, ${order.totalQty} pcs) as Released.`,
-        {
-          actionType: "order_update",
-          relatedOrderId: order.id,
-          recordAffected: `Order #${order.id}`,
-          previousValue: prevStage,
-          updatedValue: "Released",
-        }
-      );
       ctx.refreshAll();
-      ctx.showToast(
-        `Success! Order #${order.id} (${order.clientName}) has been marked as Released.`
-      );
+      ctx.showToast(`Order #${order.id} is Ready for Release.`);
       return;
     }
 
-    const jumpBackBtn = target.closest(
-      "[data-jump-back-stage]"
-    ) as HTMLElement | null;
-    if (jumpBackBtn) {
-      const targetStage = jumpBackBtn.getAttribute(
-        "data-jump-back-stage"
-      ) as WorkflowStage;
-      const order = getSelectedOrder(ctx.state);
-      if (!order || !targetStage) return;
-      const prevStage = order.stage;
-      order.stage = targetStage;
-      inlineErrorMsg = "";
+    // Step 4 -> Released
+    if (target.closest("#wfConfirmReleaseBtn")) {
+      const balance = Math.max(0, order.totalAmount - order.amountPaid);
+      if (balance > 0) {
+        inlineErrorMsg = `Cannot release order: unpaid balance of ${formatPeso(
+          balance,
+          true
+        )} remains.`;
+        render();
+        return;
+      }
+      const ok = await ctx.confirmAction({
+        title: "Complete Order Release",
+        message: `Confirm releasing Order #${order.id} (${order.clientName}) to the customer?`,
+        confirmLabel: "Confirm Release",
+      });
+      if (!ok) return;
+
+      const prev = order.stage;
+      order.stage = "Released";
+      order.fulfilledAt = formatLogbookDateNow();
       syncCustomOrderInventory(ctx.state, order);
-      appendAuditLog(
-        ctx.state,
-        "Fulfillment",
-        `Returned Order #${order.id} from ${prevStage} back to ${targetStage}.`,
-        {
-          actionType: "order_update",
-          relatedOrderId: order.id,
-          recordAffected: `Order #${order.id}`,
-          previousValue: prevStage,
-          updatedValue: targetStage,
-        }
-      );
+      inlineErrorMsg = "";
+      recordFulfillmentEdit(order, "Stage", prev, "Released", "Released to customer");
       ctx.refreshAll();
+      ctx.showToast(`Order #${order.id} released & completed!`);
+      return;
+    }
+
+    // Restore Cancelled Order
+    if (target.closest("#wfRestoreOrderBtn")) {
+      const ok = await ctx.confirmAction({
+        title: "Restore Order",
+        message: `Restore Order #${order.id} back to Order Received?`,
+        confirmLabel: "Restore",
+      });
+      if (!ok) return;
+
+      order.stage = "Order Received";
+      syncCustomOrderInventory(ctx.state, order);
+      recordFulfillmentEdit(order, "Stage", "Cancelled", "Order Received", "Restored");
+      ctx.refreshAll();
+      ctx.showToast(`Order #${order.id} restored.`);
+    }
+  });
+
+  // Editable Order Fulfillment Modal Save (Requirement 8)
+  container?.addEventListener("submit", async (e) => {
+    const form = e.target as HTMLFormElement;
+    if (form.id !== "wfEditFulfillmentForm") return;
+    e.preventDefault();
+
+    const order = getSelectedOrder(ctx.state);
+    if (!order) return;
+
+    const newStage = (
+      (document.getElementById("wfEditStageSelect") as HTMLSelectElement | null)
+        ?.value || order.stage
+    ) as WorkflowStage;
+    const reason =
+      (document.getElementById("wfEditReasonInput") as HTMLInputElement | null)
+        ?.value.trim() || "";
+    const newNotes =
+      (document.getElementById("wfEditOrderNotes") as HTMLInputElement | null)
+        ?.value.trim() || "";
+
+    if (!reason) {
+      ctx.showToast("Please enter a brief reason for modifying fulfillment details.");
+      return;
+    }
+
+    const balance = Math.max(0, order.totalAmount - order.amountPaid);
+    if (newStage === "Released" && balance > 0) {
       ctx.showToast(
-        `Returned Order #${order.id} to ${formatStageEcommerce(targetStage)}.`
+        `Cannot set stage to Released while TO PAY balance (${formatPeso(
+          balance,
+          true
+        )}) remains.`
       );
       return;
     }
 
-    const cancelBtn = target.closest(
-      "[data-cancel-order]"
-    ) as HTMLElement | null;
-    if (cancelBtn) {
-      e.stopPropagation();
-      const orderId = cancelBtn.getAttribute("data-cancel-order");
-      const ord = ctx.state.orders.find((o) => o.id === orderId);
-      if (!ord) return;
-      const prevStage = ord.stage;
-      ord.stage = "Cancelled";
-      inlineErrorMsg = "";
-      syncCustomOrderInventory(ctx.state, ord);
-      appendAuditLog(
-        ctx.state,
-        "Fulfillment",
-        `Cancelled Order #${ord.id} (${ord.clientName}).`,
-        {
-          actionType: "order_update",
-          relatedOrderId: ord.id,
-          recordAffected: `Order #${ord.id}`,
-          previousValue: prevStage,
-          updatedValue: "Cancelled",
-        }
-      );
-      ctx.refreshAll();
-      ctx.showToast(`Order #${ord.id} marked as Cancelled.`);
-      return;
+    const confirmed = await ctx.confirmAction({
+      title: "Save Fulfillment Modifications",
+      message: `Apply edits to Order #${order.id} (Stage: ${formatStageEcommerce(
+        newStage
+      )})?`,
+      confirmLabel: "Save Changes",
+    });
+    if (!confirmed) return;
+
+    const prevStage = order.stage;
+    const chk = getOrderChecklist(order);
+    const prevChecks = [
+      chk.orderReviewed ? "Rev" : "",
+      chk.designPrepared ? "Des" : "",
+      chk.itemsProduced ? "Prod" : "",
+      chk.quantitiesVerified ? "Qty" : "",
+      chk.qualityChecked ? "QC" : "",
+    ]
+      .filter(Boolean)
+      .join("/") || "None";
+
+    chk.orderReviewed = Boolean(
+      (document.getElementById("wfEditChkReviewed") as HTMLInputElement | null)
+        ?.checked
+    );
+    chk.designPrepared = Boolean(
+      (document.getElementById("wfEditChkDesign") as HTMLInputElement | null)
+        ?.checked
+    );
+    chk.itemsProduced = Boolean(
+      (document.getElementById("wfEditChkProduced") as HTMLInputElement | null)
+        ?.checked
+    );
+    chk.quantitiesVerified = Boolean(
+      (document.getElementById("wfEditChkQty") as HTMLInputElement | null)
+        ?.checked
+    );
+    chk.qualityChecked = Boolean(
+      (document.getElementById("wfEditChkQuality") as HTMLInputElement | null)
+        ?.checked
+    );
+
+    const newChecks = [
+      chk.orderReviewed ? "Rev" : "",
+      chk.designPrepared ? "Des" : "",
+      chk.itemsProduced ? "Prod" : "",
+      chk.quantitiesVerified ? "Qty" : "",
+      chk.qualityChecked ? "QC" : "",
+    ]
+      .filter(Boolean)
+      .join("/") || "None";
+
+    order.stage = newStage;
+    order.specsVerified = chk.orderReviewed;
+    order.orderNotes = newNotes;
+    if (newStage === "Released" && !order.fulfilledAt) {
+      order.fulfilledAt = formatLogbookDateNow();
+    } else if (newStage !== "Released") {
+      order.fulfilledAt = undefined;
     }
 
-    const restoreBtn = target.closest(
-      "[data-restore-order]"
-    ) as HTMLElement | null;
-    if (restoreBtn) {
-      e.stopPropagation();
-      const orderId = restoreBtn.getAttribute("data-restore-order");
-      const ord = ctx.state.orders.find((o) => o.id === orderId);
-      if (!ord) return;
-      const prevStage = ord.stage;
-      ord.stage = "Order Received";
-      inlineErrorMsg = "";
-      ctx.state.selectedOrderId = ord.id;
-      appendAuditLog(
-        ctx.state,
-        "Fulfillment",
-        `Restored Order #${ord.id} (${ord.clientName}) to Order Received.`,
-        {
-          actionType: "order_update",
-          relatedOrderId: ord.id,
-          recordAffected: `Order #${ord.id}`,
-          previousValue: prevStage,
-          updatedValue: "Order Received",
-        }
-      );
-      ctx.refreshAll();
-      ctx.showToast(`Restored Order #${ord.id} to Step 1 – Order Received.`);
-      return;
+    syncCustomOrderInventory(ctx.state, order);
+
+    if (prevStage !== newStage) {
+      recordFulfillmentEdit(order, "Stage", prevStage, newStage, reason);
+    }
+    if (prevChecks !== newChecks) {
+      recordFulfillmentEdit(order, "Checkpoints", prevChecks, newChecks, reason);
+    }
+    if (prevStage === newStage && prevChecks === newChecks) {
+      recordFulfillmentEdit(order, "Notes", "Updated", newNotes || "Cleared", reason);
     }
 
-    const pickBtn = target.closest(
-      "[data-select-order-btn]"
-    ) as HTMLElement | null;
-    if (pickBtn) {
-      e.stopPropagation();
-      const id = pickBtn.getAttribute("data-select-order-btn");
-      if (id) {
-        ctx.state.selectedOrderId = id;
-        inlineErrorMsg = "";
-        ctx.refreshAll();
+    appendAuditLog(
+      ctx.state,
+      "Fulfillment",
+      `Edited fulfillment for Order #${order.id}: ${reason}.`,
+      {
+        actionType: "order_update",
+        relatedOrderId: order.id,
+        recordAffected: `Order #${order.id}`,
+        previousValue: `${prevStage} (${prevChecks})`,
+        updatedValue: `${newStage} (${newChecks})`,
       }
-      return;
-    }
+    );
 
-    const pickRow = target.closest("[data-pick-order]") as HTMLElement | null;
-    if (pickRow) {
-      const id = pickRow.getAttribute("data-pick-order");
-      if (id) {
-        ctx.state.selectedOrderId = id;
-        inlineErrorMsg = "";
-        ctx.refreshAll();
-      }
-    }
+    editModalOpen = false;
+    inlineErrorMsg = "";
+    ctx.refreshAll();
+    ctx.showToast(`Fulfillment updated for Order #${order.id}.`);
   });
 
   return { render };

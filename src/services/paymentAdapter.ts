@@ -29,7 +29,10 @@ import {
   verifyPaymentProofSubmission,
 } from "./paymentProofService";
 import type { TokenizedSubmissionPayload } from "./paymentValidation";
+import { isUuid } from "./supabaseMappers";
 import {
+  approvePaymentProofInSupabase,
+  rejectPaymentProofInSupabase,
   resolveVerificationLinkFromSupabase,
   submitTokenizedProofToSupabase,
 } from "./supabaseRepository";
@@ -64,6 +67,13 @@ export interface IPaymentDataAdapter {
     decision: Extract<PaymentProofStatus, "Approved" | "Rejected">,
     rejectionReason?: string
   ): ServiceResult<PaymentProofSubmission>;
+  verifySubmissionAsync(
+    state: SystemState,
+    ownerSession: OwnerSession | null,
+    submissionId: string,
+    decision: Extract<PaymentProofStatus, "Approved" | "Rejected">,
+    rejectionReason?: string
+  ): Promise<ServiceResult<PaymentProofSubmission>>;
   saveStorePaymentLink(
     state: SystemState,
     ownerSession: OwnerSession | null,
@@ -119,6 +129,34 @@ export const paymentAdapter: IPaymentDataAdapter = {
     decision,
     rejectionReason = ""
   ) {
+    return verifyPaymentProofSubmission(
+      state,
+      ownerSession,
+      submissionId,
+      decision,
+      rejectionReason
+    );
+  },
+
+  async verifySubmissionAsync(
+    state,
+    ownerSession,
+    submissionId,
+    decision,
+    rejectionReason = ""
+  ) {
+    if (isSupabaseConfigured() && isUuid(submissionId)) {
+      const rpcRes =
+        decision === "Approved"
+          ? await approvePaymentProofInSupabase(submissionId)
+          : await rejectPaymentProofInSupabase(submissionId, rejectionReason);
+      if (!rpcRes.success) {
+        return {
+          success: false,
+          error: rpcRes.error || "Backend verification safeguard rejected this transaction.",
+        };
+      }
+    }
     return verifyPaymentProofSubmission(
       state,
       ownerSession,

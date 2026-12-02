@@ -1,7 +1,7 @@
 // ============================================================================
-// JM MAKER SPORTSWEAR — PROFILE & CHARACTER AVATAR MODAL COMPONENT
-// Encapsulates the avatar customization modal UI and event wiring cleanly
-// outside the main dashboard shell controller.
+// JM MAKER SPORTSWEAR — OWNER PROFILE, AVATAR & 2FA SETTINGS MODAL
+// Combines Avatar Customization and Owner 2FA OTP Preferences (Gmail / +63)
+// inside one clean modal accessible from the upper-right header dropdown.
 // ============================================================================
 
 import {
@@ -13,21 +13,31 @@ import {
   CHARACTER_SKIN_TONES,
   DEFAULT_LOGO_PATH,
 } from "../config/constants";
+import { getOwnerSession, saveOwnerSession } from "../services/authService";
+import {
+  getOwner2FASettings,
+  saveOwner2FASettings,
+} from "../services/otpService";
+import { updateOwnerProfileInSupabase } from "../services/supabaseRepository";
+import type { OtpChannel } from "../types/auth.types";
 import type {
   CharacterAccessory,
   CharacterHairStyle,
   OwnerAvatarConfig,
 } from "../types/system.types";
-import { getOwnerSession } from "../services/authService";
-import { updateOwnerProfileInSupabase } from "../services/supabaseRepository";
 import { compressImageFile } from "../utils/imageCompressor";
 import { logError } from "../utils/logger";
+import {
+  bindLivePhMobileValidation,
+  validatePhMobileNumber,
+} from "../utils/phoneValidation";
 import {
   buildCharacterAvatarDataUrl,
   getOwnerAvatar,
   getOwnerAvatarConfig,
   saveOwnerAvatarConfig,
 } from "./avatarBuilder";
+import { showConfirmModal, showOwnerOtpModal } from "./confirmModal";
 
 function renderSwatchButtons(
   items: Array<{ label: string; hex: string }>,
@@ -54,7 +64,7 @@ function renderSwatchButtons(
 
 export function initAvatarCustomizationModal(
   showToast: (message: string) => void
-): void {
+): { openTab: (tab: "avatar" | "2fa") => void } {
   const modal = document.getElementById("profileAvatarModal");
   const avatarImg = document.getElementById(
     "ownerAvatarImg"
@@ -72,7 +82,67 @@ export function initAvatarCustomizationModal(
     "ownerAvatarInput"
   ) as HTMLInputElement | null;
 
+  // Tabs
+  const tabAvatarBtn = document.getElementById("profileTabAvatarBtn");
+  const tab2faBtn = document.getElementById("profileTab2faBtn");
+  const paneAvatar = document.getElementById("profileTabAvatarPane");
+  const pane2fa = document.getElementById("profileTab2faPane");
+
+  // 2FA Controls
+  const settings2faGmailBtn = document.getElementById("settings2faGmailBtn");
+  const settings2faMobileBtn = document.getElementById("settings2faMobileBtn");
+  const settings2faGmailInput = document.getElementById(
+    "settings2faGmailInput"
+  ) as HTMLInputElement | null;
+  const settings2faMobileInput = document.getElementById(
+    "settings2faMobileInput"
+  ) as HTMLInputElement | null;
+  const settings2faMobileError = document.getElementById("settings2faMobileError");
+
+  bindLivePhMobileValidation(settings2faMobileInput, settings2faMobileError, false);
+
   let draftConfig: OwnerAvatarConfig = getOwnerAvatarConfig();
+  let draft2faChannel: OtpChannel = getOwner2FASettings().preferredMethod || "gmail";
+
+  function setActiveTab(tab: "avatar" | "2fa"): void {
+    const isAvatar = tab === "avatar";
+    if (paneAvatar) paneAvatar.hidden = !isAvatar;
+    if (pane2fa) pane2fa.hidden = isAvatar;
+    tabAvatarBtn?.classList.toggle("btn-red", isAvatar);
+    tabAvatarBtn?.classList.toggle("btn-light", !isAvatar);
+    tab2faBtn?.classList.toggle("btn-red", !isAvatar);
+    tab2faBtn?.classList.toggle("btn-light", isAvatar);
+  }
+
+  function render2faSettingsUi(): void {
+    const saved = getOwner2FASettings();
+    const sess = getOwnerSession();
+    draft2faChannel = saved.preferredMethod || "gmail";
+    if (settings2faGmailInput) {
+      settings2faGmailInput.value = saved.gmailAddress || sess?.email || "";
+    }
+    if (settings2faMobileInput) {
+      settings2faMobileInput.value = saved.mobileNumber || sess?.mobileNumber || "";
+    }
+    if (settings2faMobileError) settings2faMobileError.textContent = "";
+    update2faChannelButtons();
+  }
+
+  function update2faChannelButtons(): void {
+    settings2faGmailBtn?.classList.toggle("btn-red", draft2faChannel === "gmail");
+    settings2faGmailBtn?.classList.toggle("btn-light", draft2faChannel !== "gmail");
+    settings2faMobileBtn?.classList.toggle("btn-red", draft2faChannel === "mobile");
+    settings2faMobileBtn?.classList.toggle("btn-light", draft2faChannel !== "mobile");
+  }
+
+  settings2faGmailBtn?.addEventListener("click", () => {
+    draft2faChannel = "gmail";
+    update2faChannelButtons();
+  });
+  settings2faMobileBtn?.addEventListener("click", () => {
+    draft2faChannel = "mobile";
+    update2faChannelButtons();
+  });
 
   function getDraftPreviewSrc(): string {
     if (draftConfig.mode === "custom") {
@@ -83,7 +153,6 @@ export function initAvatarCustomizationModal(
 
   function renderModalState(): void {
     const isCustom = draftConfig.mode === "custom";
-
     if (modalPreviewImg) {
       modalPreviewImg.src = getDraftPreviewSrc();
     }
@@ -91,30 +160,18 @@ export function initAvatarCustomizationModal(
     if (hairStyleGrid) {
       hairStyleGrid.innerHTML = CHARACTER_HAIR_STYLES.map((hs) => {
         const isSelected = isCustom && draftConfig.hairStyle === hs.id;
-        return `
-          <button
-            type="button"
-            class="char-chip-btn ${isSelected ? "active" : ""}"
-            data-hair-style="${hs.id}"
-          >
-            ${hs.label}
-          </button>
-        `;
+        return `<button type="button" class="char-chip-btn ${
+          isSelected ? "active" : ""
+        }" data-hair-style="${hs.id}">${hs.label}</button>`;
       }).join("");
     }
 
     if (accessoryGrid) {
       accessoryGrid.innerHTML = CHARACTER_ACCESSORIES.map((acc) => {
         const isSelected = isCustom && draftConfig.accessory === acc.id;
-        return `
-          <button
-            type="button"
-            class="char-chip-btn ${isSelected ? "active" : ""}"
-            data-accessory="${acc.id}"
-          >
-            ${acc.label}
-          </button>
-        `;
+        return `<button type="button" class="char-chip-btn ${
+          isSelected ? "active" : ""
+        }" data-accessory="${acc.id}">${acc.label}</button>`;
       }).join("");
     }
 
@@ -126,7 +183,6 @@ export function initAvatarCustomizationModal(
         "data-skin-hex"
       );
     }
-
     if (hairColorGrid) {
       hairColorGrid.innerHTML = renderSwatchButtons(
         CHARACTER_HAIR_COLORS,
@@ -135,7 +191,6 @@ export function initAvatarCustomizationModal(
         "data-hair-hex"
       );
     }
-
     if (jerseyColorGrid) {
       jerseyColorGrid.innerHTML = renderSwatchButtons(
         CHARACTER_JERSEY_COLORS,
@@ -144,7 +199,6 @@ export function initAvatarCustomizationModal(
         "data-jersey-hex"
       );
     }
-
     if (colorGrid) {
       colorGrid.innerHTML = renderSwatchButtons(
         AVATAR_COLORS,
@@ -155,9 +209,11 @@ export function initAvatarCustomizationModal(
     }
   }
 
-  function openModal(): void {
+  function openModal(tab: "avatar" | "2fa" = "avatar"): void {
     draftConfig = { ...getOwnerAvatarConfig() };
     renderModalState();
+    render2faSettingsUi();
+    setActiveTab(tab);
     if (modal) modal.hidden = false;
   }
 
@@ -165,17 +221,23 @@ export function initAvatarCustomizationModal(
     if (modal) modal.hidden = true;
   }
 
+  tabAvatarBtn?.addEventListener("click", () => setActiveTab("avatar"));
+  tab2faBtn?.addEventListener("click", () => setActiveTab("2fa"));
+
   document
     .getElementById("ownerProfileBtn")
-    ?.addEventListener("click", openModal);
+    ?.addEventListener("click", () => openModal("avatar"));
   document
-    .getElementById("sidebarAvatarLogoTrigger")
-    ?.addEventListener("click", openModal);
+    .getElementById("open2faSettingsBtn")
+    ?.addEventListener("click", () => openModal("2fa"));
   document
     .getElementById("closeProfileModalBtn")
     ?.addEventListener("click", closeModal);
   document
     .getElementById("cancelProfileModalBtn")
+    ?.addEventListener("click", closeModal);
+  document
+    .getElementById("cancel2faModalBtn")
     ?.addEventListener("click", closeModal);
   modal?.addEventListener("click", (e) => {
     if ((e.target as HTMLElement).id === "profileAvatarModal") {
@@ -200,7 +262,7 @@ export function initAvatarCustomizationModal(
       renderModalState();
     } catch (err) {
       logError("AvatarModal", "Failed to compress uploaded profile photo.", err);
-      showToast("Could not load photo. Please choose a JPG, PNG, or WEBP image.");
+      showToast("Could not load photo. Please choose JPG, PNG, or WEBP.");
     }
   });
 
@@ -222,20 +284,18 @@ export function initAvatarCustomizationModal(
     });
 
   hairStyleGrid?.addEventListener("click", (e) => {
-    const btn = (e.target as HTMLElement).closest("[data-hair-style]");
-    const hairStyle = btn?.getAttribute("data-hair-style") as
-      | CharacterHairStyle
-      | undefined;
+    const hairStyle = (e.target as HTMLElement)
+      .closest("[data-hair-style]")
+      ?.getAttribute("data-hair-style") as CharacterHairStyle | undefined;
     if (!hairStyle) return;
     draftConfig = { ...draftConfig, mode: "custom", hairStyle };
     renderModalState();
   });
 
   accessoryGrid?.addEventListener("click", (e) => {
-    const btn = (e.target as HTMLElement).closest("[data-accessory]");
-    const accessory = btn?.getAttribute("data-accessory") as
-      | CharacterAccessory
-      | undefined;
+    const accessory = (e.target as HTMLElement)
+      .closest("[data-accessory]")
+      ?.getAttribute("data-accessory") as CharacterAccessory | undefined;
     if (!accessory) return;
     draftConfig = { ...draftConfig, mode: "custom", accessory };
     renderModalState();
@@ -279,7 +339,14 @@ export function initAvatarCustomizationModal(
 
   document
     .getElementById("saveProfileAvatarBtn")
-    ?.addEventListener("click", () => {
+    ?.addEventListener("click", async () => {
+      const confirmed = await showConfirmModal({
+        title: "Save Profile Customization",
+        message: "Are you sure you want to update your profile avatar?",
+        confirmLabel: "Confirm",
+      });
+      if (!confirmed) return;
+
       saveOwnerAvatarConfig(draftConfig);
       const session = getOwnerSession();
       if (session?.userId) {
@@ -291,6 +358,71 @@ export function initAvatarCustomizationModal(
         avatarImg.src = getOwnerAvatar();
       }
       closeModal();
-      showToast("Profile avatar saved and applied.");
+      showToast("Profile avatar updated.");
     });
+
+  document
+    .getElementById("save2faSettingsBtn")
+    ?.addEventListener("click", async () => {
+      const gmail = settings2faGmailInput?.value.trim().toLowerCase() || "";
+      const mobileRaw = settings2faMobileInput?.value.trim() || "";
+
+      if (draft2faChannel === "mobile" || mobileRaw) {
+        const phoneCheck = validatePhMobileNumber(
+          mobileRaw,
+          draft2faChannel === "mobile"
+        );
+        if (!phoneCheck.valid) {
+          if (settings2faMobileError) {
+            settings2faMobileError.textContent =
+              phoneCheck.error || "Invalid Philippine mobile number.";
+          }
+          showToast(phoneCheck.error || "Invalid mobile number.");
+          return;
+        }
+      }
+
+      const session = getOwnerSession();
+      const otpOk = await showOwnerOtpModal({
+        title: "Verify 2FA Settings Update",
+        subtitle:
+          "Complete OTP verification before changing your preferred 2FA method or contact.",
+        purpose: "restricted_action",
+        ownerEmail: gmail || session?.email || "",
+        ownerMobile: mobileRaw,
+      });
+      if (!otpOk) return;
+
+      const cleanMobile = validatePhMobileNumber(mobileRaw, false).normalized;
+      saveOwner2FASettings({
+        preferredMethod: draft2faChannel,
+        gmailAddress: gmail || session?.email || "",
+        mobileNumber: cleanMobile,
+        enabled: true,
+      });
+
+      if (session) {
+        saveOwnerSession({
+          ...session,
+          mobileNumber: cleanMobile,
+          preferred2faMethod: draft2faChannel,
+        });
+        if (session.userId) {
+          void updateOwnerProfileInSupabase(session.userId, {
+            mobileNumber: cleanMobile,
+            preferred2faMethod: draft2faChannel,
+            twoFactorEnabled: true,
+          });
+        }
+      }
+
+      closeModal();
+      showToast(
+        `2FA updated: ${
+          draft2faChannel === "gmail" ? "Gmail OTP" : `Mobile OTP (${cleanMobile})`
+        } is now preferred.`
+      );
+    });
+
+  return { openTab: openModal };
 }

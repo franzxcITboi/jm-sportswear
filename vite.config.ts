@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 
 export default {
   server: {
-    host: "localhost",
+    host: true,
     port: 5173,
   },
   build: {

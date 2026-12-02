@@ -19,7 +19,10 @@ import type {
   PaymentProofSubmissionRow,
   PaymentVerificationLinkRow,
   SalesLogbookRow,
+  StaffAttendanceRow,
   StaffMemberRow,
+  StaffSalaryPaymentRow,
+  StaffSalaryRecordRow,
   StaffTaskRow,
 } from "../types/database.types";
 import type {
@@ -46,7 +49,10 @@ import {
   mapPaymentLinkRowToDomain,
   mapPaymentProofRowToDomain,
   mapSalesLogbookRowToDomain,
+  mapStaffAttendanceRowToDomain,
   mapStaffMemberRowToDomain,
+  mapStaffSalaryPaymentRowToDomain,
+  mapStaffSalaryRecordRowToDomain,
   mapStaffTaskRowToDomain,
 } from "./supabaseMappers";
 
@@ -75,6 +81,9 @@ export async function fetchFullSystemStateFromSupabase(
     inventoryRes,
     movementsRes,
     tasksRes,
+    attendanceRes,
+    salaryRecsRes,
+    salaryPaysRes,
     linksRes,
     proofsRes,
     logbookRes,
@@ -125,6 +134,23 @@ export async function fetchFullSystemStateFromSupabase(
       .select("*")
       .eq("owner_id", ownerId)
       .order("created_at", { ascending: false }),
+    supabase
+      .from("staff_attendance")
+      .select("*")
+      .eq("owner_id", ownerId)
+      .order("attendance_date", { ascending: false })
+      .limit(500),
+    supabase
+      .from("staff_salary_records")
+      .select("*")
+      .eq("owner_id", ownerId)
+      .order("updated_at", { ascending: false }),
+    supabase
+      .from("staff_salary_payments")
+      .select("*")
+      .eq("owner_id", ownerId)
+      .order("payment_date", { ascending: false })
+      .limit(500),
     supabase
       .from("payment_verification_links")
       .select("*")
@@ -179,10 +205,22 @@ export async function fetchFullSystemStateFromSupabase(
   if (movementsRes.error) {
     logWarn("SupabaseRepo", "inventory_movements table not yet migrated; using empty list.", movementsRes.error);
   }
+  if (attendanceRes.error) {
+    logWarn("SupabaseRepo", "staff_attendance table not yet migrated; using empty list.", attendanceRes.error);
+  }
+  if (salaryRecsRes.error) {
+    logWarn("SupabaseRepo", "staff_salary_records table not yet migrated; using empty list.", salaryRecsRes.error);
+  }
+  if (salaryPaysRes.error) {
+    logWarn("SupabaseRepo", "staff_salary_payments table not yet migrated; using empty list.", salaryPaysRes.error);
+  }
 
   const profile = (profileRes.data as OwnerProfileRow | null) || null;
   const customerRows = (customersRes.data || []) as CustomerRow[];
   const staffRows = (staffRes.data || []) as StaffMemberRow[];
+  const attendanceRows = (attendanceRes.data || []) as StaffAttendanceRow[];
+  const salaryRecordRows = (salaryRecsRes.data || []) as StaffSalaryRecordRow[];
+  const salaryPaymentRows = (salaryPaysRes.data || []) as StaffSalaryPaymentRow[];
   const orderRows = (ordersRes.data || []) as CustomOrderRow[];
   const sizeRows = (sizesRes.data || []) as OrderSizeItemRow[];
   const checklistRows = (checklistsRes.data || []) as OrderFulfillmentChecklistRow[];
@@ -280,6 +318,20 @@ export async function fetchFullSystemStateFromSupabase(
     mapAuditLogRowToDomain(row, staffUuidToCode, orderUuidToCode, taskUuidToCode)
   );
 
+  const staffAttendance = attendanceRows.map((row) =>
+    mapStaffAttendanceRowToDomain(row, staffUuidToCode)
+  );
+
+  const salaryUuidToCode = new Map<string, string>();
+  const staffSalaryRecords = salaryRecordRows.map((row) => {
+    salaryUuidToCode.set(row.id, row.record_code);
+    return mapStaffSalaryRecordRowToDomain(row, staffUuidToCode);
+  });
+
+  const staffSalaryPayments = salaryPaymentRows.map((row) =>
+    mapStaffSalaryPaymentRowToDomain(row, staffUuidToCode, salaryUuidToCode)
+  );
+
   const empty = createEmptySystemState();
   const state: SystemState = {
     ...empty,
@@ -289,6 +341,9 @@ export async function fetchFullSystemStateFromSupabase(
     inventory,
     inventoryMovements,
     staffMembers,
+    staffAttendance,
+    staffSalaryRecords,
+    staffSalaryPayments,
     staffTasks,
     storePaymentLink: profile?.store_payment_link || "",
     storePaymentLinkLabel:
@@ -392,6 +447,8 @@ async function syncSystemStateToSupabase(
       availability_status: s.availabilityStatus,
       account_status: s.accountStatus,
       shift_schedule: s.shiftSchedule || "Mon–Sat 8:00 AM – 5:00 PM",
+      salary_rate: Math.max(0, Number(s.salaryRate) || 0),
+      salary_period: s.salaryPeriod || "Daily",
       perm_pos: Boolean(s.permissions.canManagePOS),
       perm_orders: Boolean(s.permissions.canManageOrders),
       perm_inventory: Boolean(s.permissions.canManageInventory),
@@ -400,10 +457,22 @@ async function syncSystemStateToSupabase(
       last_login_at: parseDisplayDateToIso(s.lastLoginAt),
     }));
 
-    const { data: upsertedStaff, error: staffErr } = await supabase
+    let { data: upsertedStaff, error: staffErr } = await supabase
       .from("staff_members")
       .upsert(staffPayloads, { onConflict: "owner_id,staff_code" })
       .select("id, staff_code");
+
+    if (staffErr && /salary_rate|salary_period|column/i.test(staffErr.message || "")) {
+      const legacyPayloads = staffPayloads.map(
+        ({ salary_rate: _sr, salary_period: _sp, ...rest }) => rest
+      );
+      const retry = await supabase
+        .from("staff_members")
+        .upsert(legacyPayloads, { onConflict: "owner_id,staff_code" })
+        .select("id, staff_code");
+      upsertedStaff = retry.data;
+      staffErr = retry.error;
+    }
 
     if (staffErr) {
       logWarn("SupabaseSync", "Failed syncing staff_members.", staffErr);
@@ -433,6 +502,121 @@ async function syncSystemStateToSupabase(
     await supabase.from("staff_members").delete().in("id", staffIdsToDelete);
   }
 
+  // 0c. Sync staff_attendance (Migration 006)
+  if ((state.staffAttendance || []).length > 0) {
+    const attPayloads = state.staffAttendance
+      .map((att) => {
+        const sUuid = staffCodeToUuid.get(att.staffMemberId);
+        if (!sUuid) return null;
+        return {
+          owner_id: ownerId,
+          staff_member_id: sUuid,
+          attendance_date: att.attendanceDate,
+          status: att.status,
+          time_in: att.timeIn || "",
+          time_out: att.timeOut || "",
+          remarks: att.remarks || "",
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    if (attPayloads.length > 0) {
+      const { error: attErr } = await supabase
+        .from("staff_attendance")
+        .upsert(attPayloads, {
+          onConflict: "owner_id,staff_member_id,attendance_date",
+        });
+      if (attErr) {
+        logWarn("SupabaseSync", "staff_attendance sync skipped/failed.", attErr);
+      }
+    }
+  }
+
+  // 0d. Sync staff_salary_records & staff_salary_payments (Migration 007)
+  const salaryCodeToUuid = new Map<string, string>();
+  if ((state.staffSalaryRecords || []).length > 0) {
+    const salPayloads = state.staffSalaryRecords
+      .map((rec) => {
+        const sUuid = staffCodeToUuid.get(rec.staffMemberId);
+        if (!sUuid) return null;
+        return {
+          owner_id: ownerId,
+          staff_member_id: sUuid,
+          record_code: rec.id,
+          salary_rate: Math.max(0, Number(rec.salaryRate) || 0),
+          salary_period: rec.salaryPeriod || "Daily",
+          period_label: rec.periodLabel || "",
+          units_worked: Math.max(0.5, Number(rec.unitsWorked) || 1),
+          total_earned: Math.max(0, Number(rec.totalEarned) || 0),
+          amount_paid: Math.max(0, Number(rec.amountPaid) || 0),
+          remaining_balance: Math.max(0, Number(rec.remainingBalance) || 0),
+          status: rec.status || "Unpaid",
+          last_payment_date: rec.lastPaymentDate || null,
+          notes: rec.notes || "",
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    if (salPayloads.length > 0) {
+      const { data: upsertedSal, error: salErr } = await supabase
+        .from("staff_salary_records")
+        .upsert(salPayloads, { onConflict: "owner_id,record_code" })
+        .select("id, record_code");
+
+      if (salErr) {
+        logWarn(
+          "SupabaseSync",
+          "staff_salary_records sync skipped/failed (run Migration 007).",
+          salErr
+        );
+      } else {
+        for (const row of upsertedSal || []) {
+          salaryCodeToUuid.set(row.record_code, row.id);
+        }
+        state.staffSalaryRecords.forEach((r) => {
+          const uid = salaryCodeToUuid.get(r.id);
+          if (uid) r.dbId = uid;
+        });
+      }
+    }
+  }
+
+  if ((state.staffSalaryPayments || []).length > 0 && salaryCodeToUuid.size > 0) {
+    const salPayHistoryPayloads = state.staffSalaryPayments
+      .map((p) => {
+        const sUuid = staffCodeToUuid.get(p.staffMemberId);
+        const rUuid = salaryCodeToUuid.get(p.salaryRecordId);
+        if (!sUuid || !rUuid) return null;
+        return {
+          owner_id: ownerId,
+          salary_record_id: rUuid,
+          staff_member_id: sUuid,
+          payment_code: p.id,
+          salary_period: p.salaryPeriod || "Daily",
+          period_label: p.periodLabel || "",
+          amount_paid: Math.max(0.01, Number(p.amountPaid) || 0.01),
+          remaining_after: Math.max(0, Number(p.remainingAfter) || 0),
+          payment_date: p.paymentDate || new Date().toISOString().slice(0, 10),
+          payment_method: p.paymentMethod || "Cash",
+          notes: p.notes || "",
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    if (salPayHistoryPayloads.length > 0) {
+      const { error: spErr } = await supabase
+        .from("staff_salary_payments")
+        .upsert(salPayHistoryPayloads, { onConflict: "owner_id,payment_code" });
+      if (spErr) {
+        logWarn(
+          "SupabaseSync",
+          "staff_salary_payments sync skipped/failed.",
+          spErr
+        );
+      }
+    }
+  }
+
   // 1. Upsert custom_orders and capture authoritative UUIDs by order_code
   const orderCodeToUuid = new Map<string, string>();
   if (state.orders.length > 0) {
@@ -459,6 +643,7 @@ async function syncSystemStateToSupabase(
       ),
       stage: o.stage,
       specs_verified: Boolean(o.specsVerified),
+      fulfillment_edit_history: (o.fulfillmentEditHistory || []) as unknown as import("../types/database.types").Json,
       assigned_staff_id: o.assignedStaffId
         ? staffCodeToUuid.get(o.assignedStaffId) || null
         : null,
@@ -471,10 +656,25 @@ async function syncSystemStateToSupabase(
           : null,
     }));
 
-    const { data: upsertedOrders, error: ordersErr } = await supabase
+    let { data: upsertedOrders, error: ordersErr } = await supabase
       .from("custom_orders")
       .upsert(orderPayloads, { onConflict: "owner_id,order_code" })
       .select("id, order_code");
+
+    if (
+      ordersErr &&
+      /fulfillment_edit_history|column/i.test(ordersErr.message || "")
+    ) {
+      const legacyOrders = orderPayloads.map(
+        ({ fulfillment_edit_history: _feh, ...rest }) => rest
+      );
+      const retry = await supabase
+        .from("custom_orders")
+        .upsert(legacyOrders, { onConflict: "owner_id,order_code" })
+        .select("id, order_code");
+      upsertedOrders = retry.data;
+      ordersErr = retry.error;
+    }
 
     if (ordersErr) {
       logError("SupabaseSync", "Failed syncing custom_orders.", ordersErr);
@@ -929,6 +1129,9 @@ export async function updateOwnerProfileInSupabase(
     lastBackupAt: string;
     storePaymentLink: string;
     storePaymentLinkLabel: string;
+    mobileNumber: string;
+    preferred2faMethod: "gmail" | "mobile";
+    twoFactorEnabled: boolean;
   }>
 ): Promise<void> {
   if (!supabase || !ownerId) return;
@@ -945,6 +1148,15 @@ export async function updateOwnerProfileInSupabase(
   }
   if (typeof patch.storePaymentLinkLabel === "string") {
     updatePayload.store_payment_link_label = patch.storePaymentLinkLabel;
+  }
+  if (typeof patch.mobileNumber === "string") {
+    updatePayload.mobile_number = patch.mobileNumber || null;
+  }
+  if (patch.preferred2faMethod) {
+    updatePayload.preferred_2fa_method = patch.preferred2faMethod;
+  }
+  if (typeof patch.twoFactorEnabled === "boolean") {
+    updatePayload.two_factor_enabled = patch.twoFactorEnabled;
   }
   if (patch.avatarConfig) {
     updatePayload.avatar_mode = patch.avatarConfig.mode;

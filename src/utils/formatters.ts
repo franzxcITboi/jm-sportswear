@@ -61,13 +61,13 @@ export function inferIsoDateFromDisplay(dateTime: string): string {
   return getTodayIsoDate();
 }
 
-/** Formats non-zero jersey sizes into a compact string (e.g., "S:2, M:4, XXL+:1"). */
+/** Formats non-zero jersey sizes into a compact string (e.g., "S:2, M:4, XXL:1"). */
 export function formatSizeSummary(sizes: SizeBreakdown): string {
   const parts: string[] = [];
   (Object.keys(sizes) as Array<keyof SizeBreakdown>).forEach((sizeKey) => {
     const count = sizes[sizeKey];
     if (count > 0) {
-      parts.push(`${sizeKey === "XXL" ? "XXL+" : sizeKey}:${count}`);
+      parts.push(`${sizeKey}:${count}`);
     }
   });
   return parts.length > 0 ? parts.join(", ") : "No sizes set";

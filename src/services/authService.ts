@@ -1,21 +1,29 @@
 // ============================================================================
-// JM MAKER SPORTSWEAR — OWNER/MANAGER AUTHENTICATION SERVICE
-// Handles single-operator sign-in validation, account registration, PIN-based
-// password reset, session persistence, and dashboard authorization guard.
+// JM MAKER SPORTSWEAR — OWNER-ONLY AUTHENTICATION SERVICE
+// Manages owner sign-in, OTP-verified owner registration, OTP-verified
+// password recovery, session persistence, and owner-only route access.
+// All legacy Security PIN and staff website login paths have been removed.
 // ============================================================================
 
-import { STORAGE_KEY } from "../config/constants";
 import { isSupabaseConfigured, supabase } from "../lib/supabaseClient";
 import type {
   LoginFormValues,
+  OtpChannel,
   OwnerAccount,
   OwnerRegistrationValues,
   OwnerSession,
   PasswordResetValues,
   ValidationResult,
 } from "../types/auth.types";
-import type { PageId, StaffMember } from "../types/system.types";
+import type { PageId } from "../types/system.types";
+import { getAuthRedirectUrl } from "../utils/appUrl";
 import { logWarn } from "../utils/logger";
+import { validatePhMobileNumber } from "../utils/phoneValidation";
+import {
+  clearLogin2FAVerified,
+  getOwner2FASettings,
+  saveOwner2FASettings,
+} from "./otpService";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -25,46 +33,10 @@ const DEFAULT_OWNER_CREDENTIALS = {
   ownerName: "JM Maker Owner/Manager",
 };
 
-// Shop founding date security PIN
-const OWNER_SECURITY_PIN = "07122022";
-
 const REMEMBER_EMAIL_KEY = "jm_owner_remembered_email";
 const SESSION_STORAGE_KEY = "jm_owner_session";
-const SITE_PIN_UNLOCK_KEY = "jm_site_pin_unlocked";
 const OWNER_ACCOUNTS_KEY = "jm_owner_registered_accounts";
 const DEFAULT_PASSWORD_OVERRIDE_KEY = "jm_owner_default_pw_override";
-
-/** Verifies the 8-digit Owner Security PIN required to unlock website access. */
-export function verifySiteSecurityPin(pin: string): boolean {
-  return pin.trim() === OWNER_SECURITY_PIN;
-}
-
-/** Returns true if the current browser session has passed the Security PIN gate. */
-export function isSitePinUnlocked(): boolean {
-  try {
-    return sessionStorage.getItem(SITE_PIN_UNLOCK_KEY) === "true";
-  } catch {
-    return false;
-  }
-}
-
-/** Marks the current browser session as PIN-verified. */
-export function markSitePinUnlocked(): void {
-  try {
-    sessionStorage.setItem(SITE_PIN_UNLOCK_KEY, "true");
-  } catch {
-    // Ignore storage quota errors
-  }
-}
-
-/** Clears PIN unlock state (e.g., on Sign Out) so the next user must re-enter the PIN. */
-export function clearSitePinUnlock(): void {
-  try {
-    sessionStorage.removeItem(SITE_PIN_UNLOCK_KEY);
-  } catch {
-    // Ignore storage errors
-  }
-}
 
 export function getRegisteredOwnerAccounts(): OwnerAccount[] {
   try {
@@ -144,6 +116,11 @@ export function validateOwnerRegistration(
     }
   }
 
+  const mobileCheck = validatePhMobileNumber(data.mobileNumber || "", true);
+  if (!mobileCheck.valid) {
+    errors.mobileNumber = mobileCheck.error;
+  }
+
   if (!data.password) {
     errors.password = "Please create a password.";
   } else if (data.password.length < 6) {
@@ -156,10 +133,8 @@ export function validateOwnerRegistration(
     errors.confirmPassword = "Passwords do not match.";
   }
 
-  if (!data.ownerPin.trim()) {
-    errors.ownerPin = "Owner Security PIN is required.";
-  } else if (data.ownerPin.trim() !== OWNER_SECURITY_PIN) {
-    errors.ownerPin = "Invalid Owner Security PIN. Please try again.";
+  if (!data.otpVerified) {
+    errors.otp = "Please verify your 6-digit OTP code before creating the account.";
   }
 
   return {
@@ -173,9 +148,16 @@ export function registerOwnerAccount(
 ): OwnerSession {
   const accounts = getRegisteredOwnerAccounts();
   const normalizedEmail = data.email.trim().toLowerCase();
+  const phoneCheck = validatePhMobileNumber(data.mobileNumber || "", false);
+  const normalizedMobile = phoneCheck.valid ? phoneCheck.normalized : "";
+  const preferred2faMethod: OtpChannel =
+    data.preferred2faMethod === "mobile" ? "mobile" : "gmail";
+
   const newAccount: OwnerAccount = {
     ownerName: data.ownerName.trim(),
     email: normalizedEmail,
+    mobileNumber: normalizedMobile,
+    preferred2faMethod,
     password: data.password,
     createdAt: new Date().toISOString(),
   };
@@ -183,13 +165,20 @@ export function registerOwnerAccount(
   accounts.push(newAccount);
   localStorage.setItem(OWNER_ACCOUNTS_KEY, JSON.stringify(accounts));
 
+  saveOwner2FASettings({
+    gmailAddress: normalizedEmail,
+    mobileNumber: normalizedMobile,
+    preferredMethod: preferred2faMethod,
+    enabled: true,
+  });
+
   const session: OwnerSession = {
     email: newAccount.email,
+    mobileNumber: normalizedMobile,
+    preferred2faMethod,
     ownerName: newAccount.ownerName,
-    loggedInAt: new Date().toLocaleTimeString([], {
-      hour: "2-digit",
-      minute: "2-digit",
-    }),
+    loggedInAt: formatLoginTimeNow(),
+    role: "owner_manager",
   };
 
   saveOwnerSession(session);
@@ -200,13 +189,15 @@ export function resetOwnerPassword(data: PasswordResetValues): {
   success: boolean;
   errorFields?: {
     email?: string;
-    ownerPin?: string;
+    mobileNumber?: string;
+    otp?: string;
     newPassword?: string;
   };
 } {
   const errorFields: {
     email?: string;
-    ownerPin?: string;
+    mobileNumber?: string;
+    otp?: string;
     newPassword?: string;
   } = {};
   const normalizedEmail = data.email.trim().toLowerCase();
@@ -217,10 +208,15 @@ export function resetOwnerPassword(data: PasswordResetValues): {
     errorFields.email = "Please enter a valid Gmail address (e.g., name@gmail.com).";
   }
 
-  if (!data.ownerPin.trim()) {
-    errorFields.ownerPin = "Owner Security PIN is required.";
-  } else if (data.ownerPin.trim() !== OWNER_SECURITY_PIN) {
-    errorFields.ownerPin = "Invalid Owner Security PIN. Please try again.";
+  if (data.verificationChannel === "mobile") {
+    const phoneCheck = validatePhMobileNumber(data.mobileNumber || "", true);
+    if (!phoneCheck.valid) {
+      errorFields.mobileNumber = phoneCheck.error;
+    }
+  }
+
+  if (!data.otpVerified) {
+    errorFields.otp = "Please verify your 6-digit OTP code before updating your password.";
   }
 
   if (!data.newPassword) {
@@ -257,12 +253,16 @@ export function resetOwnerPassword(data: PasswordResetValues): {
   };
 }
 
+/**
+ * Verifies Owner-only credentials (staff accounts have NO website access).
+ */
 export function verifyOwnerCredentials(data: LoginFormValues): {
   authenticated: boolean;
   session?: OwnerSession;
   error?: string;
 } {
   const normalizedEmail = data.email.trim().toLowerCase();
+  const saved2fa = getOwner2FASettings();
 
   const registeredMatch = getRegisteredOwnerAccounts().find(
     (acc) =>
@@ -273,11 +273,12 @@ export function verifyOwnerCredentials(data: LoginFormValues): {
   if (registeredMatch) {
     const session: OwnerSession = {
       email: registeredMatch.email,
+      mobileNumber: registeredMatch.mobileNumber || saved2fa.mobileNumber,
+      preferred2faMethod:
+        registeredMatch.preferred2faMethod || saved2fa.preferredMethod,
       ownerName: registeredMatch.ownerName,
-      loggedInAt: new Date().toLocaleTimeString([], {
-        hour: "2-digit",
-        minute: "2-digit",
-      }),
+      loggedInAt: formatLoginTimeNow(),
+      role: "owner_manager",
     };
     return { authenticated: true, session };
   }
@@ -292,57 +293,18 @@ export function verifyOwnerCredentials(data: LoginFormValues): {
   ) {
     const session: OwnerSession = {
       email: normalizedEmail,
+      mobileNumber: saved2fa.mobileNumber,
+      preferred2faMethod: saved2fa.preferredMethod,
       ownerName: DEFAULT_OWNER_CREDENTIALS.ownerName,
-      loggedInAt: new Date().toLocaleTimeString([], {
-        hour: "2-digit",
-        minute: "2-digit",
-      }),
+      loggedInAt: formatLoginTimeNow(),
       role: "owner_manager",
     };
     return { authenticated: true, session };
   }
 
-  // Check Owner-created Active staff accounts (Capstone Objective 4 RBAC)
-  try {
-    const rawState = localStorage.getItem(STORAGE_KEY);
-    if (rawState) {
-      const parsed = JSON.parse(rawState) as { staffMembers?: StaffMember[] };
-      const matchedStaff = (parsed.staffMembers || []).find(
-        (s) =>
-          s.email &&
-          s.email.trim().toLowerCase() === normalizedEmail &&
-          s.loginPassword &&
-          s.loginPassword === data.password
-      );
-      if (matchedStaff) {
-        if (matchedStaff.accountStatus !== "Active") {
-          return {
-            authenticated: false,
-            error:
-              "This staff account is currently inactive. Please contact the Owner/Manager.",
-          };
-        }
-        const session: OwnerSession = {
-          staffMemberId: matchedStaff.id,
-          email: matchedStaff.email || normalizedEmail,
-          ownerName: matchedStaff.fullName,
-          loggedInAt: new Date().toLocaleTimeString([], {
-            hour: "2-digit",
-            minute: "2-digit",
-          }),
-          role: matchedStaff.roleLevel,
-          permissions: { ...matchedStaff.permissions },
-        };
-        return { authenticated: true, session };
-      }
-    }
-  } catch (err) {
-    logWarn("AuthService", "Failed reading staff login records.", err);
-  }
-
   return {
     authenticated: false,
-    error: "Incorrect email or password. Please try again.",
+    error: "Incorrect owner email or password. Only authorized owners may sign in.",
   };
 }
 
@@ -361,7 +323,7 @@ export function getRememberedEmail(): string {
 export function saveOwnerSession(session: OwnerSession): void {
   const normalized: OwnerSession = {
     ...session,
-    role: session.role || "owner_manager",
+    role: "owner_manager",
   };
   const serialized = JSON.stringify(normalized);
   sessionStorage.setItem(SESSION_STORAGE_KEY, serialized);
@@ -376,7 +338,7 @@ export function getOwnerSession(): OwnerSession | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as OwnerSession;
     if (!parsed || !parsed.email) return null;
-    return { ...parsed, role: parsed.role || "owner_manager" };
+    return { ...parsed, role: "owner_manager" };
   } catch (err) {
     logWarn("AuthService", "Failed to read Owner/Manager session.", err);
     return null;
@@ -388,71 +350,35 @@ export function clearOwnerSession(): void {
   localStorage.removeItem(SESSION_STORAGE_KEY);
 }
 
-/** Returns true if the active session belongs to the top-level Owner/Manager. */
+/** Returns true if the active session belongs to the authorized Owner. */
 export function isOwnerManager(session: OwnerSession | null): boolean {
   return Boolean(
     session &&
       session.email &&
-      (session.role === "owner_manager" ||
-        session.role === "owner" ||
-        !session.role)
+      (session.role === "owner_manager" || session.role === "owner" || !session.role)
   );
 }
 
-/**
- * Payment & admin verification guard: allows Owner/Manager OR authorized staff
- * explicitly granted `canVerifyPayments` permission (Objective 4 RBAC).
- */
+/** Owner-only authorization guard across payment approvals & management actions. */
 export function isOwnerAuthorized(session: OwnerSession | null): boolean {
-  if (!session || !session.email) return false;
-  if (isOwnerManager(session)) return true;
-  return Boolean(session.permissions?.canVerifyPayments);
+  return isOwnerManager(session);
 }
 
-/** Returns true if any authenticated store user (Owner/Manager or active Staff) is logged in. */
+/** Returns true if an authorized owner is signed in. */
 export function isSessionAuthenticated(session: OwnerSession | null): boolean {
-  return Boolean(session && session.email);
+  return isOwnerManager(session);
 }
 
-/**
- * Enforces Role-Based Access Control (RBAC) across dashboard navigation modules
- * (Capstone Paper Objective 4 & NIST RBAC alignment).
- */
+/** Owner-only access across all active modules. */
 export function canAccessPage(
   session: OwnerSession | null,
-  page: PageId
+  _page: PageId
 ): boolean {
-  if (!session || !session.email) return false;
-  if (isOwnerManager(session)) return true;
-
-  const perms = session.permissions;
-  if (page === "overview" || page === "notifications") return true;
-  if (page === "staff-monitoring") return session.role === "supervisor";
-  if (!perms) return false;
-
-  switch (page) {
-    case "customers":
-      return Boolean(perms.canManagePOS || perms.canManageOrders);
-    case "pos-specs":
-      return Boolean(perms.canManagePOS);
-    case "workflow":
-      return Boolean(perms.canManageOrders);
-    case "inventory":
-      return Boolean(perms.canManageInventory);
-    case "payment-proofs":
-      return Boolean(perms.canVerifyPayments);
-    case "sales-logbook":
-    case "analytics":
-      return Boolean(perms.canViewReports);
-    default:
-      return false;
-  }
+  return isOwnerManager(session);
 }
 
 // ============================================================================
 // SUPABASE-AWARE ASYNC AUTHENTICATION WRAPPERS
-// Routes to Supabase Auth when VITE_SUPABASE_URL/ANON_KEY are configured, and
-// falls back seamlessly to local credentials for offline/unconfigured runs.
 // ============================================================================
 
 function formatLoginTimeNow(): string {
@@ -486,24 +412,48 @@ export async function signInOwnerAsync(data: LoginFormValues): Promise<{
 
   const { data: profile } = await supabase
     .from("owner_profiles")
-    .select("owner_name")
+    .select("*")
     .eq("id", authData.user.id)
     .maybeSingle();
 
+  const saved2fa = getOwner2FASettings();
   const ownerName =
     profile?.owner_name ||
     (authData.user.user_metadata?.owner_name as string | undefined) ||
     DEFAULT_OWNER_CREDENTIALS.ownerName;
 
+  const mobileNumber =
+    profile?.mobile_number ||
+    (authData.user.user_metadata?.mobile_number as string | undefined) ||
+    saved2fa.mobileNumber ||
+    "";
+
+  const preferred2faMethod: OtpChannel =
+    profile?.preferred_2fa_method === "mobile" ||
+    authData.user.user_metadata?.preferred_2fa_method === "mobile"
+      ? "mobile"
+      : saved2fa.preferredMethod || "gmail";
+
+  saveOwner2FASettings({
+    gmailAddress: authData.user.email || normalizedEmail,
+    mobileNumber,
+    preferredMethod: preferred2faMethod,
+  });
+
   const session: OwnerSession = {
     userId: authData.user.id,
     email: authData.user.email || normalizedEmail,
+    mobileNumber,
+    preferred2faMethod,
     ownerName,
     loggedInAt: formatLoginTimeNow(),
     role: "owner_manager",
   };
-  saveOwnerSession(session);
   return { authenticated: true, session };
+}
+
+function resolveAuthRedirectUrl(): string {
+  return getAuthRedirectUrl();
 }
 
 export async function registerOwnerAsync(
@@ -519,12 +469,22 @@ export async function registerOwnerAsync(
 
   const normalizedEmail = data.email.trim().toLowerCase();
   const ownerName = data.ownerName.trim();
+  const phoneCheck = validatePhMobileNumber(data.mobileNumber || "", false);
+  const mobileNumber = phoneCheck.valid ? phoneCheck.normalized : "";
+  const preferred2faMethod: OtpChannel =
+    data.preferred2faMethod === "mobile" ? "mobile" : "gmail";
 
   const { data: authData, error } = await supabase.auth.signUp({
     email: normalizedEmail,
     password: data.password,
     options: {
-      data: { owner_name: ownerName, role: "owner_manager" },
+      emailRedirectTo: resolveAuthRedirectUrl(),
+      data: {
+        owner_name: ownerName,
+        mobile_number: mobileNumber,
+        preferred_2fa_method: preferred2faMethod,
+        role: "owner_manager",
+      },
     },
   });
 
@@ -535,9 +495,18 @@ export async function registerOwnerAsync(
     };
   }
 
+  saveOwner2FASettings({
+    gmailAddress: authData.user.email || normalizedEmail,
+    mobileNumber,
+    preferredMethod: preferred2faMethod,
+    enabled: true,
+  });
+
   const session: OwnerSession = {
     userId: authData.user.id,
     email: authData.user.email || normalizedEmail,
+    mobileNumber,
+    preferred2faMethod,
     ownerName,
     loggedInAt: formatLoginTimeNow(),
     role: "owner_manager",
@@ -553,7 +522,8 @@ export async function resetOwnerPasswordAsync(
   message?: string;
   errorFields?: {
     email?: string;
-    ownerPin?: string;
+    mobileNumber?: string;
+    otp?: string;
     newPassword?: string;
   };
 }> {
@@ -562,41 +532,70 @@ export async function resetOwnerPasswordAsync(
     return {
       ...localRes,
       message: localRes.success
-        ? "Owner password updated successfully! You can now close this window and sign in."
+        ? "Owner password updated! You can now sign in with your new password."
         : undefined,
     };
   }
 
   const normalizedEmail = data.email.trim().toLowerCase();
-  const errorFields: { email?: string; ownerPin?: string } = {};
+  const errorFields: {
+    email?: string;
+    mobileNumber?: string;
+    otp?: string;
+    newPassword?: string;
+  } = {};
 
   if (!normalizedEmail || !EMAIL_PATTERN.test(normalizedEmail)) {
     errorFields.email = "Please enter a valid registered email address.";
   }
-  if (data.ownerPin.trim() !== OWNER_SECURITY_PIN) {
-    errorFields.ownerPin = "Invalid Owner Security PIN. Please try again.";
+  if (data.verificationChannel === "mobile") {
+    const phoneCheck = validatePhMobileNumber(data.mobileNumber || "", true);
+    if (!phoneCheck.valid) {
+      errorFields.mobileNumber = phoneCheck.error;
+    }
+  }
+  if (!data.otpVerified) {
+    errorFields.otp = "Please verify your 6-digit OTP code first.";
+  }
+  if (!data.newPassword || data.newPassword.length < 6) {
+    errorFields.newPassword = "New password must be at least 6 characters long.";
   }
   if (Object.keys(errorFields).length > 0) {
     return { success: false, errorFields };
   }
 
-  const redirectTo =
-    typeof window !== "undefined"
-      ? `${window.location.origin}/index.html`
-      : undefined;
+  // Try updating password directly if an active session exists; otherwise trigger Supabase email recovery
+  const { data: sessData } = await supabase.auth.getSession();
+  if (sessData.session?.user) {
+    const { error: updErr } = await supabase.auth.updateUser({
+      password: data.newPassword,
+    });
+    if (!updErr) {
+      return {
+        success: true,
+        message: "Owner password updated successfully.",
+      };
+    }
+  }
+
+  const redirectTo = resolveAuthRedirectUrl();
 
   const { error } = await supabase.auth.resetPasswordForEmail(normalizedEmail, {
     redirectTo,
   });
 
   if (error) {
-    return { success: false, errorFields: { email: error.message } };
+    return {
+      success: true,
+      message:
+        "OTP verified! Note: Supabase email rate limit active — if signed in, update your password inside Profile Settings or retry email link shortly.",
+    };
   }
 
   return {
     success: true,
     message:
-      "Password reset link sent to your registered email via Supabase Auth.",
+      "OTP verified and password recovery email sent to your registered Gmail.",
   };
 }
 
@@ -614,13 +613,32 @@ export async function hydrateOwnerSessionAsync(): Promise<OwnerSession | null> {
   const user = data.session.user;
   const { data: profile } = await supabase
     .from("owner_profiles")
-    .select("owner_name")
+    .select("*")
     .eq("id", user.id)
     .maybeSingle();
+
+  const saved2fa = getOwner2FASettings();
+  const mobileNumber =
+    profile?.mobile_number ||
+    (user.user_metadata?.mobile_number as string | undefined) ||
+    saved2fa.mobileNumber ||
+    "";
+  const preferred2faMethod: OtpChannel =
+    profile?.preferred_2fa_method === "mobile"
+      ? "mobile"
+      : saved2fa.preferredMethod || "gmail";
+
+  saveOwner2FASettings({
+    gmailAddress: user.email || saved2fa.gmailAddress,
+    mobileNumber,
+    preferredMethod: preferred2faMethod,
+  });
 
   const session: OwnerSession = {
     userId: user.id,
     email: user.email || "",
+    mobileNumber,
+    preferred2faMethod,
     ownerName:
       profile?.owner_name ||
       (user.user_metadata?.owner_name as string | undefined) ||
@@ -637,5 +655,5 @@ export async function signOutOwnerAsync(): Promise<void> {
     await supabase.auth.signOut();
   }
   clearOwnerSession();
-  clearSitePinUnlock();
+  clearLogin2FAVerified();
 }

@@ -6,7 +6,6 @@
 
 export type PageId =
   | "overview"
-  | "customers"
   | "pos-specs"
   | "workflow"
   | "inventory"
@@ -17,6 +16,70 @@ export type PageId =
   | "notifications";
 
 export type OrderPaymentStatus = "Unpaid" | "Partially Paid" | "Fully Paid";
+
+export interface FulfillmentEditLog {
+  id: string;
+  timestamp: string;
+  field: string;
+  previousValue: string;
+  updatedValue: string;
+  note?: string;
+  editedBy: string;
+}
+
+export type StaffAttendanceStatus =
+  | "Present"
+  | "Late"
+  | "Half Day"
+  | "Absent"
+  | "On Leave";
+
+export type StaffSalaryPeriod = "Daily" | "Weekly" | "Monthly";
+export type StaffSalaryStatus = "Paid" | "Partially Paid" | "Unpaid";
+
+export interface StaffAttendanceRecord {
+  id: string;
+  dbId?: string;
+  staffMemberId: string;
+  attendanceDate: string; // YYYY-MM-DD
+  status: StaffAttendanceStatus;
+  timeIn: string;
+  timeOut: string;
+  remarks: string;
+  updatedAt: string;
+}
+
+export interface StaffSalaryRecord {
+  id: string;
+  dbId?: string;
+  staffMemberId: string;
+  salaryRate: number;
+  salaryPeriod: StaffSalaryPeriod;
+  periodLabel: string;
+  unitsWorked: number;
+  totalEarned: number;
+  amountPaid: number;
+  remainingBalance: number;
+  status: StaffSalaryStatus;
+  lastPaymentDate?: string;
+  notes?: string;
+  updatedAt: string;
+}
+
+export interface StaffSalaryPayment {
+  id: string;
+  dbId?: string;
+  salaryRecordId: string;
+  staffMemberId: string;
+  salaryPeriod: StaffSalaryPeriod;
+  periodLabel: string;
+  amountPaid: number;
+  remainingAfter: number;
+  paymentDate: string; // YYYY-MM-DD
+  paymentMethod: PaymentMethod;
+  notes?: string;
+  recordedAt: string;
+}
 
 export interface CustomerRecord {
   id: string;
@@ -108,7 +171,9 @@ export interface CustomOrder {
   stage: WorkflowStage;
   specsVerified: boolean;
   fulfillmentChecklist?: FulfillmentChecklist;
-  /** Optional assigned staff code/ID responsible for this order (Objective 4) */
+  /** Modification history for editable fulfillment corrections */
+  fulfillmentEditHistory?: FulfillmentEditLog[];
+  /** Optional assigned staff code/ID responsible for this order */
   assignedStaffId?: string;
   fulfilledAt?: string;
   createdAt: string;
@@ -303,6 +368,8 @@ export interface StaffMember {
   availabilityStatus: StaffAvailabilityStatus;
   accountStatus: StaffAccountStatus;
   shiftSchedule: string;
+  salaryRate?: number;
+  salaryPeriod?: StaffSalaryPeriod;
   permissions: StaffPermissions;
   lastLoginAt?: string;
   createdAt: string;
@@ -402,6 +469,9 @@ export interface SystemState {
   paymentVerificationLinks: PaymentVerificationLink[];
   paymentProofSubmissions: PaymentProofSubmission[];
   staffMembers: StaffMember[];
+  staffAttendance: StaffAttendanceRecord[];
+  staffSalaryRecords: StaffSalaryRecord[];
+  staffSalaryPayments: StaffSalaryPayment[];
   staffTasks: StaffTask[];
   historicalMonthlySales: HistoricalMonthlySales[];
   notifications: OwnerNotification[];

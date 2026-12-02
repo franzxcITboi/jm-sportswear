@@ -22,8 +22,13 @@ port = 54323
 
 [auth]
 enabled = true
-site_url = "http://localhost:5173"
+site_url = "https://jm-maker-sportswear.vercel.app"
 additional_redirect_urls = [
+  "https://jm-maker-sportswear.vercel.app/**",
+  "https://jm-maker-sportswear.vercel.app/index.html",
+  "https://jm-maker-sportswear.vercel.app/dashboard.html",
+  "https://jm-maker-sportswear.vercel.app/buyer.html",
+  "http://localhost:5173/**",
   "http://localhost:5173/index.html",
   "http://localhost:5173/dashboard.html",
   "http://localhost:5173/buyer.html"

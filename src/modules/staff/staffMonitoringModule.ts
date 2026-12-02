@@ -1,1175 +1,1358 @@
 // ============================================================================
-// JM MAKER SPORTSWEAR — STAFF MONITORING & ACCOUNTABILITY MODULE
-// Fulfills Capstone Paper Objective 4 & Interview Q17–Q18:
-//   1. Staff Directory, Availability Status & Role-Based Permissions (RBAC)
-//   2. Operational Task Assignments & Completion Tracking (linked to Orders/Stock)
-//   3. Immutable Activity & Login Audit Trail (searchable, filterable, printable)
+// JM MAKER SPORTSWEAR — STAFF MONITORING, ATTENDANCE & SALARY MANAGEMENT
+// Master Overhaul (Part 8):
+//   - Owner-only access (staff do NOT log into the website)
+//   - Single "+ Add Staff" pop-up registration form (NO RBAC, Role Level,
+//     Staff Password, Staff Gmail, Task Tracking, or Immutable Activity Trail)
+//   - Staff Attendance Monitoring (daily marking, records, filters, print)
+//   - Integrated Staff Salary Monitoring:
+//       * Daily, Weekly, and Monthly salary periods
+//       * Editable salary rates, periods, and corrections (preserving history)
+//       * Full & partial salary payment recording with confirmation dialogs
+//       * Remaining Salary = Total Salary Earned − Total Recorded Salary Payments
+//       * Statuses: Paid, Partially Paid, Unpaid
+//       * Filterable Salary Payment History
+//   - Accepts both Philippine mobile formats (09XXXXXXXXX & 639XXXXXXXXX)
 // ============================================================================
 
-import { getOwnerSession, isOwnerManager } from "../../services/authService";
-import { appendAuditLog, pushNotification } from "../../store/systemStore";
+import { appendAuditLog } from "../../store/systemStore";
 import type {
-  AuditActionType,
-  StaffAvailabilityStatus,
+  PaymentMethod,
+  StaffAttendanceRecord,
+  StaffAttendanceStatus,
   StaffMember,
-  StaffRoleLevel,
-  StaffTask,
-  StaffTaskPriority,
-  StaffTaskStatus,
-  StaffTaskType,
+  StaffSalaryPayment,
+  StaffSalaryPeriod,
+  StaffSalaryRecord,
+  StaffSalaryStatus,
 } from "../../types/system.types";
-import { restoreInputFocus } from "../../utils/dom";
-import { formatLogbookDateNow, formatTimeNow } from "../../utils/formatters";
-import type { ModuleContext } from "../moduleTypes";
 import {
-  buildPrintableStaffMonitoringReportHtml,
-  computeStaffPerformance,
-  formatActionTypeLabel,
-  formatPermissionLabels,
-  generateNextStaffCode,
-  generateNextTaskCode,
-} from "./staffMonitoringMetrics";
+  computeRemainingSalary,
+  computeSalaryStatus,
+  roundCurrency,
+} from "../../utils/calculations";
+import { restoreInputFocus } from "../../utils/dom";
+import {
+  formatLogbookDateNow,
+  formatPeso,
+  formatTimeNow,
+  getTodayIsoDate,
+} from "../../utils/formatters";
+import { renderInfoTip } from "../../utils/infoTip";
+import {
+  PH_MOBILE_ERROR_MESSAGE,
+  PH_MOBILE_EXAMPLE,
+  sanitizePhMobileInput,
+  validatePhMobileNumber,
+} from "../../utils/phoneValidation";
+import type { ModuleContext } from "../moduleTypes";
+import { generateNextStaffCode } from "./staffMonitoringMetrics";
 
-type StaffTabMode = "DIRECTORY" | "TASKS" | "AUDIT";
-type StaffSortMode = "NAME_ASC" | "COMPLETED_DESC" | "ACTIVITY_DESC";
+const ATTENDANCE_STATUSES: StaffAttendanceStatus[] = [
+  "Present",
+  "Late",
+  "Half Day",
+  "Absent",
+  "On Leave",
+];
+
+const SALARY_PERIODS: StaffSalaryPeriod[] = ["Daily", "Weekly", "Monthly"];
+
+function getStatusPillClass(status: StaffAttendanceStatus): string {
+  switch (status) {
+    case "Present":
+      return "status-available";
+    case "Late":
+    case "Half Day":
+      return "status-low-warn";
+    case "Absent":
+      return "status-out";
+    case "On Leave":
+      return "status-pending";
+  }
+}
+
+function getSalaryStatusPillClass(status: StaffSalaryStatus): string {
+  if (status === "Paid") return "status-available";
+  if (status === "Partially Paid") return "status-pending";
+  return "status-out";
+}
+
+function defaultPeriodLabel(period: StaffSalaryPeriod): string {
+  const today = getTodayIsoDate();
+  if (period === "Daily") return today;
+  if (period === "Weekly") return `Week of ${today}`;
+  const d = new Date();
+  return d.toLocaleDateString("en-US", { month: "long", year: "numeric" });
+}
+
+function generateNextSalaryRecordId(records: StaffSalaryRecord[]): string {
+  const year = new Date().getFullYear();
+  let maxSeq = 0;
+  records.forEach((r) => {
+    const m = r.id.match(/(\d+)$/);
+    if (m) maxSeq = Math.max(maxSeq, Number.parseInt(m[1], 10) || 0);
+  });
+  return `SAL-${year}-${String(maxSeq + 1).padStart(4, "0")}`;
+}
+
+function generateNextSalaryPaymentId(payments: StaffSalaryPayment[]): string {
+  const year = new Date().getFullYear();
+  let maxSeq = 0;
+  payments.forEach((p) => {
+    const m = p.id.match(/(\d+)$/);
+    if (m) maxSeq = Math.max(maxSeq, Number.parseInt(m[1], 10) || 0);
+  });
+  return `SPAY-${year}-${String(maxSeq + 1).padStart(4, "0")}`;
+}
 
 export function initStaffMonitoringModule(ctx: ModuleContext): {
   render: () => void;
 } {
   const container = document.getElementById("staffMonitoringPageContent");
 
-  let activeTab: StaffTabMode = "DIRECTORY";
+  // Attendance state
+  let selectedDate = getTodayIsoDate();
+  let historyStatusFilter: "ALL" | StaffAttendanceStatus = "ALL";
+  let historyStaffFilter = "ALL";
+  let searchQuery = "";
+
+  // Salary monitoring filter state
+  let salaryPeriodFilter: "ALL" | StaffSalaryPeriod = "ALL";
+  let salaryStatusFilter: "ALL" | StaffSalaryStatus = "ALL";
+  let salaryHistoryStaffFilter = "ALL";
+
+  // Add / Edit Staff Pop-Up Modal state
+  let staffModalOpen = false;
   let editingStaffId: string | null = null;
+  let modalMobileError = "";
 
-  // Directory filters
-  let staffSearch = "";
-  let availabilityFilter: "ALL" | StaffAvailabilityStatus = "ALL";
-  let sortMode: StaffSortMode = "NAME_ASC";
+  // Add / Edit Salary Record Modal state
+  let salaryModalOpen = false;
+  let editingSalaryRecordId: string | null = null;
+  let preselectedSalaryStaffId = "";
 
-  // Task filters
-  let taskSearch = "";
-  let taskStatusFilter: "ALL" | StaffTaskStatus = "ALL";
-  let taskStaffFilter = "ALL";
+  // Record Salary Payment Modal state
+  let paySalaryRecordId: string | null = null;
 
-  // Audit filters
-  let auditSearch = "";
-  let auditTypeFilter: "ALL" | AuditActionType = "ALL";
-  let auditActorFilter = "ALL";
+  function findAttendance(
+    staffId: string,
+    dateIso: string
+  ): StaffAttendanceRecord | undefined {
+    return (ctx.state.staffAttendance || []).find(
+      (a) => a.staffMemberId === staffId && a.attendanceDate === dateIso
+    );
+  }
+
+  function recalcSalaryRecordFromPayments(rec: StaffSalaryRecord): void {
+    const payments = (ctx.state.staffSalaryPayments || []).filter(
+      (p) => p.salaryRecordId === rec.id
+    );
+    const totalPaid = roundCurrency(
+      payments.reduce((sum, p) => sum + Math.max(0, roundCurrency(p.amountPaid)), 0)
+    );
+    const earned = Math.max(0, roundCurrency(rec.totalEarned));
+    rec.totalEarned = earned;
+    rec.amountPaid = totalPaid;
+    rec.remainingBalance = computeRemainingSalary(earned, totalPaid);
+    rec.status = computeSalaryStatus(earned, totalPaid);
+    if (payments.length > 0) {
+      const sorted = [...payments].sort((a, b) =>
+        b.paymentDate.localeCompare(a.paymentDate)
+      );
+      rec.lastPaymentDate = sorted[0].paymentDate;
+    }
+  }
 
   function render(): void {
     if (!container) return;
 
-    const session = getOwnerSession();
-    const canAdminStaff = isOwnerManager(session);
+    const staffList = ctx.state.staffMembers || [];
+    const activeStaff = staffList.filter((s) => s.accountStatus === "Active");
+    const attendanceAll = ctx.state.staffAttendance || [];
+    const salaryRecords = ctx.state.staffSalaryRecords || [];
+    const salaryPayments = ctx.state.staffSalaryPayments || [];
+    const staffNameMap = new Map(staffList.map((s) => [s.id, s]));
 
-    const staffMembers = ctx.state.staffMembers || [];
-    const staffTasks = ctx.state.staffTasks || [];
-    const auditLogs = ctx.state.auditLogs || [];
-    const perfRows = computeStaffPerformance(staffMembers, staffTasks, auditLogs);
+    // Keep computed salary totals strictly synchronized with recorded payments
+    salaryRecords.forEach((rec) => recalcSalaryRecordFromPayments(rec));
 
-    const activeStaffCount = staffMembers.filter(
-      (s) => s.accountStatus === "Active"
-    ).length;
-    const onDutyCount = staffMembers.filter(
-      (s) => s.accountStatus === "Active" && s.availabilityStatus === "On Duty"
-    ).length;
-    const openTasksCount = staffTasks.filter(
-      (t) => t.status === "Pending" || t.status === "In Progress"
-    ).length;
-    const completedTasksCount = staffTasks.filter(
-      (t) => t.status === "Completed"
-    ).length;
-    const nonCancelledTasks = staffTasks.filter(
-      (t) => t.status !== "Cancelled"
-    ).length;
-    const overallCompletionPct =
-      nonCancelledTasks > 0
-        ? Math.round((completedTasksCount / nonCancelledTasks) * 100)
-        : 0;
-    const loginEventsCount = auditLogs.filter(
-      (a) => a.actionType === "login" || a.actionType === "logout"
-    ).length;
-    const stockPriceEventsCount = auditLogs.filter(
-      (a) => a.actionType === "inventory_update" || a.actionType === "price_change"
-    ).length;
+    const todayRecords = attendanceAll.filter(
+      (a) => a.attendanceDate === selectedDate
+    );
+    const presentCount = todayRecords.filter((a) => a.status === "Present").length;
 
-    const subnavHtml = `
-      <div class="subnav-bar">
-        <div class="subnav-tabs">
-          <button type="button" class="subnav-btn ${
-            activeTab === "DIRECTORY" ? "active" : ""
-          }" data-staff-tab="DIRECTORY">
-            Staff Directory &amp; Permissions (${staffMembers.length})
-          </button>
-          <button type="button" class="subnav-btn ${
-            activeTab === "TASKS" ? "active" : ""
-          }" data-staff-tab="TASKS">
-            Task Assignments &amp; Tracking (${staffTasks.length})
-          </button>
-          <button type="button" class="subnav-btn ${
-            activeTab === "AUDIT" ? "active" : ""
-          }" data-staff-tab="AUDIT">
-            Immutable Activity &amp; Login Trail (${auditLogs.length})
-          </button>
-        </div>
-        <div class="toolbar-group">
-          <button type="button" id="staffPrintReportBtn" class="btn btn-red btn-sm">
-            Print Staff Monitoring Report
-          </button>
+    const totalSalaryEarnedAll = roundCurrency(
+      salaryRecords.reduce((sum, r) => sum + r.totalEarned, 0)
+    );
+    const totalSalaryRemainingAll = roundCurrency(
+      salaryRecords.reduce((sum, r) => sum + r.remainingBalance, 0)
+    );
+
+    // 1. Daily Attendance Marking Rows
+    const dailyRowsHtml =
+      activeStaff.length > 0
+        ? activeStaff
+            .map((staff) => {
+              const rec = findAttendance(staff.id, selectedDate);
+              const curStatus: StaffAttendanceStatus = rec?.status || "Present";
+              const curTimeIn = rec?.timeIn || "08:00";
+              const curTimeOut = rec?.timeOut || "17:00";
+              const curRemarks = rec?.remarks || "";
+              const isMarked = Boolean(rec);
+
+              return `<tr data-att-staff-row="${staff.id}">
+                <td>
+                  <strong>${staff.fullName}</strong>
+                  <div style="font-size:0.73rem;color:var(--text-muted);">${staff.staffCode} &bull; ${staff.positionTitle}</div>
+                </td>
+                <td>
+                  <select class="toolbar-input att-status-sel" data-att-status="${staff.id}" style="width:auto;min-width:115px;">
+                    ${ATTENDANCE_STATUSES.map(
+                      (st) =>
+                        `<option value="${st}" ${
+                          curStatus === st ? "selected" : ""
+                        }>${st}</option>`
+                    ).join("")}
+                  </select>
+                </td>
+                <td>
+                  <input type="time" class="toolbar-input" data-att-in="${staff.id}" value="${curTimeIn}" style="width:116px;" />
+                </td>
+                <td>
+                  <input type="time" class="toolbar-input" data-att-out="${staff.id}" value="${curTimeOut}" style="width:116px;" />
+                </td>
+                <td>
+                  <input type="text" class="toolbar-input" data-att-remarks="${staff.id}" value="${curRemarks}" placeholder="Optional note" style="min-width:130px;" />
+                </td>
+                <td>
+                  <button type="button" class="btn ${
+                    isMarked ? "btn-light" : "btn-red"
+                  } btn-sm" data-save-att-id="${staff.id}">
+                    ${isMarked ? "Update" : "Mark"}
+                  </button>
+                </td>
+              </tr>`;
+            })
+            .join("")
+        : `<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:18px;">No staff registered yet. Click <strong>+ Add Staff</strong> to register staff members.</td></tr>`;
+
+    // 2. Staff Salary Monitoring Rows
+    const filteredSalaryRecords = salaryRecords.filter((r) => {
+      if (salaryPeriodFilter !== "ALL" && r.salaryPeriod !== salaryPeriodFilter) {
+        return false;
+      }
+      if (salaryStatusFilter !== "ALL" && r.status !== salaryStatusFilter) {
+        return false;
+      }
+      return true;
+    });
+
+    const salaryRowsHtml =
+      filteredSalaryRecords.length > 0
+        ? filteredSalaryRecords
+            .map((rec) => {
+              const stf = staffNameMap.get(rec.staffMemberId);
+              const isPaid = rec.status === "Paid";
+              return `<tr>
+                <td>
+                  <strong>${stf?.fullName || rec.staffMemberId}</strong>
+                  <div style="font-size:0.72rem;color:var(--text-muted);">${stf?.positionTitle || rec.staffMemberId}</div>
+                </td>
+                <td><strong>${formatPeso(rec.salaryRate, true)}</strong></td>
+                <td>
+                  <span class="module-tag tag-blue">${rec.salaryPeriod}</span>
+                  <div style="font-size:0.72rem;color:var(--text-muted);margin-top:2px;">${rec.periodLabel} (${rec.unitsWorked})</div>
+                </td>
+                <td><strong>${formatPeso(rec.totalEarned, true)}</strong></td>
+                <td><strong style="color:var(--green-text);">${formatPeso(rec.amountPaid, true)}</strong></td>
+                <td><strong style="color:${
+                  rec.remainingBalance > 0 ? "var(--brand-red)" : "var(--green-text)"
+                };">${formatPeso(rec.remainingBalance, true)}</strong></td>
+                <td>${rec.lastPaymentDate || "&mdash;"}</td>
+                <td><span class="status-pill ${getSalaryStatusPillClass(rec.status)}">${rec.status}</span></td>
+                <td>
+                  <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                    ${
+                      !isPaid
+                        ? `<button type="button" class="btn btn-red btn-sm" data-pay-salary-id="${rec.id}">Pay</button>`
+                        : ""
+                    }
+                    <button type="button" class="btn btn-light btn-sm" data-edit-salary-id="${rec.id}">Edit</button>
+                    <button type="button" class="btn btn-light btn-sm" data-view-sal-hist-staff="${rec.staffMemberId}">History</button>
+                  </div>
+                </td>
+              </tr>`;
+            })
+            .join("")
+        : `<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:16px;">${
+            staffList.length === 0
+              ? 'Register staff first using <strong>+ Add Staff</strong> to track Daily, Weekly, or Monthly salaries.'
+              : 'No salary records yet. Click <strong>+ Add Salary Record</strong> to track staff earnings and payments.'
+          }</td></tr>`;
+
+    // 3. Salary Payment History Rows
+    const filteredSalaryHistory = salaryPayments
+      .filter((p) => {
+        if (
+          salaryHistoryStaffFilter !== "ALL" &&
+          p.staffMemberId !== salaryHistoryStaffFilter
+        ) {
+          return false;
+        }
+        if (salaryPeriodFilter !== "ALL" && p.salaryPeriod !== salaryPeriodFilter) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => b.paymentDate.localeCompare(a.paymentDate));
+
+    const salaryHistoryRowsHtml =
+      filteredSalaryHistory.length > 0
+        ? filteredSalaryHistory
+            .slice(0, 40)
+            .map((pay) => {
+              const stf = staffNameMap.get(pay.staffMemberId);
+              return `<tr>
+                <td><strong>${pay.paymentDate}</strong><br/><small style="color:var(--text-muted);">${pay.id}</small></td>
+                <td><strong>${stf?.fullName || pay.staffMemberId}</strong></td>
+                <td><span class="module-tag tag-blue">${pay.salaryPeriod}</span> <small style="color:var(--text-muted);">${pay.periodLabel}</small></td>
+                <td><strong style="color:var(--green-text);">${formatPeso(pay.amountPaid, true)}</strong></td>
+                <td><strong style="color:${
+                  pay.remainingAfter > 0 ? "var(--brand-red)" : "var(--green-text)"
+                };">${formatPeso(pay.remainingAfter, true)}</strong></td>
+                <td>${pay.paymentMethod}${pay.notes ? ` &bull; <small style="color:var(--text-muted);">${pay.notes}</small>` : ""}</td>
+              </tr>`;
+            })
+            .join("")
+        : `<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:14px;">No salary payments recorded yet.</td></tr>`;
+
+    // 4. Attendance History Table
+    const filteredHistory = attendanceAll
+      .filter((rec) => {
+        if (
+          historyStatusFilter !== "ALL" &&
+          rec.status !== historyStatusFilter
+        ) {
+          return false;
+        }
+        if (
+          historyStaffFilter !== "ALL" &&
+          rec.staffMemberId !== historyStaffFilter
+        ) {
+          return false;
+        }
+        const q = searchQuery.trim().toLowerCase();
+        if (!q) return true;
+        const staff = staffNameMap.get(rec.staffMemberId);
+        return (
+          rec.attendanceDate.includes(q) ||
+          rec.status.toLowerCase().includes(q) ||
+          rec.remarks.toLowerCase().includes(q) ||
+          (staff?.fullName || "").toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => b.attendanceDate.localeCompare(a.attendanceDate));
+
+    const historyRowsHtml =
+      filteredHistory.length > 0
+        ? filteredHistory
+            .slice(0, 40)
+            .map((rec) => {
+              const stf = staffNameMap.get(rec.staffMemberId);
+              return `<tr>
+                <td><strong>${rec.attendanceDate}</strong></td>
+                <td><strong>${stf?.fullName || rec.staffMemberId}</strong><br/><small style="color:var(--text-muted);">${stf?.positionTitle || ""}</small></td>
+                <td><span class="status-pill ${getStatusPillClass(rec.status)}">${rec.status}</span></td>
+                <td>${rec.timeIn || "&mdash;"} &ndash; ${rec.timeOut || "&mdash;"}</td>
+                <td>${rec.remarks || "&mdash;"}</td>
+              </tr>`;
+            })
+            .join("")
+        : `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:14px;">No attendance records recorded yet.</td></tr>`;
+
+    // 5. Staff Directory Table
+    const staffDirRows =
+      staffList.length > 0
+        ? staffList
+            .map(
+              (s) => `<tr>
+                <td><strong>${s.fullName}</strong><br/><small style="color:var(--text-muted);">${s.staffCode}</small></td>
+                <td>${s.positionTitle}</td>
+                <td>${s.contactNumber || "&mdash;"}</td>
+                <td><strong>${formatPeso(s.salaryRate || 0, true)}</strong> / ${s.salaryPeriod || "Daily"}</td>
+                <td>${s.shiftSchedule}</td>
+                <td><span class="status-pill ${
+                  s.accountStatus === "Active" ? "status-available" : "status-out"
+                }">${s.accountStatus}</span></td>
+                <td>
+                  <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                    <button type="button" class="btn btn-light btn-sm" data-quick-salary-staff="${s.id}">+ Salary</button>
+                    <button type="button" class="btn btn-light btn-sm" data-edit-staff-id="${s.id}">Edit</button>
+                    <button type="button" class="btn btn-danger-outline btn-sm" data-del-staff-id="${s.id}">Delete</button>
+                  </div>
+                </td>
+              </tr>`
+            )
+            .join("")
+        : `<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:14px;">No staff members registered.</td></tr>`;
+
+    // ---------------- MODAL 1: ADD / EDIT STAFF (NO RBAC/PASSWORD/GMAIL) ----------------
+    const editStaff = editingStaffId
+      ? staffList.find((s) => s.id === editingStaffId)
+      : undefined;
+    const staffModalHtml = staffModalOpen
+      ? `
+      <div id="staffRegModal" class="jm-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="staffRegModalTitle">
+        <div class="jm-modal-card jm-restock-modal">
+          <div class="jm-modal-head">
+            <h3 id="staffRegModalTitle">${
+              editStaff ? `Edit Staff &mdash; ${editStaff.fullName}` : "Add Staff Member"
+            }</h3>
+            <button type="button" class="modal-close-btn" id="staffCloseModalBtn" aria-label="Close">&times;</button>
+          </div>
+
+          <form id="staffModalForm" novalidate>
+            <div class="form-grid-2">
+              <div class="field">
+                <label for="stfModalName">Full Name *</label>
+                <input type="text" id="stfModalName" value="${
+                  editStaff?.fullName || ""
+                }" placeholder="e.g., Carlo Mendoza" required />
+              </div>
+              <div class="field">
+                <label for="stfModalPosition">Position *</label>
+                <input type="text" id="stfModalPosition" value="${
+                  editStaff?.positionTitle || ""
+                }" placeholder="e.g., Sublimation Artist" required />
+              </div>
+            </div>
+
+            <div class="form-grid-2">
+              <div class="field">
+                <label for="stfModalMobile">Philippine Mobile *</label>
+                <input type="tel" id="stfModalMobile" value="${
+                  editStaff?.contactNumber || ""
+                }" maxlength="13" placeholder="${PH_MOBILE_EXAMPLE}" class="${
+      modalMobileError ? "input-error" : ""
+    }" required />
+                <span id="stfModalMobileError" class="field-error-text">${modalMobileError}</span>
+              </div>
+              <div class="field">
+                <label for="stfModalShift">Shift Schedule</label>
+                <input type="text" id="stfModalShift" value="${
+                  editStaff?.shiftSchedule || "Mon–Sat 8:00 AM – 5:00 PM"
+                }" />
+              </div>
+            </div>
+
+            <div class="form-grid-3">
+              <div class="field">
+                <label for="stfModalSalaryRate">Salary Rate (\u20B1)</label>
+                <input type="number" id="stfModalSalaryRate" min="0" step="0.01" value="${
+                  editStaff?.salaryRate ?? 550
+                }" />
+              </div>
+              <div class="field">
+                <label for="stfModalSalaryPeriod">Salary Period</label>
+                <select id="stfModalSalaryPeriod">
+                  ${SALARY_PERIODS.map(
+                    (p) =>
+                      `<option value="${p}" ${
+                        (editStaff?.salaryPeriod || "Daily") === p
+                          ? "selected"
+                          : ""
+                      }>${p}</option>`
+                  ).join("")}
+                </select>
+              </div>
+              <div class="field">
+                <label for="stfModalStatus">Status</label>
+                <select id="stfModalStatus">
+                  <option value="Active" ${
+                    (editStaff?.accountStatus || "Active") === "Active"
+                      ? "selected"
+                      : ""
+                  }>Active</option>
+                  <option value="Inactive" ${
+                    editStaff?.accountStatus === "Inactive" ? "selected" : ""
+                  }>Inactive</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="jm-modal-actions">
+              <button type="button" id="staffCancelModalBtn" class="btn btn-light">Cancel</button>
+              <button type="submit" class="btn btn-red">${
+                editStaff ? "Save Staff" : "Register Staff"
+              }</button>
+            </div>
+          </form>
         </div>
       </div>
-    `;
+    `
+      : "";
 
-    const kpiHtml = `
-      <div class="kpi-strip">
-        <div class="kpi-box">
-          <span class="kpi-label">Active Staff Members</span>
-          <strong class="kpi-val">${activeStaffCount}</strong>
-          <span class="kpi-meta">${onDutyCount} On Duty &bull; ${staffMembers.length} total profile(s)</span>
-        </div>
-        <div class="kpi-box">
-          <span class="kpi-label">Active Assigned Tasks</span>
-          <strong class="kpi-val ${openTasksCount > 0 ? "kpi-amber" : ""}">${openTasksCount}</strong>
-          <span class="kpi-meta">${staffTasks.filter((t) => t.status === "Pending").length} Pending &bull; ${staffTasks.filter((t) => t.status === "In Progress").length} In Progress</span>
-        </div>
-        <div class="kpi-box">
-          <span class="kpi-label">Task Completion Rate</span>
-          <strong class="kpi-val kpi-green">${overallCompletionPct}%</strong>
-          <span class="kpi-meta">${completedTasksCount} of ${nonCancelledTasks} active task(s) completed</span>
-        </div>
-        <div class="kpi-box">
-          <span class="kpi-label">Immutable Audit Entries</span>
-          <strong class="kpi-val">${auditLogs.length}</strong>
-          <span class="kpi-meta">${loginEventsCount} login/logout &bull; ${stockPriceEventsCount} stock/price logs</span>
+    // ---------------- MODAL 2: ADD / EDIT SALARY RECORD ----------------
+    const editSalRec = editingSalaryRecordId
+      ? salaryRecords.find((r) => r.id === editingSalaryRecordId)
+      : undefined;
+    const defaultSalStaff =
+      editSalRec?.staffMemberId ||
+      preselectedSalaryStaffId ||
+      activeStaff[0]?.id ||
+      staffList[0]?.id ||
+      "";
+    const defaultStaffObj = staffNameMap.get(defaultSalStaff);
+    const defaultPeriod: StaffSalaryPeriod =
+      editSalRec?.salaryPeriod || defaultStaffObj?.salaryPeriod || "Daily";
+    const defaultRate = editSalRec?.salaryRate ?? defaultStaffObj?.salaryRate ?? 550;
+    const defaultUnits = editSalRec?.unitsWorked ?? 1;
+    const defaultEarned =
+      editSalRec?.totalEarned ?? roundCurrency(defaultRate * defaultUnits);
+
+    const salaryModalHtml = salaryModalOpen
+      ? `
+      <div id="salaryEditModal" class="jm-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="salaryEditModalTitle">
+        <div class="jm-modal-card jm-restock-modal">
+          <div class="jm-modal-head">
+            <h3 id="salaryEditModalTitle">${
+              editSalRec
+                ? `Edit Salary Record &mdash; ${editSalRec.id}`
+                : "Add Staff Salary Record"
+            }</h3>
+            <button type="button" class="modal-close-btn" id="salCloseModalBtn" aria-label="Close">&times;</button>
+          </div>
+
+          <form id="salaryRecordForm" novalidate>
+            <div class="form-grid-2">
+              <div class="field">
+                <label for="salStaffSelect">Staff Member *</label>
+                <select id="salStaffSelect" ${editSalRec ? "disabled" : ""}>
+                  ${staffList
+                    .map(
+                      (s) =>
+                        `<option value="${s.id}" ${
+                          defaultSalStaff === s.id ? "selected" : ""
+                        }>${s.fullName} (${s.positionTitle})</option>`
+                    )
+                    .join("")}
+                </select>
+              </div>
+              <div class="field">
+                <label for="salPeriodSelect">Salary Period *</label>
+                <select id="salPeriodSelect">
+                  ${SALARY_PERIODS.map(
+                    (p) =>
+                      `<option value="${p}" ${
+                        defaultPeriod === p ? "selected" : ""
+                      }>${p}</option>`
+                  ).join("")}
+                </select>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="salPeriodLabelInput">Period Label / Date Range *</label>
+              <input type="text" id="salPeriodLabelInput" value="${
+                editSalRec?.periodLabel || defaultPeriodLabel(defaultPeriod)
+              }" placeholder="e.g., 2026-12-03, Week of 2026-12-01, or December 2026" required />
+            </div>
+
+            <div class="form-grid-3">
+              <div class="field">
+                <label for="salRateInput">Salary Rate (\u20B1) *</label>
+                <input type="number" id="salRateInput" min="0" step="0.01" value="${defaultRate}" required />
+              </div>
+              <div class="field">
+                <label for="salUnitsInput">Units Worked *</label>
+                <input type="number" id="salUnitsInput" min="0.5" step="0.5" value="${defaultUnits}" required />
+              </div>
+              <div class="field">
+                <label for="salTotalEarnedInput">Total Earned (\u20B1) *</label>
+                <input type="number" id="salTotalEarnedInput" min="0" step="0.01" value="${defaultEarned}" required />
+              </div>
+            </div>
+
+            ${
+              editSalRec
+                ? `<div class="otp-notice-banner" style="margin-bottom:8px;">
+                    Already Paid: <strong>${formatPeso(
+                      editSalRec.amountPaid,
+                      true
+                    )}</strong> &bull; Prior payment history is preserved when updating this record.
+                  </div>`
+                : ""
+            }
+
+            <div class="field">
+              <label for="salNotesInput">Notes / Correction Reason</label>
+              <input type="text" id="salNotesInput" value="${
+                editSalRec?.notes || ""
+              }" placeholder="Optional note or reason for correction" />
+            </div>
+
+            <div class="jm-modal-actions">
+              <button type="button" id="salCancelModalBtn" class="btn btn-light">Cancel</button>
+              <button type="submit" class="btn btn-red">${
+                editSalRec ? "Save Salary Update" : "Save Salary Record"
+              }</button>
+            </div>
+          </form>
         </div>
       </div>
-    `;
+    `
+      : "";
 
-    let bodyHtml = "";
+    // ---------------- MODAL 3: RECORD SALARY PAYMENT ----------------
+    const payTarget = paySalaryRecordId
+      ? salaryRecords.find((r) => r.id === paySalaryRecordId)
+      : undefined;
+    const payStaff = payTarget
+      ? staffNameMap.get(payTarget.staffMemberId)
+      : undefined;
 
-    // ================= TAB 1: STAFF DIRECTORY & RBAC PERMISSIONS =================
-    if (activeTab === "DIRECTORY") {
-      const editTarget = editingStaffId
-        ? staffMembers.find((s) => s.id === editingStaffId) || null
-        : null;
+    const payModalHtml = payTarget
+      ? `
+      <div id="salaryPayModal" class="jm-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="salaryPayModalTitle">
+        <div class="jm-modal-card">
+          <div class="jm-modal-head">
+            <h3 id="salaryPayModalTitle">Record Salary Payment</h3>
+            <button type="button" class="modal-close-btn" id="salPayCloseBtn" aria-label="Close">&times;</button>
+          </div>
 
-      const q = staffSearch.trim().toLowerCase();
-      const filteredPerf = perfRows
-        .filter((row) => {
-          const matchesAvail =
-            availabilityFilter === "ALL" ||
-            row.staff.availabilityStatus === availabilityFilter;
-          const matchesQuery =
-            !q ||
-            row.staff.fullName.toLowerCase().includes(q) ||
-            row.staff.staffCode.toLowerCase().includes(q) ||
-            row.staff.positionTitle.toLowerCase().includes(q) ||
-            (row.staff.email || "").toLowerCase().includes(q);
-          return matchesAvail && matchesQuery;
-        })
-        .sort((a, b) => {
-          if (sortMode === "COMPLETED_DESC") {
-            return b.completedTasks - a.completedTasks;
-          }
-          if (sortMode === "ACTIVITY_DESC") {
-            return b.loggedActionsCount - a.loggedActionsCount;
-          }
-          return a.staff.fullName.localeCompare(b.staff.fullName);
-        });
+          <div class="otp-notice-banner" style="margin-bottom:10px;">
+            <strong>${payStaff?.fullName || payTarget.staffMemberId}</strong> &bull; ${payTarget.salaryPeriod} (${payTarget.periodLabel})<br/>
+            Earned: <strong>${formatPeso(payTarget.totalEarned, true)}</strong> &bull;
+            Paid: <strong style="color:var(--green-text);">${formatPeso(payTarget.amountPaid, true)}</strong> &bull;
+            Remaining: <strong style="color:var(--brand-red);">${formatPeso(payTarget.remainingBalance, true)}</strong>
+          </div>
 
-      const rosterRowsHtml =
-        filteredPerf.length > 0
-          ? filteredPerf
-              .map(({ staff, totalTasks, completedTasks, completionRatePct, loggedActionsCount, lastActivityTime }) => {
-                const permBadges = formatPermissionLabels(staff.permissions)
-                  .map(
-                    (label) =>
-                      `<span class="module-tag tag-blue" style="font-size:0.66rem;padding:1px 6px;">${label}</span>`
-                  )
-                  .join(" ");
-
-                const availCls =
-                  staff.availabilityStatus === "On Duty"
-                    ? "status-available"
-                    : staff.availabilityStatus === "On Leave"
-                    ? "status-out"
-                    : "status-pending";
-
-                const accCls =
-                  staff.accountStatus === "Active"
-                    ? "status-available"
-                    : "status-out";
-
-                return `<tr>
-                  <td>
-                    <strong>${staff.fullName}</strong><br/>
-                    <small style="color:var(--text-muted);">${staff.staffCode}${
-                  staff.email ? ` &bull; ${staff.email}` : ""
-                }</small>
-                  </td>
-                  <td>
-                    <strong>${staff.positionTitle}</strong><br/>
-                    <small style="color:var(--text-muted);">${staff.shiftSchedule}${
-                  staff.contactNumber ? ` &bull; ${staff.contactNumber}` : ""
-                }</small>
-                  </td>
-                  <td>
-                    <span class="status-pill ${availCls}">${staff.availabilityStatus}</span><br/>
-                    ${
-                      canAdminStaff
-                        ? `<div class="qty-adjust-group" style="margin-top:4px;">
-                            <button type="button" class="qty-btn" data-staff-avail="${staff.id}" data-avail-val="On Duty" title="Set On Duty">On</button>
-                            <button type="button" class="qty-btn" data-staff-avail="${staff.id}" data-avail-val="Off Duty" title="Set Off Duty">Off</button>
-                            <button type="button" class="qty-btn" data-staff-avail="${staff.id}" data-avail-val="On Leave" title="Set On Leave">Leave</button>
-                          </div>`
-                        : ""
-                    }
-                  </td>
-                  <td>
-                    <span class="module-tag tag-red" style="font-size:0.66rem;padding:1px 6px;margin-bottom:4px;display:inline-block;">${
-                      staff.roleLevel === "supervisor" ? "Supervisor" : "Staff"
-                    }</span><br/>
-                    <div style="display:flex;flex-wrap:wrap;gap:3px;margin-top:2px;">${
-                      permBadges || `<small style="color:var(--text-muted);">View Only</small>`
-                    }</div>
-                  </td>
-                  <td>
-                    <strong>${completedTasks} / ${totalTasks} tasks</strong> (${completionRatePct}%)<br/>
-                    <small style="color:var(--text-muted);">${loggedActionsCount} logged action(s) &bull; Last: ${lastActivityTime}</small>
-                  </td>
-                  <td><span class="status-pill ${accCls}">${staff.accountStatus}</span></td>
-                  <td>
-                    ${
-                      canAdminStaff
-                        ? `<div style="display:flex;gap:4px;flex-wrap:wrap;">
-                            <button type="button" class="btn btn-light btn-sm" data-staff-edit="${staff.id}">Edit</button>
-                            <button type="button" class="btn btn-light btn-sm" data-staff-toggle-status="${staff.id}">${
-                            staff.accountStatus === "Active"
-                              ? "Deactivate"
-                              : "Activate"
-                          }</button>
-                            <button type="button" class="btn btn-danger-outline btn-sm" data-staff-delete="${staff.id}">Remove</button>
-                          </div>`
-                        : `<small style="color:var(--text-muted);">Owner Managed</small>`
-                    }
-                  </td>
-                </tr>`;
-              })
-              .join("")
-          : `<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:20px;">${
-              staffMembers.length === 0
-                ? "No staff members added yet. Use the form above to register shop personnel, set schedules, and assign module access permissions."
-                : "No staff records match your current search or filter."
-            }</td></tr>`;
-
-      const staffFormHtml = canAdminStaff
-        ? `<section class="module-card">
-            <div class="module-top">
-              <div>
-                <h2>${
-                  editTarget
-                    ? `Edit Staff Profile &amp; Permissions — ${editTarget.staffCode}`
-                    : "Register Staff Member &amp; Set Access Permissions"
-                }</h2>
-                <p class="module-subtitle">
-                  Maintain staff records, shift schedules, availability, and role-based module permissions (Objective 4).
-                </p>
+          <form id="salaryPaymentForm" novalidate>
+            <div class="form-grid-2">
+              <div class="field">
+                <label for="salPayAmountInput">Payment Amount (\u20B1) *</label>
+                <input type="number" id="salPayAmountInput" min="0.01" max="${payTarget.remainingBalance}" step="0.01" value="${payTarget.remainingBalance}" required />
               </div>
-              ${
-                editTarget
-                  ? `<button type="button" id="staffCancelEditBtn" class="btn btn-light btn-sm">Cancel Edit</button>`
-                  : `<span class="module-tag tag-red">Owner/Manager Only</span>`
-              }
-            </div>
-            <form id="staffMemberForm" novalidate>
-              <div class="form-grid-4">
-                <div class="field">
-                  <label for="stfFullName">Full Name *</label>
-                  <input type="text" id="stfFullName" value="${
-                    editTarget ? editTarget.fullName : ""
-                  }" placeholder="e.g., Carlo Mendoza" required />
-                </div>
-                <div class="field">
-                  <label for="stfPosition">Position / Responsibility *</label>
-                  <input type="text" id="stfPosition" value="${
-                    editTarget ? editTarget.positionTitle : ""
-                  }" placeholder="e.g., Sublimation Artist" required />
-                </div>
-                <div class="field">
-                  <label for="stfRoleLevel">Account Role Level</label>
-                  <select id="stfRoleLevel">
-                    <option value="staff" ${
-                      !editTarget || editTarget.roleLevel === "staff"
-                        ? "selected"
-                        : ""
-                    }>Shop Staff (Scoped Permissions)</option>
-                    <option value="supervisor" ${
-                      editTarget?.roleLevel === "supervisor" ? "selected" : ""
-                    }>Supervisor (Can View Staff Monitoring)</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label for="stfAvailability">Availability / Duty Status</label>
-                  <select id="stfAvailability">
-                    <option value="On Duty" ${
-                      !editTarget || editTarget.availabilityStatus === "On Duty"
-                        ? "selected"
-                        : ""
-                    }>On Duty</option>
-                    <option value="Off Duty" ${
-                      editTarget?.availabilityStatus === "Off Duty"
-                        ? "selected"
-                        : ""
-                    }>Off Duty</option>
-                    <option value="On Leave" ${
-                      editTarget?.availabilityStatus === "On Leave"
-                        ? "selected"
-                        : ""
-                    }>On Leave</option>
-                  </select>
-                </div>
+              <div class="field">
+                <label for="salPayDateInput">Payment Date *</label>
+                <input type="date" id="salPayDateInput" value="${getTodayIsoDate()}" required />
               </div>
+            </div>
 
-              <div class="form-grid-4">
-                <div class="field">
-                  <label for="stfContact">Contact Number</label>
-                  <input type="text" id="stfContact" value="${
-                    editTarget ? editTarget.contactNumber : ""
-                  }" placeholder="e.g., 0917-123-4567" />
-                </div>
-                <div class="field">
-                  <label for="stfShift">Shift Schedule</label>
-                  <input type="text" id="stfShift" value="${
-                    editTarget
-                      ? editTarget.shiftSchedule
-                      : "Mon–Sat 8:00 AM – 5:00 PM"
-                  }" placeholder="e.g., Mon–Sat 8:00 AM – 5:00 PM" />
-                </div>
-                <div class="field">
-                  <label for="stfEmail">Login Email (Optional)</label>
-                  <input type="email" id="stfEmail" value="${
-                    editTarget?.email || ""
-                  }" placeholder="staff@jmmaker.ph" />
-                </div>
-                <div class="field">
-                  <label for="stfPassword">Local Sign-In Password (Optional)</label>
-                  <input type="password" id="stfPassword" value="${
-                    editTarget?.loginPassword || ""
-                  }" placeholder="Min. 6 chars (if staff logs in)" />
-                </div>
+            <div class="form-grid-2">
+              <div class="field">
+                <label for="salPayMethodSelect">Method</label>
+                <select id="salPayMethodSelect">
+                  <option value="Cash">Cash</option>
+                  <option value="GCash">GCash</option>
+                  <option value="Bank Transfer">Bank Transfer</option>
+                  <option value="Maya">Maya</option>
+                </select>
               </div>
-
-              <div class="size-matrix-box">
-                <span class="matrix-title">Module Access Permissions (RBAC)</span>
-                <div style="display:flex;flex-wrap:wrap;gap:14px;">
-                  <label class="verify-checkbox-label">
-                    <input type="checkbox" id="permPosChk" ${
-                      editTarget
-                        ? editTarget.permissions.canManagePOS
-                          ? "checked"
-                          : ""
-                        : "checked"
-                    } />
-                    Custom Orders &amp; POS
-                  </label>
-                  <label class="verify-checkbox-label">
-                    <input type="checkbox" id="permOrdersChk" ${
-                      editTarget
-                        ? editTarget.permissions.canManageOrders
-                          ? "checked"
-                          : ""
-                        : "checked"
-                    } />
-                    Order Fulfillment
-                  </label>
-                  <label class="verify-checkbox-label">
-                    <input type="checkbox" id="permInvChk" ${
-                      editTarget
-                        ? editTarget.permissions.canManageInventory
-                          ? "checked"
-                          : ""
-                        : "checked"
-                    } />
-                    Finished Goods Inventory
-                  </label>
-                  <label class="verify-checkbox-label">
-                    <input type="checkbox" id="permPayChk" ${
-                      editTarget?.permissions.canVerifyPayments ? "checked" : ""
-                    } />
-                    Payment Verification
-                  </label>
-                  <label class="verify-checkbox-label">
-                    <input type="checkbox" id="permRepChk" ${
-                      editTarget?.permissions.canViewReports ? "checked" : ""
-                    } />
-                    Sales History &amp; Reports
-                  </label>
-                </div>
+              <div class="field">
+                <label for="salPayNotesInput">Notes (Optional)</label>
+                <input type="text" id="salPayNotesInput" placeholder="e.g., Partial cash advance or full payout" />
               </div>
-
-              <div class="module-footer-actions">
-                <button type="submit" class="btn btn-red">
-                  ${editTarget ? "Save Staff Changes" : "+ Add Staff Member"}
-                </button>
-              </div>
-            </form>
-          </section>`
-        : "";
-
-      bodyHtml = `
-        ${staffFormHtml}
-        <section class="module-card">
-          <div class="module-top">
-            <div>
-              <h2>Staff Directory, Availability &amp; Performance Summary</h2>
-              <p class="module-subtitle">Monitor shop personnel, duty availability, RBAC module access, and task completion metrics.</p>
             </div>
-            <div class="toolbar-group">
-              <input type="search" id="staffSearchInput" class="toolbar-input" placeholder="Search staff name, code, position..." value="${staffSearch}" />
-              <select id="staffAvailFilter" class="toolbar-select">
-                <option value="ALL" ${availabilityFilter === "ALL" ? "selected" : ""}>All Availability</option>
-                <option value="On Duty" ${availabilityFilter === "On Duty" ? "selected" : ""}>On Duty</option>
-                <option value="Off Duty" ${availabilityFilter === "Off Duty" ? "selected" : ""}>Off Duty</option>
-                <option value="On Leave" ${availabilityFilter === "On Leave" ? "selected" : ""}>On Leave</option>
-              </select>
-              <select id="staffSortSelect" class="toolbar-select">
-                <option value="NAME_ASC" ${sortMode === "NAME_ASC" ? "selected" : ""}>Sort: Name (A–Z)</option>
-                <option value="COMPLETED_DESC" ${sortMode === "COMPLETED_DESC" ? "selected" : ""}>Sort: Most Tasks Completed</option>
-                <option value="ACTIVITY_DESC" ${sortMode === "ACTIVITY_DESC" ? "selected" : ""}>Sort: Most Logged Actions</option>
-              </select>
+
+            <div class="jm-modal-actions">
+              <button type="button" id="salPayCancelBtn" class="btn btn-light">Cancel</button>
+              <button type="submit" class="btn btn-red">Record Payment</button>
             </div>
+          </form>
+        </div>
+      </div>
+    `
+      : "";
+
+    container.innerHTML = `
+      <div class="kpi-strip compact-kpi-strip">
+        <div class="kpi-box">
+          <span class="kpi-label">Active Staff</span>
+          <strong class="kpi-val">${activeStaff.length}</strong>
+        </div>
+        <div class="kpi-box">
+          <span class="kpi-label">Present (${selectedDate})</span>
+          <strong class="kpi-val kpi-green">${presentCount}</strong>
+        </div>
+        <div class="kpi-box">
+          <span class="kpi-label">Total Salary Earned</span>
+          <strong class="kpi-val">${formatPeso(totalSalaryEarnedAll, true)}</strong>
+        </div>
+        <div class="kpi-box">
+          <span class="kpi-label">Remaining Salary Balance</span>
+          <strong class="kpi-val ${totalSalaryRemainingAll > 0 ? "kpi-red" : "kpi-green"}">${formatPeso(totalSalaryRemainingAll, true)}</strong>
+        </div>
+      </div>
+
+      <!-- 1. DAILY STAFF ATTENDANCE MONITORING -->
+      <section class="module-card">
+        <div class="module-top">
+          <div class="title-with-tip">
+            <h2>Daily Staff Attendance</h2>
+            ${renderInfoTip("Record daily attendance status, time in/out, and remarks. Staff members do not have website access.")}
           </div>
-
-          <div class="table-scroll">
-            <table class="clean-table">
-              <thead>
-                <tr>
-                  <th>Staff Member</th>
-                  <th>Position &amp; Schedule</th>
-                  <th>Availability</th>
-                  <th>Role &amp; Permissions</th>
-                  <th>Accomplishments &amp; Activity</th>
-                  <th>Account</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>${rosterRowsHtml}</tbody>
-            </table>
+          <div class="toolbar-group">
+            <input type="date" id="attDatePicker" class="toolbar-input" value="${selectedDate}" />
+            <button type="button" id="attSaveAllBtn" class="btn btn-light btn-sm" ${
+              activeStaff.length === 0 ? "disabled" : ""
+            }>Save All (${selectedDate})</button>
+            <button type="button" id="openAddStaffBtn" class="btn btn-red btn-sm">+ Add Staff</button>
           </div>
-        </section>
-      `;
-    }
+        </div>
 
-    // ================= TAB 2: TASK ASSIGNMENTS & TRACKING =================
-    if (activeTab === "TASKS") {
-      const staffOptions = staffMembers
-        .filter((s) => s.accountStatus === "Active")
-        .map(
-          (s) =>
-            `<option value="${s.id}">${s.fullName} — ${s.positionTitle} (${s.availabilityStatus})</option>`
-        )
-        .join("");
+        <div class="table-scroll">
+          <table class="clean-table">
+            <thead>
+              <tr>
+                <th>Staff Member</th>
+                <th>Attendance Status</th>
+                <th>Time In</th>
+                <th>Time Out</th>
+                <th>Remarks</th>
+                <th>Save</th>
+              </tr>
+            </thead>
+            <tbody>${dailyRowsHtml}</tbody>
+          </table>
+        </div>
+      </section>
 
-      const orderOptions = (ctx.state.orders || [])
-        .filter((o) => o.stage !== "Cancelled")
-        .map(
-          (o) =>
-            `<option value="${o.id}">Order #${o.id} — ${o.clientName} (${o.stage})</option>`
-        )
-        .join("");
-
-      const invOptions = (ctx.state.inventory || [])
-        .filter((i) => i.category === "Stock Apparel")
-        .map((i) => `<option value="${i.id}">${i.itemName} (${i.qty} pcs)</option>`)
-        .join("");
-
-      const tq = taskSearch.trim().toLowerCase();
-      const filteredTasks = staffTasks.filter((t) => {
-        const staffName =
-          staffMembers.find((s) => s.id === t.staffMemberId)?.fullName || "";
-        const matchesStatus =
-          taskStatusFilter === "ALL" || t.status === taskStatusFilter;
-        const matchesStaff =
-          taskStaffFilter === "ALL" || t.staffMemberId === taskStaffFilter;
-        const matchesSearch =
-          !tq ||
-          t.title.toLowerCase().includes(tq) ||
-          t.taskCode.toLowerCase().includes(tq) ||
-          staffName.toLowerCase().includes(tq) ||
-          (t.linkedOrderId || "").toLowerCase().includes(tq);
-        return matchesStatus && matchesStaff && matchesSearch;
-      });
-
-      const taskRowsHtml =
-        filteredTasks.length > 0
-          ? filteredTasks
-              .map((task) => {
-                const staff = staffMembers.find(
-                  (s) => s.id === task.staffMemberId
-                );
-                const statusCls =
-                  task.status === "Completed"
-                    ? "status-available"
-                    : task.status === "Cancelled"
-                    ? "status-out"
-                    : task.status === "In Progress"
-                    ? "status-processing"
-                    : "status-pending";
-
-                const priorityTag =
-                  task.priority === "Urgent"
-                    ? "tag-red"
-                    : task.priority === "High"
-                    ? "tag-amber"
-                    : "tag-blue";
-
-                const linkedHtml = task.linkedOrderId
-                  ? `<button type="button" class="btn btn-light btn-sm" data-task-jump-order="${task.linkedOrderId}">Order #${task.linkedOrderId} &rarr;</button>`
-                  : task.linkedInventoryItemId
-                  ? `<button type="button" class="btn btn-light btn-sm" data-task-jump-inv="1">Inventory &rarr;</button>`
-                  : `<span style="color:var(--text-muted);">General Shop</span>`;
-
-                return `<tr>
-                  <td>
-                    <strong>${task.title}</strong><br/>
-                    <small style="color:var(--text-muted);">${task.taskCode} &bull; ${task.taskType}${
-                  task.description ? ` — ${task.description}` : ""
-                }</small>
-                  </td>
-                  <td>
-                    <strong>${staff ? staff.fullName : "Unassigned"}</strong><br/>
-                    <small style="color:var(--text-muted);">${
-                      staff ? staff.positionTitle : ""
-                    }</small>
-                  </td>
-                  <td>${linkedHtml}</td>
-                  <td>
-                    <span class="module-tag ${priorityTag}">${task.priority}</span><br/>
-                    <small style="color:var(--text-muted);">${
-                      task.dueDate ? `Due: ${task.dueDate}` : "No due date"
-                    }</small>
-                  </td>
-                  <td>
-                    <span class="status-pill ${statusCls}">${task.status}</span>
-                    ${
-                      task.completedAt
-                        ? `<br/><small style="color:var(--green-text);">Done: ${task.completedAt}</small>`
-                        : ""
-                    }
-                  </td>
-                  <td>
-                    <div style="display:flex;gap:4px;flex-wrap:wrap;">
-                      ${
-                        task.status === "Pending"
-                          ? `<button type="button" class="btn btn-light btn-sm" data-task-status="${task.id}" data-next-status="In Progress">Start</button>`
-                          : ""
-                      }
-                      ${
-                        task.status === "Pending" || task.status === "In Progress"
-                          ? `<button type="button" class="btn btn-red btn-sm" data-task-status="${task.id}" data-next-status="Completed">&#10003; Complete</button>`
-                          : ""
-                      }
-                      ${
-                        task.status === "Completed" || task.status === "Cancelled"
-                          ? `<button type="button" class="btn btn-light btn-sm" data-task-status="${task.id}" data-next-status="In Progress">Reopen</button>`
-                          : `<button type="button" class="btn btn-light btn-sm" data-task-status="${task.id}" data-next-status="Cancelled">Cancel</button>`
-                      }
-                      ${
-                        canAdminStaff
-                          ? `<button type="button" class="btn btn-danger-outline btn-sm" data-task-delete="${task.id}">Delete</button>`
-                          : ""
-                      }
-                    </div>
-                  </td>
-                </tr>`;
-              })
-              .join("")
-          : `<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:20px;">${
-              staffTasks.length === 0
-                ? "No operational tasks assigned yet. Add a staff member first, then assign order production, inspection, or inventory tasks above."
-                : "No tasks match your current filters."
-            }</td></tr>`;
-
-      bodyHtml = `
-        <section class="module-card">
-          <div class="module-top">
-            <div>
-              <h2>Assign Operational Staff Task</h2>
-              <p class="module-subtitle">Link tasks directly to Custom Orders or Finished Goods Inventory and monitor completion status.</p>
-            </div>
-            <span class="module-tag tag-blue">Linked to Orders &amp; Stock</span>
+      <!-- 2. STAFF SALARY MONITORING -->
+      <section class="module-card" id="staffSalarySection">
+        <div class="module-top">
+          <div class="title-with-tip">
+            <h2>Staff Salary Monitoring</h2>
+            ${renderInfoTip("Track Daily, Weekly, and Monthly staff salaries. Remaining Salary = Total Salary Earned minus Total Recorded Salary Payments.")}
           </div>
-          ${
-            staffMembers.filter((s) => s.accountStatus === "Active").length === 0
-              ? `<div class="empty-state-panel">
-                  <p class="empty-state-title">Add an active staff member first</p>
-                  <p class="empty-state-desc">Register at least one active staff profile in the <strong>Staff Directory &amp; Permissions</strong> tab before assigning shop tasks.</p>
-                  <button type="button" class="btn btn-red btn-sm" data-staff-tab="DIRECTORY">Go to Staff Directory &rarr;</button>
-                </div>`
-              : `<form id="staffTaskForm" novalidate>
-                  <div class="form-grid-4">
-                    <div class="field">
-                      <label for="tskStaffSelect">Assign To Staff *</label>
-                      <select id="tskStaffSelect" required>${staffOptions}</select>
-                    </div>
-                    <div class="field">
-                      <label for="tskTitleInput">Task Title *</label>
-                      <input type="text" id="tskTitleInput" placeholder="e.g., Sublimation layout &amp; printing" required />
-                    </div>
-                    <div class="field">
-                      <label for="tskTypeSelect">Task Category</label>
-                      <select id="tskTypeSelect">
-                        <option value="Order Production">Order Production</option>
-                        <option value="Quality Inspection">Quality Inspection</option>
-                        <option value="Inventory Check">Inventory Check</option>
-                        <option value="Order Release">Order Release</option>
-                        <option value="General Shop Task">General Shop Task</option>
-                      </select>
-                    </div>
-                    <div class="field">
-                      <label for="tskPrioritySelect">Priority</label>
-                      <select id="tskPrioritySelect">
-                        <option value="Low">Low</option>
-                        <option value="Normal" selected>Normal</option>
-                        <option value="High">High</option>
-                        <option value="Urgent">Urgent</option>
-                      </select>
-                    </div>
-                  </div>
-                  <div class="form-grid-4">
-                    <div class="field">
-                      <label for="tskOrderSelect">Link Custom Order (Optional)</label>
-                      <select id="tskOrderSelect">
-                        <option value="">— None —</option>
-                        ${orderOptions}
-                      </select>
-                    </div>
-                    <div class="field">
-                      <label for="tskInvSelect">Link Stock Product (Optional)</label>
-                      <select id="tskInvSelect">
-                        <option value="">— None —</option>
-                        ${invOptions}
-                      </select>
-                    </div>
-                    <div class="field">
-                      <label for="tskDueDateInput">Target Due Date</label>
-                      <input type="date" id="tskDueDateInput" />
-                    </div>
-                    <div class="field">
-                      <label for="tskDescInput">Notes / Instructions</label>
-                      <input type="text" id="tskDescInput" placeholder="Specific jersey specs or count details..." />
-                    </div>
-                  </div>
-                  <div class="module-footer-actions">
-                    <button type="submit" class="btn btn-red">+ Assign Task</button>
-                  </div>
-                </form>`
-          }
-        </section>
-
-        <section class="module-card">
-          <div class="module-top">
-            <h2>Task Assignment &amp; Completion Queue</h2>
-            <div class="toolbar-group">
-              <input type="search" id="taskSearchInput" class="toolbar-input" placeholder="Search task, order #, staff..." value="${taskSearch}" />
-              <select id="taskStaffFilterSelect" class="toolbar-select">
-                <option value="ALL" ${taskStaffFilter === "ALL" ? "selected" : ""}>All Staff</option>
-                ${staffMembers
-                  .map(
-                    (s) =>
-                      `<option value="${s.id}" ${
-                        taskStaffFilter === s.id ? "selected" : ""
-                      }>${s.fullName}</option>`
-                  )
-                  .join("")}
-              </select>
-              <select id="taskStatusFilterSelect" class="toolbar-select">
-                <option value="ALL" ${taskStatusFilter === "ALL" ? "selected" : ""}>All Statuses</option>
-                <option value="Pending" ${taskStatusFilter === "Pending" ? "selected" : ""}>Pending</option>
-                <option value="In Progress" ${taskStatusFilter === "In Progress" ? "selected" : ""}>In Progress</option>
-                <option value="Completed" ${taskStatusFilter === "Completed" ? "selected" : ""}>Completed</option>
-                <option value="Cancelled" ${taskStatusFilter === "Cancelled" ? "selected" : ""}>Cancelled</option>
-              </select>
-            </div>
-          </div>
-          <div class="table-scroll">
-            <table class="clean-table">
-              <thead>
-                <tr>
-                  <th>Task Details</th>
-                  <th>Assigned Staff</th>
-                  <th>Linked Record</th>
-                  <th>Priority &amp; Due</th>
-                  <th>Status</th>
-                  <th>Progress Actions</th>
-                </tr>
-              </thead>
-              <tbody>${taskRowsHtml}</tbody>
-            </table>
-          </div>
-        </section>
-      `;
-    }
-
-    // ================= TAB 3: IMMUTABLE ACTIVITY & LOGIN AUDIT TRAIL =================
-    if (activeTab === "AUDIT") {
-      const uniqueActors = Array.from(
-        new Set(
-          auditLogs.map((a) => a.actorName || "JM Maker Owner/Manager")
-        )
-      ).sort();
-
-      const aq = auditSearch.trim().toLowerCase();
-      const filteredLogs = auditLogs.filter((log) => {
-        const actor = log.actorName || "JM Maker Owner/Manager";
-        const matchesType =
-          auditTypeFilter === "ALL" || log.actionType === auditTypeFilter;
-        const matchesActor =
-          auditActorFilter === "ALL" || actor === auditActorFilter;
-        const matchesQuery =
-          !aq ||
-          log.action.toLowerCase().includes(aq) ||
-          log.module.toLowerCase().includes(aq) ||
-          actor.toLowerCase().includes(aq);
-        return matchesType && matchesActor && matchesQuery;
-      });
-
-      const auditRowsHtml =
-        filteredLogs.length > 0
-          ? filteredLogs
-              .map((log) => {
-                const actor = log.actorName || "JM Maker Owner/Manager";
-                const roleLabel =
-                  log.actorRole === "staff"
-                    ? "Staff"
-                    : log.actorRole === "supervisor"
-                    ? "Supervisor"
-                    : "Owner/Manager";
-                const typeTag =
-                  log.actionType === "price_change" ||
-                  log.actionType === "inventory_update"
-                    ? "tag-amber"
-                    : log.actionType === "login" || log.actionType === "logout"
-                    ? "tag-green"
-                    : log.actionType === "staff_admin"
-                    ? "tag-red"
-                    : "tag-blue";
-
-                const changeCellHtml =
-                  log.previousValue || log.updatedValue
-                    ? `<small style="color:var(--text-muted);">${
-                        log.previousValue || "—"
-                      }</small><br/><strong style="font-size:0.77rem;">&rarr; ${
-                        log.updatedValue || "—"
-                      }</strong>`
-                    : `<span style="color:var(--text-muted);font-size:0.75rem;">—</span>`;
-
-                return `<tr>
-                  <td style="white-space:nowrap;"><strong>${log.timestamp}</strong></td>
-                  <td>
-                    <strong>${actor}</strong><br/>
-                    <small style="color:var(--text-muted);">${roleLabel}</small>
-                  </td>
-                  <td><span class="module-tag ${typeTag}">${formatActionTypeLabel(
-                  log.actionType
-                )}</span></td>
-                  <td>
-                    <span class="module-tag tag-red">${log.module}</span>${
-                  log.recordAffected
-                    ? `<br/><small style="color:var(--text-secondary);font-weight:600;">${log.recordAffected}</small>`
-                    : ""
-                }
-                  </td>
-                  <td>${changeCellHtml}</td>
-                  <td>${log.action}</td>
-                </tr>`;
-              })
-              .join("")
-          : `<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:20px;">No operational activity records match your filters.</td></tr>`;
-
-      bodyHtml = `
-        <section class="module-card">
-          <div class="module-top">
-            <div>
-              <h2>Immutable Activity &amp; Login Audit Trail</h2>
-              <p class="module-subtitle">
-                Chronological, append-only record of user logins, order status updates, task completions, and price or inventory modifications (Interview Q17–Q18).
-              </p>
-            </div>
-            <span class="module-tag tag-green">Append-Only &bull; Immutable</span>
-          </div>
-
-          <div class="toolbar-group" style="margin-bottom:4px;">
-            <input type="search" id="auditSearchInput" class="toolbar-input" style="flex:1;min-width:200px;" placeholder="Search action, order #, user, module..." value="${auditSearch}" />
-            <select id="auditTypeFilterSelect" class="toolbar-select">
-              <option value="ALL" ${auditTypeFilter === "ALL" ? "selected" : ""}>All Event Types</option>
-              <option value="login" ${auditTypeFilter === "login" ? "selected" : ""}>User Logins</option>
-              <option value="logout" ${auditTypeFilter === "logout" ? "selected" : ""}>User Logouts</option>
-              <option value="order_update" ${auditTypeFilter === "order_update" ? "selected" : ""}>Order Updates</option>
-              <option value="task_update" ${auditTypeFilter === "task_update" ? "selected" : ""}>Task Completions</option>
-              <option value="inventory_update" ${auditTypeFilter === "inventory_update" ? "selected" : ""}>Inventory Changes</option>
-              <option value="price_change" ${auditTypeFilter === "price_change" ? "selected" : ""}>Price Changes</option>
-              <option value="payment" ${auditTypeFilter === "payment" ? "selected" : ""}>Payments &amp; Sales</option>
-              <option value="backup" ${auditTypeFilter === "backup" ? "selected" : ""}>Backups &amp; Restores</option>
-              <option value="staff_admin" ${auditTypeFilter === "staff_admin" ? "selected" : ""}>Staff &amp; Permissions</option>
+          <div class="toolbar-group">
+            <select id="salFilterPeriodSel" class="toolbar-input" style="width:auto;">
+              <option value="ALL">All Periods</option>
+              ${SALARY_PERIODS.map(
+                (p) =>
+                  `<option value="${p}" ${
+                    salaryPeriodFilter === p ? "selected" : ""
+                  }>${p}</option>`
+              ).join("")}
             </select>
-            <select id="auditActorFilterSelect" class="toolbar-select">
-              <option value="ALL" ${auditActorFilter === "ALL" ? "selected" : ""}>All Users / Actors</option>
-              ${uniqueActors
+            <select id="salFilterStatusSel" class="toolbar-input" style="width:auto;">
+              <option value="ALL">All Status</option>
+              <option value="Paid" ${salaryStatusFilter === "Paid" ? "selected" : ""}>Paid</option>
+              <option value="Partially Paid" ${salaryStatusFilter === "Partially Paid" ? "selected" : ""}>Partially Paid</option>
+              <option value="Unpaid" ${salaryStatusFilter === "Unpaid" ? "selected" : ""}>Unpaid</option>
+            </select>
+            <button type="button" id="salPrintBtn" class="btn btn-light btn-sm">Print</button>
+            <button type="button" id="openAddSalaryBtn" class="btn btn-red btn-sm" ${
+              staffList.length === 0 ? "disabled" : ""
+            }>+ Add Salary Record</button>
+          </div>
+        </div>
+
+        <div class="table-scroll">
+          <table class="clean-table">
+            <thead>
+              <tr>
+                <th>Staff Name</th>
+                <th>Salary Rate</th>
+                <th>Salary Period</th>
+                <th>Total Earned</th>
+                <th>Amount Paid</th>
+                <th>Remaining Balance</th>
+                <th>Payment Date</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>${salaryRowsHtml}</tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 3. SALARY PAYMENT HISTORY -->
+      <section class="module-card" id="staffSalaryHistorySection">
+        <div class="module-top">
+          <div class="title-with-tip">
+            <h2>Salary Payment History (${filteredSalaryHistory.length})</h2>
+            ${renderInfoTip("Historical record of all staff salary payouts, partial payments, periods, and remaining balances.")}
+          </div>
+          <div class="toolbar-group">
+            <select id="salHistoryStaffSel" class="toolbar-input" style="width:auto;">
+              <option value="ALL">All Staff</option>
+              ${staffList
                 .map(
-                  (a) =>
-                    `<option value="${a}" ${
-                      auditActorFilter === a ? "selected" : ""
-                    }>${a}</option>`
+                  (s) =>
+                    `<option value="${s.id}" ${
+                      salaryHistoryStaffFilter === s.id ? "selected" : ""
+                    }>${s.fullName}</option>`
                 )
                 .join("")}
             </select>
           </div>
+        </div>
 
-          <div class="table-scroll">
-            <table class="clean-table">
-              <thead>
-                <tr>
-                  <th>Timestamp</th>
-                  <th>Performed By</th>
-                  <th>Event Type</th>
-                  <th>Module &amp; Record</th>
-                  <th>Previous &rarr; Updated</th>
-                  <th>Activity Description</th>
-                </tr>
-              </thead>
-              <tbody>${auditRowsHtml}</tbody>
-            </table>
+        <div class="table-scroll">
+          <table class="clean-table">
+            <thead>
+              <tr>
+                <th>Payment Date</th>
+                <th>Staff</th>
+                <th>Salary Period</th>
+                <th>Amount Paid</th>
+                <th>Remaining Balance</th>
+                <th>Method &amp; Notes</th>
+              </tr>
+            </thead>
+            <tbody>${salaryHistoryRowsHtml}</tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 4. ATTENDANCE RECORDS & HISTORY -->
+      <section class="module-card">
+        <div class="module-top">
+          <div class="title-with-tip">
+            <h2>Attendance Records (${filteredHistory.length})</h2>
+            ${renderInfoTip("Historical staff attendance log filterable by staff member, date, or status.")}
           </div>
-        </section>
-      `;
-    }
+          <div class="toolbar-group">
+            <input type="search" id="attSearchInput" class="toolbar-input" placeholder="Search date or name..." value="${searchQuery}" />
+            <select id="attHistoryStaffSel" class="toolbar-input" style="width:auto;">
+              <option value="ALL">All Staff</option>
+              ${staffList
+                .map(
+                  (s) =>
+                    `<option value="${s.id}" ${
+                      historyStaffFilter === s.id ? "selected" : ""
+                    }>${s.fullName}</option>`
+                )
+                .join("")}
+            </select>
+            <select id="attHistoryStatusSel" class="toolbar-input" style="width:auto;">
+              <option value="ALL">All Status</option>
+              ${ATTENDANCE_STATUSES.map(
+                (st) =>
+                  `<option value="${st}" ${
+                    historyStatusFilter === st ? "selected" : ""
+                  }>${st}</option>`
+              ).join("")}
+            </select>
+            <button type="button" id="attPrintBtn" class="btn btn-light btn-sm">Print</button>
+          </div>
+        </div>
 
-    container.innerHTML = `${subnavHtml}${kpiHtml}${bodyHtml}`;
+        <div class="table-scroll">
+          <table class="clean-table">
+            <thead>
+              <tr>
+                <th>Date</th><th>Staff</th><th>Status</th><th>Time In &ndash; Out</th><th>Remarks</th>
+              </tr>
+            </thead>
+            <tbody>${historyRowsHtml}</tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 5. REGISTERED STAFF DIRECTORY -->
+      <section class="module-card">
+        <div class="module-top">
+          <h2>Staff Directory (${staffList.length})</h2>
+        </div>
+        <div class="table-scroll">
+          <table class="clean-table">
+            <thead>
+              <tr>
+                <th>Staff</th><th>Position</th><th>Mobile</th><th>Salary Rate</th><th>Shift</th><th>Status</th><th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>${staffDirRows}</tbody>
+          </table>
+        </div>
+      </section>
+
+      ${staffModalHtml}
+      ${salaryModalHtml}
+      ${payModalHtml}
+    `;
   }
 
-  // ---------------- INPUT & FILTER EVENTS ----------------
+  function upsertAttendance(
+    staffId: string,
+    dateIso: string,
+    status: StaffAttendanceStatus,
+    timeIn: string,
+    timeOut: string,
+    remarks: string
+  ): void {
+    if (!ctx.state.staffAttendance) ctx.state.staffAttendance = [];
+    const existing = findAttendance(staffId, dateIso);
+    if (existing) {
+      existing.status = status;
+      existing.timeIn = timeIn;
+      existing.timeOut = timeOut;
+      existing.remarks = remarks;
+      existing.updatedAt = formatTimeNow();
+    } else {
+      ctx.state.staffAttendance.unshift({
+        id: `${staffId}_${dateIso}`,
+        staffMemberId: staffId,
+        attendanceDate: dateIso,
+        status,
+        timeIn,
+        timeOut,
+        remarks,
+        updatedAt: formatTimeNow(),
+      });
+    }
+  }
+
+  // ---------------- Input Events ----------------
   container?.addEventListener("input", (e) => {
-    const target = e.target as HTMLElement;
-    if (target.id === "staffSearchInput") {
-      staffSearch = (target as HTMLInputElement).value;
+    const target = e.target as HTMLInputElement;
+    if (target.id === "attSearchInput") {
+      searchQuery = target.value;
       render();
-      restoreInputFocus("staffSearchInput");
-    } else if (target.id === "taskSearchInput") {
-      taskSearch = (target as HTMLInputElement).value;
-      render();
-      restoreInputFocus("taskSearchInput");
-    } else if (target.id === "auditSearchInput") {
-      auditSearch = (target as HTMLInputElement).value;
-      render();
-      restoreInputFocus("auditSearchInput");
+      restoreInputFocus("attSearchInput");
+      return;
+    }
+
+    if (target.id === "stfModalMobile") {
+      const sanitized = sanitizePhMobileInput(target.value);
+      if (sanitized !== target.value) target.value = sanitized;
+      const check = validatePhMobileNumber(sanitized, true);
+      modalMobileError = !sanitized
+        ? ""
+        : check.valid
+        ? ""
+        : check.error || PH_MOBILE_ERROR_MESSAGE;
+      target.classList.toggle("input-error", Boolean(modalMobileError));
+      target.classList.toggle("input-valid", check.valid && Boolean(sanitized));
+      const errEl = document.getElementById("stfModalMobileError");
+      if (errEl) errEl.textContent = modalMobileError;
+      return;
+    }
+
+    // Auto-calculate Total Salary Earned when editing Rate or Units
+    if (target.id === "salRateInput" || target.id === "salUnitsInput") {
+      const rate = Number(
+        (document.getElementById("salRateInput") as HTMLInputElement | null)?.value ||
+          "0"
+      );
+      const units = Number(
+        (document.getElementById("salUnitsInput") as HTMLInputElement | null)?.value ||
+          "0"
+      );
+      const earnedEl = document.getElementById(
+        "salTotalEarnedInput"
+      ) as HTMLInputElement | null;
+      if (earnedEl && rate >= 0 && units >= 0) {
+        earnedEl.value = String(roundCurrency(rate * units));
+      }
+    }
+  });
+
+  container?.addEventListener("focusout", (e) => {
+    const target = e.target as HTMLInputElement;
+    if (target.id === "stfModalMobile") {
+      const check = validatePhMobileNumber(target.value, true);
+      if (check.valid && check.normalized) {
+        target.value = check.normalized;
+        modalMobileError = "";
+        target.classList.remove("input-error");
+        target.classList.add("input-valid");
+        const errEl = document.getElementById("stfModalMobileError");
+        if (errEl) errEl.textContent = "";
+      }
     }
   });
 
   container?.addEventListener("change", (e) => {
-    const target = e.target as HTMLElement;
-    if (target.id === "staffAvailFilter") {
-      availabilityFilter = (target as HTMLSelectElement)
-        .value as "ALL" | StaffAvailabilityStatus;
+    const target = e.target as HTMLInputElement | HTMLSelectElement;
+    if (target.id === "attDatePicker") {
+      selectedDate = target.value || getTodayIsoDate();
       render();
-    } else if (target.id === "staffSortSelect") {
-      sortMode = (target as HTMLSelectElement).value as StaffSortMode;
+    } else if (target.id === "attHistoryStaffSel") {
+      historyStaffFilter = target.value;
       render();
-    } else if (target.id === "taskStaffFilterSelect") {
-      taskStaffFilter = (target as HTMLSelectElement).value;
+    } else if (target.id === "attHistoryStatusSel") {
+      historyStatusFilter = target.value as "ALL" | StaffAttendanceStatus;
       render();
-    } else if (target.id === "taskStatusFilterSelect") {
-      taskStatusFilter = (target as HTMLSelectElement)
-        .value as "ALL" | StaffTaskStatus;
+    } else if (target.id === "salFilterPeriodSel") {
+      salaryPeriodFilter = target.value as "ALL" | StaffSalaryPeriod;
       render();
-    } else if (target.id === "auditTypeFilterSelect") {
-      auditTypeFilter = (target as HTMLSelectElement)
-        .value as "ALL" | AuditActionType;
+    } else if (target.id === "salFilterStatusSel") {
+      salaryStatusFilter = target.value as "ALL" | StaffSalaryStatus;
       render();
-    } else if (target.id === "auditActorFilterSelect") {
-      auditActorFilter = (target as HTMLSelectElement).value;
+    } else if (target.id === "salHistoryStaffSel") {
+      salaryHistoryStaffFilter = target.value;
       render();
+    } else if (target.id === "salStaffSelect") {
+      const chosen = ctx.state.staffMembers.find((s) => s.id === target.value);
+      if (chosen) {
+        const rateEl = document.getElementById("salRateInput") as HTMLInputElement | null;
+        const periodEl = document.getElementById("salPeriodSelect") as HTMLSelectElement | null;
+        const labelEl = document.getElementById("salPeriodLabelInput") as HTMLInputElement | null;
+        const unitsEl = document.getElementById("salUnitsInput") as HTMLInputElement | null;
+        const earnedEl = document.getElementById("salTotalEarnedInput") as HTMLInputElement | null;
+        const rate = chosen.salaryRate || 550;
+        const period = chosen.salaryPeriod || "Daily";
+        const units = Number(unitsEl?.value || "1") || 1;
+        if (rateEl) rateEl.value = String(rate);
+        if (periodEl) periodEl.value = period;
+        if (labelEl) labelEl.value = defaultPeriodLabel(period);
+        if (earnedEl) earnedEl.value = String(roundCurrency(rate * units));
+      }
+    } else if (target.id === "salPeriodSelect") {
+      const period = target.value as StaffSalaryPeriod;
+      const labelEl = document.getElementById("salPeriodLabelInput") as HTMLInputElement | null;
+      if (labelEl && !editingSalaryRecordId) {
+        labelEl.value = defaultPeriodLabel(period);
+      }
     }
   });
 
-  // ---------------- CLICK EVENTS ----------------
-  container?.addEventListener("click", (e) => {
+  // ---------------- Click Events ----------------
+  container?.addEventListener("click", async (e) => {
     const target = e.target as HTMLElement;
 
-    const tabBtn = target.closest("[data-staff-tab]") as HTMLElement | null;
-    if (tabBtn) {
-      activeTab = tabBtn.getAttribute("data-staff-tab") as StaffTabMode;
+    if (target.closest("#openAddStaffBtn")) {
+      editingStaffId = null;
+      modalMobileError = "";
+      staffModalOpen = true;
       render();
       return;
     }
 
-    if (target.id === "staffPrintReportBtn") {
-      const perf = computeStaffPerformance(
-        ctx.state.staffMembers || [],
-        ctx.state.staffTasks || [],
-        ctx.state.auditLogs || []
+    if (
+      target.closest("#staffCloseModalBtn") ||
+      target.closest("#staffCancelModalBtn") ||
+      target.id === "staffRegModal"
+    ) {
+      staffModalOpen = false;
+      editingStaffId = null;
+      modalMobileError = "";
+      render();
+      return;
+    }
+
+    if (target.closest("#openAddSalaryBtn")) {
+      editingSalaryRecordId = null;
+      preselectedSalaryStaffId = "";
+      salaryModalOpen = true;
+      render();
+      return;
+    }
+
+    const quickSalBtn = target.closest(
+      "[data-quick-salary-staff]"
+    ) as HTMLElement | null;
+    if (quickSalBtn) {
+      editingSalaryRecordId = null;
+      preselectedSalaryStaffId =
+        quickSalBtn.getAttribute("data-quick-salary-staff") || "";
+      salaryModalOpen = true;
+      render();
+      return;
+    }
+
+    const editSalBtn = target.closest("[data-edit-salary-id]") as HTMLElement | null;
+    if (editSalBtn) {
+      editingSalaryRecordId = editSalBtn.getAttribute("data-edit-salary-id");
+      salaryModalOpen = true;
+      render();
+      return;
+    }
+
+    if (
+      target.closest("#salCloseModalBtn") ||
+      target.closest("#salCancelModalBtn") ||
+      target.id === "salaryEditModal"
+    ) {
+      salaryModalOpen = false;
+      editingSalaryRecordId = null;
+      preselectedSalaryStaffId = "";
+      render();
+      return;
+    }
+
+    const paySalBtn = target.closest("[data-pay-salary-id]") as HTMLElement | null;
+    if (paySalBtn) {
+      paySalaryRecordId = paySalBtn.getAttribute("data-pay-salary-id");
+      render();
+      return;
+    }
+
+    if (
+      target.closest("#salPayCloseBtn") ||
+      target.closest("#salPayCancelBtn") ||
+      target.id === "salaryPayModal"
+    ) {
+      paySalaryRecordId = null;
+      render();
+      return;
+    }
+
+    const histBtn = target.closest(
+      "[data-view-sal-hist-staff]"
+    ) as HTMLElement | null;
+    if (histBtn) {
+      salaryHistoryStaffFilter =
+        histBtn.getAttribute("data-view-sal-hist-staff") || "ALL";
+      render();
+      document
+        .getElementById("staffSalaryHistorySection")
+        ?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+      return;
+    }
+
+    const editBtn = target.closest("[data-edit-staff-id]") as HTMLElement | null;
+    if (editBtn) {
+      editingStaffId = editBtn.getAttribute("data-edit-staff-id");
+      modalMobileError = "";
+      staffModalOpen = true;
+      render();
+      return;
+    }
+
+    const delBtn = target.closest("[data-del-staff-id]") as HTMLElement | null;
+    if (delBtn) {
+      const id = delBtn.getAttribute("data-del-staff-id") || "";
+      const stf = ctx.state.staffMembers.find((s) => s.id === id);
+      if (!stf) return;
+
+      const ok = await ctx.confirmAction({
+        title: "Delete Staff Record",
+        message: `Are you sure you want to remove "${stf.fullName}" and their attendance records?`,
+        confirmLabel: "Delete",
+        tone: "danger",
+      });
+      if (!ok) return;
+
+      ctx.state.staffMembers = ctx.state.staffMembers.filter((s) => s.id !== id);
+      ctx.state.staffAttendance = (ctx.state.staffAttendance || []).filter(
+        (a) => a.staffMemberId !== id
       );
-      appendAuditLog(
-        ctx.state,
-        "Staff Monitoring",
-        "Printed Staff Monitoring & Immutable Audit Trail Report.",
-        { actionType: "staff_admin" }
+      ctx.state.staffSalaryRecords = (ctx.state.staffSalaryRecords || []).filter(
+        (r) => r.staffMemberId !== id
+      );
+      ctx.state.staffSalaryPayments = (ctx.state.staffSalaryPayments || []).filter(
+        (p) => p.staffMemberId !== id
       );
       ctx.refreshAll();
-      ctx.printHtml(
-        buildPrintableStaffMonitoringReportHtml(
-          perf,
-          ctx.state.staffTasks || [],
-          ctx.state.auditLogs || []
-        )
+      ctx.showToast(`Removed "${stf.fullName}".`);
+      return;
+    }
+
+    // Mark single staff attendance
+    const saveAttBtn = target.closest("[data-save-att-id]") as HTMLElement | null;
+    if (saveAttBtn) {
+      const staffId = saveAttBtn.getAttribute("data-save-att-id") || "";
+      const stf = ctx.state.staffMembers.find((s) => s.id === staffId);
+      if (!stf) return;
+
+      const statusSel = container.querySelector<HTMLSelectElement>(
+        `[data-att-status="${staffId}"]`
       );
-      return;
-    }
-
-    if (target.id === "staffCancelEditBtn") {
-      editingStaffId = null;
-      render();
-      return;
-    }
-
-    // Staff availability quick toggle
-    const availBtn = target.closest("[data-staff-avail]") as HTMLElement | null;
-    if (availBtn) {
-      const staffId = availBtn.getAttribute("data-staff-avail");
-      const val = availBtn.getAttribute(
-        "data-avail-val"
-      ) as StaffAvailabilityStatus;
-      const staff = (ctx.state.staffMembers || []).find((s) => s.id === staffId);
-      if (staff && val) {
-        staff.availabilityStatus = val;
-        appendAuditLog(
-          ctx.state,
-          "Staff Monitoring",
-          `Updated ${staff.fullName} (${staff.staffCode}) availability status to "${val}".`,
-          { actionType: "staff_admin", staffMemberId: staff.id }
-        );
-        ctx.refreshAll();
-        ctx.showToast(`${staff.fullName} marked as ${val}.`);
-      }
-      return;
-    }
-
-    const editBtn = target.closest("[data-staff-edit]") as HTMLElement | null;
-    if (editBtn) {
-      editingStaffId = editBtn.getAttribute("data-staff-edit");
-      render();
-      window.scrollTo({ top: 0, behavior: "smooth" });
-      return;
-    }
-
-    const toggleStatusBtn = target.closest(
-      "[data-staff-toggle-status]"
-    ) as HTMLElement | null;
-    if (toggleStatusBtn) {
-      const staffId = toggleStatusBtn.getAttribute("data-staff-toggle-status");
-      const staff = (ctx.state.staffMembers || []).find((s) => s.id === staffId);
-      if (staff) {
-        staff.accountStatus =
-          staff.accountStatus === "Active" ? "Inactive" : "Active";
-        appendAuditLog(
-          ctx.state,
-          "Staff Monitoring",
-          `Set ${staff.fullName} (${staff.staffCode}) account status to ${staff.accountStatus}.`,
-          { actionType: "staff_admin", staffMemberId: staff.id }
-        );
-        ctx.refreshAll();
-        ctx.showToast(
-          `${staff.fullName}'s account is now ${staff.accountStatus}.`
-        );
-      }
-      return;
-    }
-
-    const deleteStaffBtn = target.closest(
-      "[data-staff-delete]"
-    ) as HTMLElement | null;
-    if (deleteStaffBtn) {
-      const staffId = deleteStaffBtn.getAttribute("data-staff-delete");
-      const idx = (ctx.state.staffMembers || []).findIndex(
-        (s) => s.id === staffId
+      const inEl = container.querySelector<HTMLInputElement>(
+        `[data-att-in="${staffId}"]`
       );
-      if (idx >= 0) {
-        const removed = ctx.state.staffMembers[idx];
-        ctx.state.staffMembers.splice(idx, 1);
-        ctx.state.staffTasks = (ctx.state.staffTasks || []).filter(
-          (t) => t.staffMemberId !== removed.id
-        );
-        if (editingStaffId === removed.id) editingStaffId = null;
-        appendAuditLog(
-          ctx.state,
-          "Staff Monitoring",
-          `Removed staff profile ${removed.fullName} (${removed.staffCode}).`,
-          { actionType: "staff_admin" }
-        );
-        ctx.refreshAll();
-        ctx.showToast(`Removed ${removed.fullName} from Staff Directory.`);
-      }
+      const outEl = container.querySelector<HTMLInputElement>(
+        `[data-att-out="${staffId}"]`
+      );
+      const remEl = container.querySelector<HTMLInputElement>(
+        `[data-att-remarks="${staffId}"]`
+      );
+
+      const status = (statusSel?.value || "Present") as StaffAttendanceStatus;
+      const confirmed = await ctx.confirmAction({
+        title: "Save Attendance",
+        message: `Record ${stf.fullName} as "${status}" on ${selectedDate}?`,
+        confirmLabel: "Confirm",
+      });
+      if (!confirmed) return;
+
+      upsertAttendance(
+        staffId,
+        selectedDate,
+        status,
+        inEl?.value || "",
+        outEl?.value || "",
+        remEl?.value.trim() || ""
+      );
+      ctx.refreshAll();
+      ctx.showToast(`Attendance saved for ${stf.fullName} (${status}).`);
       return;
     }
 
-    // Task status progression
-    const taskStatusBtn = target.closest(
-      "[data-task-status]"
-    ) as HTMLElement | null;
-    if (taskStatusBtn) {
-      const taskId = taskStatusBtn.getAttribute("data-task-status");
-      const nextStatus = taskStatusBtn.getAttribute(
-        "data-next-status"
-      ) as StaffTaskStatus;
-      const task = (ctx.state.staffTasks || []).find((t) => t.id === taskId);
-      if (task && nextStatus) {
-        task.status = nextStatus;
-        task.completedAt =
-          nextStatus === "Completed" ? formatLogbookDateNow() : undefined;
-        const staffName =
-          (ctx.state.staffMembers || []).find((s) => s.id === task.staffMemberId)
-            ?.fullName || "Staff";
+    // Save All Attendance for Selected Date
+    if (target.closest("#attSaveAllBtn")) {
+      const activeStaff = ctx.state.staffMembers.filter(
+        (s) => s.accountStatus === "Active"
+      );
+      if (activeStaff.length === 0) return;
 
-        appendAuditLog(
-          ctx.state,
-          "Staff Tasks",
-          `Updated task ${task.taskCode} ("${task.title}", assigned to ${staffName}) to ${nextStatus}.`,
-          {
-            actionType: "task_update",
-            staffMemberId: task.staffMemberId,
-            relatedOrderId: task.linkedOrderId,
-            relatedTaskId: task.id,
-          }
+      const confirmed = await ctx.confirmAction({
+        title: "Save Daily Attendance",
+        message: `Save attendance records for all ${activeStaff.length} active staff member(s) on ${selectedDate}?`,
+        confirmLabel: "Save All",
+      });
+      if (!confirmed) return;
+
+      activeStaff.forEach((stf) => {
+        const statusSel = container.querySelector<HTMLSelectElement>(
+          `[data-att-status="${stf.id}"]`
         );
-
-        if (nextStatus === "Completed") {
-          pushNotification(ctx.state, {
-            title: `Staff Task Completed — ${task.taskCode}`,
-            message: `${staffName} completed "${task.title}"${
-              task.linkedOrderId ? ` for Order #${task.linkedOrderId}` : ""
-            }.`,
-            category: "Fulfillment",
-            severity: "success",
-            targetPage: "staff-monitoring",
-            linkedOrderId: task.linkedOrderId,
-          });
-        }
-        ctx.refreshAll();
-        ctx.showToast(`Task ${task.taskCode} marked as ${nextStatus}.`);
-      }
-      return;
-    }
-
-    const deleteTaskBtn = target.closest(
-      "[data-task-delete]"
-    ) as HTMLElement | null;
-    if (deleteTaskBtn) {
-      const taskId = deleteTaskBtn.getAttribute("data-task-delete");
-      const idx = (ctx.state.staffTasks || []).findIndex((t) => t.id === taskId);
-      if (idx >= 0) {
-        const removed = ctx.state.staffTasks[idx];
-        ctx.state.staffTasks.splice(idx, 1);
-        appendAuditLog(
-          ctx.state,
-          "Staff Tasks",
-          `Deleted task ${removed.taskCode} ("${removed.title}").`,
-          { actionType: "task_update", staffMemberId: removed.staffMemberId }
+        const inEl = container.querySelector<HTMLInputElement>(
+          `[data-att-in="${stf.id}"]`
         );
-        ctx.refreshAll();
-        ctx.showToast(`Deleted task ${removed.taskCode}.`);
-      }
+        const outEl = container.querySelector<HTMLInputElement>(
+          `[data-att-out="${stf.id}"]`
+        );
+        const remEl = container.querySelector<HTMLInputElement>(
+          `[data-att-remarks="${stf.id}"]`
+        );
+        upsertAttendance(
+          stf.id,
+          selectedDate,
+          (statusSel?.value || "Present") as StaffAttendanceStatus,
+          inEl?.value || "",
+          outEl?.value || "",
+          remEl?.value.trim() || ""
+        );
+      });
+      ctx.refreshAll();
+      ctx.showToast(`Attendance saved for ${activeStaff.length} staff member(s).`);
       return;
     }
 
-    const jumpOrderBtn = target.closest(
-      "[data-task-jump-order]"
-    ) as HTMLElement | null;
-    if (jumpOrderBtn) {
-      const oid = jumpOrderBtn.getAttribute("data-task-jump-order") || undefined;
-      ctx.navigateTo("workflow", oid);
+    // Print Salary Report
+    if (target.closest("#salPrintBtn")) {
+      const map = new Map(ctx.state.staffMembers.map((s) => [s.id, s]));
+      const rows = (ctx.state.staffSalaryRecords || [])
+        .map((r) => {
+          const stf = map.get(r.staffMemberId);
+          return `<tr>
+            <td>${stf?.fullName || r.staffMemberId}</td>
+            <td>${r.salaryPeriod} (${r.periodLabel})</td>
+            <td>${formatPeso(r.salaryRate, true)}</td>
+            <td>${formatPeso(r.totalEarned, true)}</td>
+            <td>${formatPeso(r.amountPaid, true)}</td>
+            <td>${formatPeso(r.remainingBalance, true)}</td>
+            <td>${r.lastPaymentDate || "—"}</td>
+            <td>${r.status}</td>
+          </tr>`;
+        })
+        .join("");
+      ctx.printHtml(`
+        <div class="print-box">
+          <div class="print-header">
+            <h2>JM MAKER SPORTSWEAR &mdash; STAFF SALARY REPORT</h2>
+            <p>Generated: ${new Date().toLocaleString()}</p>
+          </div>
+          <table class="print-table">
+            <thead>
+              <tr><th>Staff</th><th>Period</th><th>Rate</th><th>Earned</th><th>Paid</th><th>Remaining</th><th>Last Paid</th><th>Status</th></tr>
+            </thead>
+            <tbody>${rows || '<tr><td colspan="8">No salary records.</td></tr>'}</tbody>
+          </table>
+        </div>
+      `);
       return;
     }
 
-    if (target.closest("[data-task-jump-inv]")) {
-      ctx.navigateTo("inventory");
+    // Print Attendance Report
+    if (target.closest("#attPrintBtn")) {
+      const map = new Map(ctx.state.staffMembers.map((s) => [s.id, s]));
+      const rows = (ctx.state.staffAttendance || [])
+        .map((a) => {
+          const stf = map.get(a.staffMemberId);
+          return `<tr>
+            <td>${a.attendanceDate}</td>
+            <td>${stf?.fullName || a.staffMemberId}</td>
+            <td>${stf?.positionTitle || "—"}</td>
+            <td>${a.status}</td>
+            <td>${a.timeIn || "—"} – ${a.timeOut || "—"}</td>
+            <td>${a.remarks || "—"}</td>
+          </tr>`;
+        })
+        .join("");
+      ctx.printHtml(`
+        <div class="print-box">
+          <div class="print-header">
+            <h2>JM MAKER SPORTSWEAR &mdash; STAFF ATTENDANCE REPORT</h2>
+            <p>Generated: ${new Date().toLocaleString()}</p>
+          </div>
+          <table class="print-table">
+            <thead>
+              <tr><th>Date</th><th>Staff Name</th><th>Position</th><th>Status</th><th>Time In / Out</th><th>Remarks</th></tr>
+            </thead>
+            <tbody>${rows || '<tr><td colspan="6">No attendance records.</td></tr>'}</tbody>
+          </table>
+        </div>
+      `);
     }
   });
 
-  // ---------------- FORM SUBMISSIONS ----------------
-  container?.addEventListener("submit", (e) => {
+  // ---------------- Submit Events ----------------
+  container?.addEventListener("submit", async (e) => {
     const form = e.target as HTMLFormElement;
 
-    if (form.id === "staffMemberForm") {
+    // 1. Add / Edit Staff Modal Submit
+    if (form.id === "staffModalForm") {
       e.preventDefault();
-      if (!isOwnerManager(getOwnerSession())) {
-        ctx.showToast("Only the Owner/Manager can modify staff records.");
-        return;
-      }
 
-      const fullName = (
-        document.getElementById("stfFullName") as HTMLInputElement
-      ).value.trim();
-      const positionTitle = (
-        document.getElementById("stfPosition") as HTMLInputElement
-      ).value.trim();
-      const roleLevel = (
-        document.getElementById("stfRoleLevel") as HTMLSelectElement
-      ).value as StaffRoleLevel;
-      const availabilityStatus = (
-        document.getElementById("stfAvailability") as HTMLSelectElement
-      ).value as StaffAvailabilityStatus;
-      const contactNumber = (
-        document.getElementById("stfContact") as HTMLInputElement
-      ).value.trim();
+      const fullName =
+        (document.getElementById("stfModalName") as HTMLInputElement | null)?.value.trim() ||
+        "";
+      const positionTitle =
+        (document.getElementById("stfModalPosition") as HTMLInputElement | null)?.value.trim() ||
+        "";
+      const mobileRaw =
+        (document.getElementById("stfModalMobile") as HTMLInputElement | null)?.value.trim() ||
+        "";
       const shiftSchedule =
-        (
-          document.getElementById("stfShift") as HTMLInputElement
-        ).value.trim() || "Mon–Sat 8:00 AM – 5:00 PM";
-      const email = (
-        document.getElementById("stfEmail") as HTMLInputElement
-      ).value
-        .trim()
-        .toLowerCase();
-      const loginPassword = (
-        document.getElementById("stfPassword") as HTMLInputElement
-      ).value;
+        (document.getElementById("stfModalShift") as HTMLInputElement | null)?.value.trim() ||
+        "Mon–Sat 8:00 AM – 5:00 PM";
+      const salaryRate = Math.max(
+        0,
+        roundCurrency(
+          Number(
+            (document.getElementById("stfModalSalaryRate") as HTMLInputElement | null)
+              ?.value || "0"
+          )
+        )
+      );
+      const salaryPeriod = (
+        (document.getElementById("stfModalSalaryPeriod") as HTMLSelectElement | null)
+          ?.value || "Daily"
+      ) as StaffSalaryPeriod;
+      const accountStatus = (
+        (document.getElementById("stfModalStatus") as HTMLSelectElement | null)
+          ?.value || "Active"
+      ) as "Active" | "Inactive";
 
-      if (fullName.length < 2) {
-        ctx.showToast("Please enter the staff member's full name (min. 2 characters).");
-        return;
-      }
-      if (positionTitle.length < 2) {
-        ctx.showToast("Please enter the staff member's position or responsibility.");
-        return;
-      }
-      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-        ctx.showToast("Please enter a valid email address or leave it blank.");
-        return;
-      }
-      if (loginPassword && loginPassword.length < 6) {
-        ctx.showToast("Staff login password must be at least 6 characters.");
+      if (!fullName || !positionTitle) {
+        ctx.showToast("Please enter staff full name and position.");
         return;
       }
 
-      const permissions = {
-        canManagePOS: Boolean(
-          (document.getElementById("permPosChk") as HTMLInputElement)?.checked
-        ),
-        canManageOrders: Boolean(
-          (document.getElementById("permOrdersChk") as HTMLInputElement)?.checked
-        ),
-        canManageInventory: Boolean(
-          (document.getElementById("permInvChk") as HTMLInputElement)?.checked
-        ),
-        canVerifyPayments: Boolean(
-          (document.getElementById("permPayChk") as HTMLInputElement)?.checked
-        ),
-        canViewReports: Boolean(
-          (document.getElementById("permRepChk") as HTMLInputElement)?.checked
-        ),
-      };
+      const phoneCheck = validatePhMobileNumber(mobileRaw, true);
+      if (!phoneCheck.valid) {
+        modalMobileError = phoneCheck.error || PH_MOBILE_ERROR_MESSAGE;
+        render();
+        ctx.showToast(modalMobileError);
+        return;
+      }
+      modalMobileError = "";
 
-      if (!Array.isArray(ctx.state.staffMembers)) ctx.state.staffMembers = [];
+      const confirmed = await ctx.confirmAction({
+        title: editingStaffId ? "Update Staff Member" : "Register Staff Member",
+        message: editingStaffId
+          ? `Save changes for "${fullName}" (${positionTitle})?`
+          : `Register "${fullName}" (${positionTitle}) in Staff Monitoring?`,
+        confirmLabel: "Confirm",
+      });
+      if (!confirmed) return;
 
       if (editingStaffId) {
         const existing = ctx.state.staffMembers.find(
@@ -1178,138 +1361,317 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
         if (existing) {
           existing.fullName = fullName;
           existing.positionTitle = positionTitle;
-          existing.roleLevel = roleLevel;
-          existing.availabilityStatus = availabilityStatus;
-          existing.contactNumber = contactNumber;
+          existing.contactNumber = phoneCheck.normalized;
           existing.shiftSchedule = shiftSchedule;
-          existing.email = email || undefined;
-          existing.loginPassword = loginPassword || undefined;
-          existing.permissions = permissions;
-          appendAuditLog(
-            ctx.state,
-            "Staff Monitoring",
-            `Updated staff profile & permissions for ${fullName} (${existing.staffCode}).`,
-            { actionType: "staff_admin", staffMemberId: existing.id }
-          );
-          editingStaffId = null;
-          ctx.refreshAll();
-          ctx.showToast(`Updated profile & permissions for ${fullName}.`);
+          existing.salaryRate = salaryRate;
+          existing.salaryPeriod = salaryPeriod;
+          existing.accountStatus = accountStatus;
         }
-      } else {
-        const staffCode = generateNextStaffCode(ctx.state.staffMembers);
-        const newStaff: StaffMember = {
-          id: staffCode,
-          staffCode,
-          fullName,
-          email: email || undefined,
-          loginPassword: loginPassword || undefined,
-          contactNumber,
-          positionTitle,
-          roleLevel,
-          availabilityStatus,
-          accountStatus: "Active",
-          shiftSchedule,
-          permissions,
-          createdAt: formatTimeNow(),
-        };
-        ctx.state.staffMembers.push(newStaff);
-        appendAuditLog(
-          ctx.state,
-          "Staff Monitoring",
-          `Registered staff member ${fullName} (${staffCode}, ${positionTitle}) with permissions: ${
-            formatPermissionLabels(permissions).join(", ") || "View Only"
-          }.`,
-          { actionType: "staff_admin", staffMemberId: newStaff.id }
-        );
+        staffModalOpen = false;
+        editingStaffId = null;
         ctx.refreshAll();
-        ctx.showToast(`Added ${fullName} (${staffCode}) to Staff Directory.`);
+        ctx.showToast(`Updated staff member "${fullName}".`);
+        return;
       }
+
+      const code = generateNextStaffCode(ctx.state.staffMembers);
+      const newStaff: StaffMember = {
+        id: code,
+        staffCode: code,
+        fullName,
+        contactNumber: phoneCheck.normalized,
+        positionTitle,
+        roleLevel: "staff",
+        availabilityStatus: "On Duty",
+        accountStatus,
+        shiftSchedule,
+        salaryRate,
+        salaryPeriod,
+        permissions: {
+          canManagePOS: false,
+          canManageOrders: false,
+          canManageInventory: false,
+          canVerifyPayments: false,
+          canViewReports: false,
+        },
+        createdAt: getTodayIsoDate(),
+      };
+
+      ctx.state.staffMembers.push(newStaff);
+      staffModalOpen = false;
+      editingStaffId = null;
+      ctx.refreshAll();
+      ctx.showToast(`Registered "${fullName}" (${code}).`);
       return;
     }
 
-    if (form.id === "staffTaskForm") {
+    // 2. Add / Edit Salary Record Modal Submit
+    if (form.id === "salaryRecordForm") {
       e.preventDefault();
-      const staffMemberId = (
-        document.getElementById("tskStaffSelect") as HTMLSelectElement
-      )?.value;
-      const title = (
-        document.getElementById("tskTitleInput") as HTMLInputElement
-      )?.value.trim();
-      const taskType = (
-        document.getElementById("tskTypeSelect") as HTMLSelectElement
-      )?.value as StaffTaskType;
-      const priority = (
-        document.getElementById("tskPrioritySelect") as HTMLSelectElement
-      )?.value as StaffTaskPriority;
-      const linkedOrderId =
-        (document.getElementById("tskOrderSelect") as HTMLSelectElement)?.value ||
-        undefined;
-      const linkedInventoryItemId =
-        (document.getElementById("tskInvSelect") as HTMLSelectElement)?.value ||
-        undefined;
-      const dueDate =
-        (document.getElementById("tskDueDateInput") as HTMLInputElement)?.value ||
-        undefined;
-      const description =
-        (document.getElementById("tskDescInput") as HTMLInputElement)?.value.trim() ||
+      if (!ctx.state.staffSalaryRecords) ctx.state.staffSalaryRecords = [];
+
+      const staffId =
+        editingSalaryRecordId
+          ? ctx.state.staffSalaryRecords.find(
+              (r) => r.id === editingSalaryRecordId
+            )?.staffMemberId || ""
+          : (document.getElementById("salStaffSelect") as HTMLSelectElement | null)
+              ?.value || "";
+      const period = (
+        (document.getElementById("salPeriodSelect") as HTMLSelectElement | null)
+          ?.value || "Daily"
+      ) as StaffSalaryPeriod;
+      const periodLabel =
+        (document.getElementById("salPeriodLabelInput") as HTMLInputElement | null)
+          ?.value.trim() || defaultPeriodLabel(period);
+      const salaryRate = Math.max(
+        0,
+        roundCurrency(
+          Number(
+            (document.getElementById("salRateInput") as HTMLInputElement | null)
+              ?.value || "0"
+          )
+        )
+      );
+      const unitsWorked = Math.max(
+        0.5,
+        Number(
+          (document.getElementById("salUnitsInput") as HTMLInputElement | null)
+            ?.value || "1"
+        ) || 1
+      );
+      const totalEarned = Math.max(
+        0,
+        roundCurrency(
+          Number(
+            (document.getElementById("salTotalEarnedInput") as HTMLInputElement | null)
+              ?.value || "0"
+          )
+        )
+      );
+      const notes =
+        (document.getElementById("salNotesInput") as HTMLInputElement | null)?.value.trim() ||
         "";
 
-      if (!staffMemberId) {
-        ctx.showToast("Please select a staff member for this task.");
+      const stf = ctx.state.staffMembers.find((s) => s.id === staffId);
+      if (!stf) {
+        ctx.showToast("Please select a valid staff member.");
         return;
       }
-      if (!title || title.length < 2) {
-        ctx.showToast("Please enter a descriptive task title (min. 2 characters).");
+      if (totalEarned <= 0) {
+        ctx.showToast("Total salary earned must be greater than \u20B10.");
         return;
       }
 
-      if (!Array.isArray(ctx.state.staffTasks)) ctx.state.staffTasks = [];
-      const taskCode = generateNextTaskCode(ctx.state.staffTasks);
-      const staffName =
-        (ctx.state.staffMembers || []).find((s) => s.id === staffMemberId)
-          ?.fullName || staffMemberId;
+      if (editingSalaryRecordId) {
+        const existing = ctx.state.staffSalaryRecords.find(
+          (r) => r.id === editingSalaryRecordId
+        );
+        if (!existing) return;
+        if (totalEarned < existing.amountPaid) {
+          ctx.showToast(
+            `Total salary earned cannot be lower than already recorded payments (${formatPeso(
+              existing.amountPaid,
+              true
+            )}).`
+          );
+          return;
+        }
 
-      const newTask: StaffTask = {
-        id: taskCode,
-        taskCode,
-        staffMemberId,
-        linkedOrderId,
-        linkedInventoryItemId,
-        title,
-        description,
-        taskType,
-        priority,
-        status: "Pending",
-        dueDate,
-        createdAt: formatTimeNow(),
+        const ok = await ctx.confirmAction({
+          title: "Update Salary Record",
+          message: `Save updated ${period} salary (${formatPeso(
+            totalEarned,
+            true
+          )}) for ${stf.fullName}?`,
+          confirmLabel: "Confirm",
+        });
+        if (!ok) return;
+
+        const prevEarned = existing.totalEarned;
+        existing.salaryRate = salaryRate;
+        existing.salaryPeriod = period;
+        existing.periodLabel = periodLabel;
+        existing.unitsWorked = unitsWorked;
+        existing.totalEarned = totalEarned;
+        existing.notes = notes;
+        existing.updatedAt = formatLogbookDateNow();
+        recalcSalaryRecordFromPayments(existing);
+
+        stf.salaryRate = salaryRate;
+        stf.salaryPeriod = period;
+
+        appendAuditLog(
+          ctx.state,
+          "Staff Salary",
+          `Updated salary record ${existing.id} for ${stf.fullName} (${formatPeso(
+            prevEarned,
+            true
+          )} -> ${formatPeso(totalEarned, true)}).`,
+          {
+            actionType: "staff_admin",
+            staffMemberId: stf.id,
+            recordAffected: existing.id,
+            previousValue: formatPeso(prevEarned, true),
+            updatedValue: formatPeso(totalEarned, true),
+          }
+        );
+
+        salaryModalOpen = false;
+        editingSalaryRecordId = null;
+        ctx.refreshAll();
+        ctx.showToast(`Salary record updated for ${stf.fullName}.`);
+        return;
+      }
+
+      const ok = await ctx.confirmAction({
+        title: "Add Salary Record",
+        message: `Create ${period} salary record of ${formatPeso(
+          totalEarned,
+          true
+        )} for ${stf.fullName} (${periodLabel})?`,
+        confirmLabel: "Confirm",
+      });
+      if (!ok) return;
+
+      const newRec: StaffSalaryRecord = {
+        id: generateNextSalaryRecordId(ctx.state.staffSalaryRecords),
+        staffMemberId: stf.id,
+        salaryRate,
+        salaryPeriod: period,
+        periodLabel,
+        unitsWorked,
+        totalEarned,
+        amountPaid: 0,
+        remainingBalance: totalEarned,
+        status: "Unpaid",
+        notes,
+        updatedAt: formatLogbookDateNow(),
       };
-      ctx.state.staffTasks.unshift(newTask);
+      ctx.state.staffSalaryRecords.unshift(newRec);
+      stf.salaryRate = salaryRate;
+      stf.salaryPeriod = period;
 
       appendAuditLog(
         ctx.state,
-        "Staff Tasks",
-        `Assigned task ${taskCode} ("${title}") to ${staffName}${
-          linkedOrderId ? ` for Order #${linkedOrderId}` : ""
-        }.`,
+        "Staff Salary",
+        `Created ${period} salary record ${newRec.id} for ${stf.fullName} (${formatPeso(
+          totalEarned,
+          true
+        )}).`,
         {
-          actionType: "task_update",
-          staffMemberId,
-          relatedOrderId: linkedOrderId,
-          relatedTaskId: newTask.id,
+          actionType: "staff_admin",
+          staffMemberId: stf.id,
+          recordAffected: newRec.id,
         }
       );
 
-      pushNotification(ctx.state, {
-        title: `New Staff Task Assigned — ${taskCode}`,
-        message: `Assigned "${title}" (${priority}) to ${staffName}.`,
-        category: "Store",
-        severity: priority === "Urgent" ? "urgent" : "info",
-        targetPage: "staff-monitoring",
-        linkedOrderId,
-      });
-
+      salaryModalOpen = false;
+      preselectedSalaryStaffId = "";
       ctx.refreshAll();
-      ctx.showToast(`Assigned ${taskCode} to ${staffName}.`);
+      ctx.showToast(`Salary record added for ${stf.fullName}.`);
+      return;
+    }
+
+    // 3. Record Salary Payment Modal Submit
+    if (form.id === "salaryPaymentForm") {
+      e.preventDefault();
+      if (!paySalaryRecordId) return;
+      const rec = (ctx.state.staffSalaryRecords || []).find(
+        (r) => r.id === paySalaryRecordId
+      );
+      if (!rec) return;
+
+      const stf = ctx.state.staffMembers.find((s) => s.id === rec.staffMemberId);
+      const amount = roundCurrency(
+        Number(
+          (document.getElementById("salPayAmountInput") as HTMLInputElement | null)
+            ?.value || "0"
+        )
+      );
+      const paymentDate =
+        (document.getElementById("salPayDateInput") as HTMLInputElement | null)
+          ?.value || getTodayIsoDate();
+      const paymentMethod = (
+        (document.getElementById("salPayMethodSelect") as HTMLSelectElement | null)
+          ?.value || "Cash"
+      ) as PaymentMethod;
+      const notes =
+        (document.getElementById("salPayNotesInput") as HTMLInputElement | null)?.value.trim() ||
+        "";
+
+      if (amount <= 0) {
+        ctx.showToast("Payment amount must be greater than \u20B10.");
+        return;
+      }
+      if (amount > rec.remainingBalance) {
+        ctx.showToast(
+          `Payment cannot exceed remaining salary balance (${formatPeso(
+            rec.remainingBalance,
+            true
+          )}).`
+        );
+        return;
+      }
+
+      const confirmed = await ctx.confirmAction({
+        title: "Confirm Salary Payment",
+        message: `Are you sure you want to record a ${paymentMethod} salary payment of ${formatPeso(
+          amount,
+          true
+        )} for ${stf?.fullName || rec.staffMemberId} (${rec.salaryPeriod} — ${
+          rec.periodLabel
+        })?`,
+        confirmLabel: "Confirm",
+      });
+      if (!confirmed) return;
+
+      if (!ctx.state.staffSalaryPayments) ctx.state.staffSalaryPayments = [];
+      const nextPaid = roundCurrency(rec.amountPaid + amount);
+      const remainingAfter = computeRemainingSalary(rec.totalEarned, nextPaid);
+
+      const payment: StaffSalaryPayment = {
+        id: generateNextSalaryPaymentId(ctx.state.staffSalaryPayments),
+        salaryRecordId: rec.id,
+        staffMemberId: rec.staffMemberId,
+        salaryPeriod: rec.salaryPeriod,
+        periodLabel: rec.periodLabel,
+        amountPaid: amount,
+        remainingAfter,
+        paymentDate,
+        paymentMethod,
+        notes,
+        recordedAt: formatLogbookDateNow(),
+      };
+
+      ctx.state.staffSalaryPayments.unshift(payment);
+      rec.lastPaymentDate = paymentDate;
+      rec.updatedAt = formatLogbookDateNow();
+      recalcSalaryRecordFromPayments(rec);
+
+      appendAuditLog(
+        ctx.state,
+        "Staff Salary",
+        `Recorded ${paymentMethod} salary payment ${payment.id} of ${formatPeso(
+          amount,
+          true
+        )} for ${stf?.fullName || rec.staffMemberId}. Status: ${rec.status}.`,
+        {
+          actionType: "payment",
+          staffMemberId: rec.staffMemberId,
+          recordAffected: rec.id,
+          updatedValue: `Paid ${formatPeso(rec.amountPaid, true)} / Remaining ${formatPeso(
+            rec.remainingBalance,
+            true
+          )} (${rec.status})`,
+        }
+      );
+
+      paySalaryRecordId = null;
+      ctx.refreshAll();
+      ctx.showToast(
+        `Recorded ${formatPeso(amount, true)} salary payment (${rec.status}).`
+      );
     }
   });
 

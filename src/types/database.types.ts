@@ -36,6 +36,9 @@ export type OwnerProfileRow = {
   avatar_accessory: "none" | "grin" | "glasses" | "shades" | "mic";
   store_payment_link: string | null;
   store_payment_link_label: string;
+  mobile_number?: string | null;
+  preferred_2fa_method?: "gmail" | "mobile";
+  two_factor_enabled?: boolean;
   last_backup_at: string | null;
   created_at: string;
   updated_at: string;
@@ -79,6 +82,7 @@ export type CustomOrderRow = {
     | "Released"
     | "Cancelled";
   specs_verified: boolean;
+  fulfillment_edit_history?: Json;
   assigned_staff_id: string | null;
   jersey_template_url: string | null;
   jersey_template_name: string | null;
@@ -297,6 +301,8 @@ export type StaffMemberRow = {
   availability_status: "On Duty" | "Off Duty" | "On Leave";
   account_status: "Active" | "Inactive";
   shift_schedule: string;
+  salary_rate?: number;
+  salary_period?: "Daily" | "Weekly" | "Monthly";
   perm_pos: boolean;
   perm_orders: boolean;
   perm_inventory: boolean;
@@ -305,6 +311,55 @@ export type StaffMemberRow = {
   last_login_at: string | null;
   created_at: string;
   updated_at: string;
+};
+
+export type StaffAttendanceRow = {
+  id: string;
+  owner_id: string;
+  staff_member_id: string;
+  attendance_date: string;
+  status: "Present" | "Late" | "Half Day" | "Absent" | "On Leave";
+  time_in: string;
+  time_out: string;
+  remarks: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type StaffSalaryRecordRow = {
+  id: string;
+  owner_id: string;
+  staff_member_id: string;
+  record_code: string;
+  salary_rate: number;
+  salary_period: "Daily" | "Weekly" | "Monthly";
+  period_label: string;
+  units_worked: number;
+  total_earned: number;
+  amount_paid: number;
+  remaining_balance: number;
+  status: "Paid" | "Partially Paid" | "Unpaid";
+  last_payment_date: string | null;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type StaffSalaryPaymentRow = {
+  id: string;
+  owner_id: string;
+  salary_record_id: string;
+  staff_member_id: string;
+  payment_code: string;
+  salary_period: "Daily" | "Weekly" | "Monthly";
+  period_label: string;
+  amount_paid: number;
+  remaining_after: number;
+  payment_date: string;
+  payment_method: "Cash" | "GCash" | "Bank Transfer" | "Maya";
+  notes: string;
+  recorded_at: string;
+  created_at: string;
 };
 
 export type StaffTaskRow = {
@@ -464,6 +519,34 @@ export type Database = {
         Update: Partial<StaffMemberRow>;
         Relationships: [];
       };
+      staff_attendance: {
+        Row: StaffAttendanceRow;
+        Insert: Omit<StaffAttendanceRow, "id" | "created_at" | "updated_at"> & {
+          id?: string;
+        };
+        Update: Partial<StaffAttendanceRow>;
+        Relationships: [];
+      };
+      staff_salary_records: {
+        Row: StaffSalaryRecordRow;
+        Insert: Omit<StaffSalaryRecordRow, "id" | "created_at" | "updated_at"> & {
+          id?: string;
+        };
+        Update: Partial<StaffSalaryRecordRow>;
+        Relationships: [];
+      };
+      staff_salary_payments: {
+        Row: StaffSalaryPaymentRow;
+        Insert: Omit<
+          StaffSalaryPaymentRow,
+          "id" | "recorded_at" | "created_at"
+        > & {
+          id?: string;
+          recorded_at?: string;
+        };
+        Update: Partial<StaffSalaryPaymentRow>;
+        Relationships: [];
+      };
       staff_tasks: {
         Row: StaffTaskRow;
         Insert: Omit<StaffTaskRow, "id" | "created_at" | "updated_at"> & {
@@ -527,6 +610,16 @@ export type Database = {
           p_payment_method?: string;
           p_reference_number?: string | null;
           p_payment_proof_image_url?: string | null;
+        };
+        Returns: Json;
+      };
+      record_staff_salary_payment: {
+        Args: {
+          p_salary_record_id: string;
+          p_amount: number;
+          p_payment_date?: string;
+          p_payment_method?: string;
+          p_notes?: string;
         };
         Returns: Json;
       };

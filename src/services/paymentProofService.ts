@@ -17,6 +17,7 @@ import type {
   PaymentProofSubmission,
   SystemState,
 } from "../types/system.types";
+import { computeRemainingBalance, roundCurrency } from "../utils/calculations";
 import { formatPeso, getTodayIsoDate } from "../utils/formatters";
 import type { TokenizedSubmissionPayload } from "./paymentValidation";
 import {
@@ -186,8 +187,29 @@ export function verifyPaymentProofSubmission(
   if (submission.status === "Approved") {
     return {
       success: false,
-      error: "This payment proof has already been approved and credited.",
+      error: "This payment proof has already been verified and credited.",
     };
+  }
+
+  // Safeguard against duplicate verification by submission code or reference number
+  if (decision === "Approved") {
+    const alreadyLoggedByCode = (state.salesLogbook || []).some((entry) =>
+      entry.remarks.includes(submission.submissionCode)
+    );
+    const normRef = normalizeReferenceNumber(submission.referenceNumber || "");
+    const alreadyLoggedByRef =
+      normRef.length >= 4 &&
+      (state.salesLogbook || []).some(
+        (entry) =>
+          normalizeReferenceNumber(entry.referenceNumber || "") === normRef
+      );
+    if (alreadyLoggedByCode || alreadyLoggedByRef) {
+      return {
+        success: false,
+        error:
+          "Duplicate payment detected: this transaction reference or submission has already been verified and recorded.",
+      };
+    }
   }
 
   if (decision === "Rejected" && rejectionReason.trim().length < 5) {
@@ -251,17 +273,18 @@ export function verifyPaymentProofSubmission(
       | "Full Payment" = "Full Payment";
 
     if (linkedOrder) {
-      const previousPaid = Number(linkedOrder.amountPaid) || 0;
-      linkedOrder.amountPaid = Math.min(
-        linkedOrder.totalAmount,
-        previousPaid + submission.amount
+      const previousPaid = roundCurrency(linkedOrder.amountPaid);
+      const verifiedAmt = roundCurrency(submission.amount);
+      linkedOrder.amountPaid = roundCurrency(
+        Math.min(roundCurrency(linkedOrder.totalAmount), previousPaid + verifiedAmt)
       );
-      balanceRemaining = Math.max(
-        0,
-        linkedOrder.totalAmount - linkedOrder.amountPaid
+      balanceRemaining = computeRemainingBalance(
+        linkedOrder.totalAmount,
+        linkedOrder.amountPaid
       );
       qty = linkedOrder.totalQty || 1;
-      unitPrice = linkedOrder.unitPrice || Math.round(submission.amount / qty);
+      unitPrice =
+        linkedOrder.unitPrice || roundCurrency(verifiedAmt / Math.max(1, qty));
       particulars = `${linkedOrder.sublimationType} (Verified Proof ${submission.submissionCode})`;
       paymentType =
         balanceRemaining === 0
