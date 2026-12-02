@@ -4,6 +4,7 @@
 // ============================================================================
 
 import type { NotificationCategory, PageId } from "../types/system.types";
+import { escapeHtml } from "../utils/dom";
 import { renderInfoTip } from "../utils/infoTip";
 import type { ModuleContext } from "./moduleTypes";
 
@@ -40,15 +41,15 @@ export function initNotificationsModule(ctx: ModuleContext): {
                         : n.severity === "success"
                         ? "tag-green"
                         : "tag-blue"
-                    }">${n.category}</span>
-                    <small style="color:var(--text-muted);">${n.timestamp}</small>
+                    }">${escapeHtml(n.category)}</span>
+                    <small style="color:var(--text-muted);">${escapeHtml(n.timestamp)}</small>
                     ${!n.read ? `<span class="status-pill status-pending">Unread</span>` : ""}
                   </div>
-                  <strong>${n.title}</strong>
-                  <p>${n.message}</p>
+                  <strong>${escapeHtml(n.title)}</strong>
+                  <p>${escapeHtml(n.message)}</p>
                 </div>
                 <div class="notif-card-actions">
-                  <button type="button" class="btn btn-red btn-sm" data-open-notif-id="${n.id}" data-open-target="${n.targetPage}" data-open-order="${n.linkedOrderId || ""}">
+                  <button type="button" class="btn btn-red btn-sm" data-open-notif-id="${escapeHtml(n.id)}" data-open-target="${escapeHtml(n.targetPage)}" data-open-order="${escapeHtml(n.linkedOrderId || "")}">
                     View &rarr;
                   </button>
                 </div>
@@ -112,7 +113,10 @@ export function initNotificationsModule(ctx: ModuleContext): {
         "overview") as PageId;
       const oid = openBtn.getAttribute("data-open-order") || undefined;
       const item = ctx.state.notifications.find((n) => n.id === nid);
-      if (item) item.read = true;
+      if (item && !item.read) {
+        item.read = true;
+        ctx.refreshAll();
+      }
       ctx.navigateTo(page, oid);
     }
   });

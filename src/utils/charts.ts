@@ -116,6 +116,8 @@ export function renderBarChartSvg(
   `;
 }
 
+let chartGradientSeq = 0;
+
 /**
  * Renders a responsive SVG area/line trend chart showing overall sales trajectory.
  */
@@ -127,6 +129,7 @@ export function renderTrendLineChartSvg(
   }
 ): string {
   const height = options?.height ?? 205;
+  const gradientId = `jmTrendFill_${++chartGradientSeq}`;
 
   if (!data || data.length === 0 || data.every((d) => d.value <= 0)) {
     return `<div class="chart-empty-state">${escapeXml(
@@ -194,13 +197,13 @@ export function renderTrendLineChartSvg(
     <div class="svg-chart-scroll">
       <svg viewBox="0 0 ${width} ${height}" class="svg-chart" role="img" aria-label="Sales trend chart">
         <defs>
-          <linearGradient id="jmTrendFill" x1="0" y1="0" x2="0" y2="1">
+          <linearGradient id="${gradientId}" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="#c62828" stop-opacity="0.24" />
             <stop offset="100%" stop-color="#c62828" stop-opacity="0.01" />
           </linearGradient>
         </defs>
         ${gridLines}
-        <path d="${areaPath}" fill="url(#jmTrendFill)" />
+        <path d="${areaPath}" fill="url(#${gradientId})" />
         <path d="${linePath}" fill="none" stroke="var(--brand-red)" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round" />
         ${dots}
       </svg>

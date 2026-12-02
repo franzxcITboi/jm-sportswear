@@ -13,6 +13,7 @@ import {
   computeSalesRevenueBreakdown,
   computeStockStatus,
 } from "../../utils/calculations";
+import { escapeHtml } from "../../utils/dom";
 import { formatPeso } from "../../utils/formatters";
 
 export interface ProductSalesAgg {
@@ -119,7 +120,11 @@ export function buildMonthlySeries(
 
 export function buildSalesCsvContent(entries: SalesLogbookEntry[]): string {
   const esc = (val: string | number | undefined): string => {
-    const str = String(val ?? "");
+    let str = String(val ?? "");
+    // Neutralize Excel/Sheets formula injection while preserving numbers and +63 phone strings
+    if (/^[=@\t\r]/.test(str)) {
+      str = `'${str}`;
+    }
     return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
   };
   const header = [
@@ -260,8 +265,8 @@ export function buildPrintableSalesReportHtml(
   const prodRows = productBreakdown
     .map(
       (p) => `<tr>
-        <td>${p.productName}</td>
-        <td>${p.categoryLabel}</td>
+        <td>${escapeHtml(p.productName)}</td>
+        <td>${escapeHtml(p.categoryLabel)}</td>
         <td>${p.transactions}</td>
         <td>${p.qtySold} pcs</td>
         <td>${formatPeso(p.revenue, true)}</td>
@@ -272,12 +277,12 @@ export function buildPrintableSalesReportHtml(
   const logRows = entries
     .map(
       (e) => `<tr>
-        <td>${e.logNo} (${e.orNumber})</td>
-        <td>${e.isoDate}</td>
-        <td>${e.clientName}</td>
-        <td>${e.particulars}</td>
+        <td>${escapeHtml(e.logNo)} (${escapeHtml(e.orNumber)})</td>
+        <td>${escapeHtml(e.isoDate)}</td>
+        <td>${escapeHtml(e.clientName)}</td>
+        <td>${escapeHtml(e.particulars)}</td>
         <td>${e.qty} pcs</td>
-        <td>${e.paymentMethod || "Cash"}</td>
+        <td>${escapeHtml(e.paymentMethod || "Cash")}</td>
         <td>${formatPeso(e.amountPaid, true)}</td>
       </tr>`
     )

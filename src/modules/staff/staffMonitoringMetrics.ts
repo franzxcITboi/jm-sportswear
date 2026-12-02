@@ -11,15 +11,7 @@ import type {
   StaffPermissions,
   StaffTask,
 } from "../../types/system.types";
-
-function escapeHtml(value: string): string {
-  return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
+import { escapeHtml } from "../../utils/dom";
 
 export interface StaffPerformanceRow {
   staff: StaffMember;
@@ -137,10 +129,10 @@ export function buildPrintableStaffMonitoringReportHtml(
       ? perfRows
           .map(
             (r) => `<tr>
-              <td><strong>${r.staff.staffCode}</strong></td>
-              <td>${r.staff.fullName}</td>
-              <td>${r.staff.positionTitle} (${r.staff.roleLevel})</td>
-              <td>${r.staff.availabilityStatus} / ${r.staff.accountStatus}</td>
+              <td><strong>${escapeHtml(r.staff.staffCode)}</strong></td>
+              <td>${escapeHtml(r.staff.fullName)}</td>
+              <td>${escapeHtml(r.staff.positionTitle)} (${escapeHtml(r.staff.roleLevel)})</td>
+              <td>${escapeHtml(r.staff.availabilityStatus)} / ${escapeHtml(r.staff.accountStatus)}</td>
               <td>${r.completedTasks} / ${r.totalTasks} (${r.completionRatePct}%)</td>
               <td>${r.loggedActionsCount}</td>
             </tr>`
@@ -154,12 +146,12 @@ export function buildPrintableStaffMonitoringReportHtml(
           .slice(0, 25)
           .map(
             (t) => `<tr>
-              <td>${t.taskCode}</td>
-              <td>${t.title}</td>
-              <td>${t.taskType}</td>
-              <td>${t.priority}</td>
-              <td>${t.status}</td>
-              <td>${t.completedAt || t.dueDate || "—"}</td>
+              <td>${escapeHtml(t.taskCode)}</td>
+              <td>${escapeHtml(t.title)}</td>
+              <td>${escapeHtml(t.taskType)}</td>
+              <td>${escapeHtml(t.priority)}</td>
+              <td>${escapeHtml(t.status)}</td>
+              <td>${escapeHtml(t.completedAt || t.dueDate || "—")}</td>
             </tr>`
           )
           .join("")

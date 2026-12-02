@@ -18,7 +18,11 @@ import {
 } from "../../store/systemStore";
 import type { FulfillmentEditLog, WorkflowStage } from "../../types/system.types";
 import { computeOrderPaymentStatus } from "../../utils/calculations";
-import { handleImagePreviewClick, restoreInputFocus } from "../../utils/dom";
+import {
+  escapeHtml,
+  handleImagePreviewClick,
+  restoreInputFocus,
+} from "../../utils/dom";
 import {
   formatLogbookDateNow,
   formatPeso,
@@ -106,12 +110,12 @@ export function initWorkflowModule(ctx: ModuleContext): { render: () => void } {
                   : o.stage === "Cancelled"
                   ? "status-out"
                   : "status-pending";
-              return `<tr class="${isSelected ? "is-selected-row" : ""}" data-wf-select-id="${
+              return `<tr class="${isSelected ? "is-selected-row" : ""}" data-wf-select-id="${escapeHtml(
                 o.id
-              }">
-                <td><strong>#${o.id}</strong><br/><small style="color:var(--text-muted);">${o.createdAt}</small></td>
-                <td><strong>${o.clientName}</strong></td>
-                <td>${o.sublimationType}<br/><small style="color:var(--text-muted);">${
+              )}">
+                <td><strong>#${escapeHtml(o.id)}</strong><br/><small style="color:var(--text-muted);">${escapeHtml(o.createdAt)}</small></td>
+                <td><strong>${escapeHtml(o.clientName)}</strong></td>
+                <td>${escapeHtml(o.sublimationType)}<br/><small style="color:var(--text-muted);">${
                 o.totalQty
               } pcs (${formatSizeSummary(o.sizes)})</small></td>
                 <td>
@@ -181,7 +185,7 @@ export function initWorkflowModule(ctx: ModuleContext): { render: () => void } {
 
             <div class="field">
               <label for="wfEditOrderNotes">Order / Production Notes</label>
-              <input type="text" id="wfEditOrderNotes" value="${order.orderNotes || ""}" placeholder="Update order notes or instructions" />
+              <input type="text" id="wfEditOrderNotes" value="${escapeHtml(order.orderNotes || "")}" placeholder="Update order notes or instructions" />
             </div>
 
             <div class="field">
@@ -208,10 +212,10 @@ export function initWorkflowModule(ctx: ModuleContext): { render: () => void } {
                 .slice(0, 6)
                 .map(
                   (h) => `<div class="wf-history-item">
-                    <span><strong>${h.field}:</strong> ${h.previousValue} &rarr; <strong>${h.updatedValue}</strong>${
-                    h.note ? ` <em>(${h.note})</em>` : ""
+                    <span><strong>${escapeHtml(h.field)}:</strong> ${escapeHtml(h.previousValue)} &rarr; <strong>${escapeHtml(h.updatedValue)}</strong>${
+                    h.note ? ` <em>(${escapeHtml(h.note)})</em>` : ""
                   }</span>
-                    <small>${h.timestamp}</small>
+                    <small>${escapeHtml(h.timestamp)}</small>
                   </div>`
                 )
                 .join("")}
@@ -228,7 +232,7 @@ export function initWorkflowModule(ctx: ModuleContext): { render: () => void } {
             <h2>Fulfillment Queue (${orders.length})</h2>
             ${renderInfoTip("Select any custom order to view or edit its fulfillment progress.")}
           </div>
-          <input type="search" id="wfSearchInput" class="toolbar-input" placeholder="Search order # or customer..." value="${searchQuery}" />
+          <input type="search" id="wfSearchInput" class="toolbar-input" placeholder="Search order # or customer..." value="${escapeHtml(searchQuery)}" />
         </div>
 
         <div class="toolbar-group" style="padding-bottom:6px;">

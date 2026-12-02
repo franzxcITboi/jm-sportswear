@@ -12,6 +12,14 @@ export default {
         dashboard: resolve(process.cwd(), "dashboard.html"),
         buyer: resolve(process.cwd(), "buyer.html"),
       },
+      output: {
+        manualChunks(id: string) {
+          if (id.includes("node_modules/@supabase")) {
+            return "vendor-supabase";
+          }
+          return undefined;
+        },
+      },
     },
   },
 };

@@ -16,7 +16,11 @@ import {
 } from "../store/systemStore";
 import type { InventoryItem } from "../types/system.types";
 import { computeStockStatus } from "../utils/calculations";
-import { handleImagePreviewClick, restoreInputFocus } from "../utils/dom";
+import {
+  escapeHtml,
+  handleImagePreviewClick,
+  restoreInputFocus,
+} from "../utils/dom";
 import { formatPeso } from "../utils/formatters";
 import { renderInfoTip } from "../utils/infoTip";
 import { compressImageFile } from "../utils/imageCompressor";
@@ -99,10 +103,10 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
                   : "status-available";
 
               const thumbHtml = item.imageUrl
-                ? `<div class="product-thumb-wrap" data-preview-src="${item.imageUrl}" data-preview-title="${item.itemName}" title="View photo">
-                    <img src="${item.imageUrl}" alt="${item.itemName}" />
+                ? `<div class="product-thumb-wrap" data-preview-src="${escapeHtml(item.imageUrl)}" data-preview-title="${escapeHtml(item.itemName)}" title="View photo">
+                    <img src="${escapeHtml(item.imageUrl)}" alt="${escapeHtml(item.itemName)}" />
                   </div>`
-                : `<div class="product-thumb-wrap" data-upload-photo-id="${item.id}" title="Upload photo">
+                : `<div class="product-thumb-wrap" data-upload-photo-id="${escapeHtml(item.id)}" title="Upload photo">
                     <span class="product-thumb-placeholder" aria-hidden="true">+</span>
                   </div>`;
 
@@ -111,15 +115,15 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
                   <div class="product-cell">
                     ${thumbHtml}
                     <div>
-                      <strong>${item.itemName}</strong>
+                      <strong>${escapeHtml(item.itemName)}</strong>
                       <div style="font-size:0.74rem;color:var(--text-muted);">
-                        ${item.productSubcategory || "Stock Jersey"} &bull; ${
+                        ${escapeHtml(item.productSubcategory || "Stock Jersey")} &bull; ${escapeHtml(
                 item.sizeInfo || "Assorted"
-              } &bull; ${item.colorInfo || "Standard"}
+              )} &bull; ${escapeHtml(item.colorInfo || "Standard")}
                       </div>
                       ${
                         item.description
-                          ? `<div style="font-size:0.72rem;color:var(--text-secondary);">${item.description}</div>`
+                          ? `<div style="font-size:0.72rem;color:var(--text-secondary);">${escapeHtml(item.description)}</div>`
                           : ""
                       }
                     </div>
@@ -163,14 +167,14 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
         ? completedCustomItems
             .map(
               (item) => `<tr>
-                <td><strong>${item.itemName}</strong></td>
-                <td>${item.linkedOrderId ? `#${item.linkedOrderId}` : "—"}</td>
+                <td><strong>${escapeHtml(item.itemName)}</strong></td>
+                <td>${item.linkedOrderId ? `#${escapeHtml(item.linkedOrderId)}` : "—"}</td>
                 <td><strong>${item.qty} pcs</strong></td>
                 <td><span class="status-pill status-pending">Pending Release</span></td>
                 <td>
-                  <button type="button" class="btn btn-light btn-sm" data-go-wf="${
+                  <button type="button" class="btn btn-light btn-sm" data-go-wf="${escapeHtml(
                     item.linkedOrderId || ""
-                  }">Release &rarr;</button>
+                  )}">Release &rarr;</button>
                 </td>
               </tr>`
             )
@@ -184,14 +188,14 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
             .slice(0, 20)
             .map(
               (m) => `<tr>
-                <td><strong>${m.movementCode}</strong><br/><small style="color:var(--text-muted);">${m.timestamp}</small></td>
-                <td><strong>${m.itemName}</strong></td>
-                <td><span class="module-tag tag-blue">${m.movementType}</span></td>
+                <td><strong>${escapeHtml(m.movementCode)}</strong><br/><small style="color:var(--text-muted);">${escapeHtml(m.timestamp)}</small></td>
+                <td><strong>${escapeHtml(m.itemName)}</strong></td>
+                <td><span class="module-tag tag-blue">${escapeHtml(m.movementType)}</span></td>
                 <td><strong style="color:${
                   m.qtyChange >= 0 ? "var(--green-text)" : "var(--brand-red)"
                 };">${m.qtyChange > 0 ? `+${m.qtyChange}` : m.qtyChange} pcs</strong></td>
                 <td>${m.previousQty} &rarr; <strong>${m.newQty} pcs</strong></td>
-                <td>${m.reason || "—"}</td>
+                <td>${escapeHtml(m.reason || "—")}</td>
               </tr>`
             )
             .join("")
@@ -258,9 +262,9 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
             <div class="form-grid-2">
               <div class="field">
                 <label for="invModalName">Product Name *</label>
-                <input type="text" id="invModalName" value="${
+                <input type="text" id="invModalName" value="${escapeHtml(
                   activeModalItem ? activeModalItem.itemName : ""
-                }" placeholder="e.g., Pro Sublimation Basketball Jersey" ${
+                )}" placeholder="e.g., Pro Sublimation Basketball Jersey" ${
       modalMode === "restock" ? "readonly" : ""
     } required />
               </div>
@@ -283,23 +287,23 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
             <div class="form-grid-2">
               <div class="field">
                 <label for="invModalSize">Size Specifications</label>
-                <input type="text" id="invModalSize" value="${
+                <input type="text" id="invModalSize" value="${escapeHtml(
                   activeModalItem?.sizeInfo || ""
-                }" placeholder="e.g., S, M, L, XL" />
+                )}" placeholder="e.g., S, M, L, XL" />
               </div>
               <div class="field">
                 <label for="invModalColor">Color / Colorway</label>
-                <input type="text" id="invModalColor" value="${
+                <input type="text" id="invModalColor" value="${escapeHtml(
                   activeModalItem?.colorInfo || ""
-                }" placeholder="e.g., Red / Black" />
+                )}" placeholder="e.g., Red / Black" />
               </div>
             </div>
 
             <div class="field">
               <label for="invModalSpecs">Product Specifications / Details</label>
-              <input type="text" id="invModalSpecs" value="${
+              <input type="text" id="invModalSpecs" value="${escapeHtml(
                 activeModalItem?.description || ""
-              }" placeholder="e.g., Breathable drifit mesh, full sublimation" />
+              )}" placeholder="e.g., Breathable drifit mesh, full sublimation" />
             </div>
 
             <div class="form-grid-3">
@@ -341,9 +345,9 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
                 }
                 <div class="upload-meta">
                   <span class="upload-title">Product Photo</span>
-                  <span class="upload-sub">${
+                  <span class="upload-sub">${escapeHtml(
                     stagedImageName || "Optional (JPG, PNG, WEBP)"
-                  }</span>
+                  )}</span>
                 </div>
               </div>
               <button type="button" id="invModalPickImgBtn" class="btn btn-light btn-sm">Upload</button>
@@ -381,7 +385,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
               id="invSearchInput"
               class="toolbar-input"
               placeholder="Search products..."
-              value="${searchQuery}"
+              value="${escapeHtml(searchQuery)}"
             />
             <button type="button" id="openRestockModalBtn" class="btn btn-red btn-sm">
               + Restock Products

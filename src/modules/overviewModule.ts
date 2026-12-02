@@ -12,6 +12,7 @@ import {
   computeStockStatus,
 } from "../utils/calculations";
 import { renderTrendLineChartSvg } from "../utils/charts";
+import { escapeHtml } from "../utils/dom";
 import { formatPeso, formatSizeSummary, formatStageEcommerce } from "../utils/formatters";
 import { renderInfoTip } from "../utils/infoTip";
 import type { ModuleContext } from "./moduleTypes";
@@ -115,16 +116,16 @@ export function initOverviewModule(ctx: ModuleContext): { render: () => void } {
               const isPaid = payState === "Fully Paid";
               const pillCls = isPaid ? "status-available" : "status-pending";
               return `
-                <div class="dash-order-row" data-dash-order-id="${order.id}">
+                <div class="dash-order-row" data-dash-order-id="${escapeHtml(order.id)}">
                   <div class="dash-order-main">
                     <div class="dash-order-head">
-                      <strong>#${order.id} &mdash; ${order.clientName}</strong>
+                      <strong>#${escapeHtml(order.id)} &mdash; ${escapeHtml(order.clientName)}</strong>
                       <span class="status-pill ${pillCls}">${
                 isPaid ? "PAID" : `TO PAY (${formatPeso(bal)})`
               }</span>
                     </div>
                     <div class="dash-order-sub">
-                      <span>${order.sublimationType} &bull; ${order.totalQty} pcs (${formatSizeSummary(
+                      <span>${escapeHtml(order.sublimationType)} &bull; ${order.totalQty} pcs (${formatSizeSummary(
                 order.sizes
               )})</span>
                       <span class="stage-mini-tag">${formatStageEcommerce(
@@ -133,12 +134,12 @@ export function initOverviewModule(ctx: ModuleContext): { render: () => void } {
                     </div>
                   </div>
                   <div class="dash-order-actions">
-                    <button type="button" class="btn btn-light btn-sm" data-dash-open-pos="${
+                    <button type="button" class="btn btn-light btn-sm" data-dash-open-pos="${escapeHtml(
                       order.id
-                    }">POS</button>
-                    <button type="button" class="btn btn-red btn-sm" data-dash-open-wf="${
+                    )}">POS</button>
+                    <button type="button" class="btn btn-red btn-sm" data-dash-open-wf="${escapeHtml(
                       order.id
-                    }">Track</button>
+                    )}">Track</button>
                   </div>
                 </div>
               `;
@@ -165,9 +166,9 @@ export function initOverviewModule(ctx: ModuleContext): { render: () => void } {
                   ? "status-low-warn"
                   : "status-available";
               return `<tr>
-                <td><strong>${item.itemName}</strong><br/><small style="color:var(--text-muted);">${
+                <td><strong>${escapeHtml(item.itemName)}</strong><br/><small style="color:var(--text-muted);">${escapeHtml(
                 item.productSubcategory || "Finished Apparel"
-              }${item.sizeInfo ? ` &bull; ${item.sizeInfo}` : ""}</small></td>
+              )}${item.sizeInfo ? ` &bull; ${escapeHtml(item.sizeInfo)}` : ""}</small></td>
                 <td>${formatPeso(item.unitPrice || 0, true)}</td>
                 <td><strong>${item.qty} pcs</strong></td>
                 <td><span class="status-pill ${cls}">${cond}</span></td>

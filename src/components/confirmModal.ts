@@ -9,10 +9,12 @@
 
 import {
   getOwner2FASettings,
+  OTP_RESEND_COOLDOWN_SECONDS,
   requestOtpCode,
   verifyOtpCode,
 } from "../services/otpService";
 import type { OtpChannel, OtpPurpose } from "../types/auth.types";
+import { escapeHtml } from "../utils/dom";
 import {
   bindLivePhMobileValidation,
   PH_MOBILE_EXAMPLE,
@@ -24,14 +26,6 @@ export interface ConfirmModalOptions {
   confirmLabel?: string;
   cancelLabel?: string;
   tone?: "primary" | "danger" | "warning";
-}
-
-function escapeHtml(value: string): string {
-  return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 }
 
 /**
@@ -47,13 +41,7 @@ export function showConfirmModal(options: ConfirmModalOptions): Promise<boolean>
     const existing = document.getElementById("jmConfirmModalBackdrop");
     if (existing) existing.remove();
 
-    const tone = options.tone || "primary";
-    const confirmBtnClass =
-      tone === "danger"
-        ? "btn btn-red"
-        : tone === "warning"
-        ? "btn btn-red"
-        : "btn btn-red";
+    const confirmBtnClass = "btn btn-red";
 
     const backdrop = document.createElement("div");
     backdrop.id = "jmConfirmModalBackdrop";
@@ -231,6 +219,26 @@ export function showOwnerOtpModal(
     gmailBtn?.addEventListener("click", () => setChannel("gmail"));
     mobileBtn?.addEventListener("click", () => setChannel("mobile"));
 
+    let cooldownTimerId: number | undefined;
+    const startModalResendCooldown = (seconds: number): void => {
+      if (!sendBtn) return;
+      if (cooldownTimerId) window.clearInterval(cooldownTimerId);
+      let left = Math.max(1, seconds);
+      sendBtn.disabled = true;
+      sendBtn.textContent = `Resend (${left}s)`;
+      cooldownTimerId = window.setInterval(() => {
+        left -= 1;
+        if (left <= 0) {
+          if (cooldownTimerId) window.clearInterval(cooldownTimerId);
+          cooldownTimerId = undefined;
+          sendBtn.disabled = false;
+          sendBtn.textContent = "Resend Code";
+        } else {
+          sendBtn.textContent = `Resend (${left}s)`;
+        }
+      }, 1000);
+    };
+
     sendBtn?.addEventListener("click", async () => {
       if (!sendBtn) return;
       if (codeErr) codeErr.textContent = "";
@@ -248,11 +256,13 @@ export function showOwnerOtpModal(
         purpose: options.purpose,
       });
 
-      sendBtn.disabled = false;
-
       if (!res.success || !res.challengeId) {
+        sendBtn.disabled = false;
         if (statusText) statusText.textContent = "";
         if (codeErr) codeErr.textContent = res.error || "Unable to send OTP.";
+        if (res.cooldownRemainingSeconds) {
+          startModalResendCooldown(res.cooldownRemainingSeconds);
+        }
         return;
       }
 
@@ -263,14 +273,18 @@ export function showOwnerOtpModal(
       }
       if (noticeBox) {
         noticeBox.hidden = false;
-        noticeBox.innerHTML = res.verificationNoticeCode
-          ? `<strong>Verification Code:</strong> <code>${res.verificationNoticeCode}</code> <small>(Valid 5 mins)</small>`
-          : escapeHtml(res.notice || `Code sent to ${res.maskedDestination}.`);
+        noticeBox.textContent =
+          res.notice ||
+          `A 6-digit verification code has been sent to ${res.maskedDestination}. Check your ${
+            selectedChannel === "gmail" ? "Gmail inbox" : "SMS messages"
+          } and enter the code below.`;
       }
+      startModalResendCooldown(OTP_RESEND_COOLDOWN_SECONDS);
       codeInput?.focus();
     });
 
     const cleanup = (result: boolean): void => {
+      if (cooldownTimerId) window.clearInterval(cooldownTimerId);
       document.removeEventListener("keydown", onKeyDown);
       backdrop.remove();
       resolve(result);

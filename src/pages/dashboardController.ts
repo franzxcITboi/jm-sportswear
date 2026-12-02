@@ -13,7 +13,7 @@ import {
 import { initAvatarCustomizationModal } from "../components/avatarModal";
 import { showConfirmModal, showOwnerOtpModal } from "../components/confirmModal";
 import { STORAGE_KEY, THEME_STORAGE_KEY } from "../config/constants";
-import { isSupabaseConfigured } from "../lib/supabaseClient";
+import { isSupabaseConfigured, supabase } from "../lib/supabaseClient";
 import { initWorkflowModule } from "../modules/fulfillment/fulfillmentModule";
 import { initInventoryModule } from "../modules/inventoryModule";
 import type { ModuleContext } from "../modules/moduleTypes";
@@ -25,19 +25,22 @@ import { initAnalyticsUtilitiesModule } from "../modules/reports/salesReportsMod
 import { initSalesLogbookModule } from "../modules/salesLogbookModule";
 import { initStaffMonitoringModule } from "../modules/staff/staffMonitoringModule";
 import {
+  clearOwnerSession,
   getOwnerSession,
   hydrateOwnerSessionAsync,
   isSessionAuthenticated,
   signOutOwnerAsync,
 } from "../services/authService";
 import {
+  clearLogin2FAVerified,
   getOwner2FASettings,
   isLogin2FAVerified,
   saveOwner2FASettings,
 } from "../services/otpService";
 import {
   fetchFullSystemStateFromSupabase,
-  queueSupabaseStateSync,
+  flushSupabaseStateSync,
+  scheduleSupabaseStateSync,
   subscribeToRealtimeStoreChanges,
   updateOwnerProfileInSupabase,
 } from "../services/supabaseRepository";
@@ -48,6 +51,7 @@ import {
 } from "../store/systemStore";
 import type { OtpPurpose } from "../types/auth.types";
 import type { PageId, SystemState } from "../types/system.types";
+import { escapeHtml } from "../utils/dom";
 import { initGlobalInfoTipListeners } from "../utils/infoTip";
 import {
   allowIntentionalNavigation,
@@ -171,14 +175,14 @@ function renderNotificationPreview(): void {
       (n) => `
       <button type="button" class="notif-preview-item ${
         n.read ? "" : "is-unread"
-      }" data-preview-notif-id="${n.id}" data-preview-target="${
+      }" data-preview-notif-id="${escapeHtml(n.id)}" data-preview-target="${escapeHtml(
         n.targetPage
-      }" data-preview-order="${n.linkedOrderId || ""}">
-        <span class="notif-dot ${n.severity || "info"}"></span>
+      )}" data-preview-order="${escapeHtml(n.linkedOrderId || "")}">
+        <span class="notif-dot ${escapeHtml(n.severity || "info")}"></span>
         <span class="notif-preview-copy">
-          <strong>${n.title}</strong>
-          <small>${n.message}</small>
-          <em>${n.timestamp}</em>
+          <strong>${escapeHtml(n.title)}</strong>
+          <small>${escapeHtml(n.message)}</small>
+          <em>${escapeHtml(n.timestamp)}</em>
         </span>
       </button>
     `
@@ -215,21 +219,26 @@ function renderTopHeaderBadges(): void {
 // NAVIGATION & MODULE LIFECYCLE
 // ============================================================================
 
-let modules: Array<{ render: () => void }> = [];
+let moduleMap: Partial<Record<PageId, { render: () => void }>> = {};
+
+function renderActiveModule(): void {
+  moduleMap[currentPage]?.render();
+}
 
 function refreshAll(): void {
   saveSystemState(state);
   if (activeOwnerUserId && !isHydratingFromRemote) {
-    void queueSupabaseStateSync(activeOwnerUserId, state);
+    scheduleSupabaseStateSync(activeOwnerUserId, state);
   }
   renderTopHeaderBadges();
-  modules.forEach((mod) => mod.render());
+  renderActiveModule();
 }
 
 function navigateTo(page: PageId, orderId?: string): void {
   const validPage: PageId = page in PAGE_TITLES ? page : "overview";
   if (orderId) {
     state.selectedOrderId = orderId;
+    saveSystemState(state);
   }
   currentPage = validPage;
 
@@ -257,7 +266,8 @@ function navigateTo(page: PageId, orderId?: string): void {
   if (backBtn) backBtn.hidden = validPage === "overview";
 
   closeMobileSidebar();
-  refreshAll();
+  renderTopHeaderBadges();
+  renderActiveModule();
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
@@ -373,7 +383,13 @@ function initTopbarMenus(): void {
         "notifications") as PageId;
       const orderId = btn.getAttribute("data-preview-order") || undefined;
       const item = state.notifications.find((n) => n.id === nid);
-      if (item) item.read = true;
+      if (item && !item.read) {
+        item.read = true;
+        saveSystemState(state);
+        if (activeOwnerUserId) {
+          scheduleSupabaseStateSync(activeOwnerUserId, state);
+        }
+      }
       closeNotifPop();
       navigateTo(target, orderId);
     });
@@ -427,13 +443,29 @@ function initTopbarMenus(): void {
 // ============================================================================
 
 async function initDashboard(): Promise<void> {
-  const session = (await hydrateOwnerSessionAsync()) || getOwnerSession();
+  // When Supabase Auth is configured, treat the live JWT session as authoritative
+  // (never fall back to stale localStorage sessions after expiry or sign-out).
+  const session = isSupabaseConfigured()
+    ? await hydrateOwnerSessionAsync()
+    : getOwnerSession();
 
   // Require BOTH pre-login 2FA OTP verification AND authenticated owner session
   if (!isSessionAuthenticated(session) || !isLogin2FAVerified()) {
     allowIntentionalNavigation();
     window.location.replace("./index.html");
     return;
+  }
+
+  // Enforce immediate redirect if Supabase session expires or signs out elsewhere
+  if (isSupabaseConfigured() && supabase) {
+    supabase.auth.onAuthStateChange((event) => {
+      if (event === "SIGNED_OUT") {
+        clearOwnerSession();
+        clearLogin2FAVerified();
+        allowIntentionalNavigation();
+        window.location.replace("./index.html");
+      }
+    });
   }
 
   activeOwnerUserId = session?.userId;
@@ -504,17 +536,17 @@ async function initDashboard(): Promise<void> {
     },
   };
 
-  modules = [
-    initOverviewModule(ctx),
-    initPosSpecsModule(ctx),
-    initWorkflowModule(ctx),
-    initInventoryModule(ctx),
-    initPaymentVerificationModule(ctx),
-    initSalesLogbookModule(ctx),
-    initAnalyticsUtilitiesModule(ctx),
-    initStaffMonitoringModule(ctx),
-    initNotificationsModule(ctx),
-  ];
+  moduleMap = {
+    overview: initOverviewModule(ctx),
+    "pos-specs": initPosSpecsModule(ctx),
+    workflow: initWorkflowModule(ctx),
+    inventory: initInventoryModule(ctx),
+    "payment-proofs": initPaymentVerificationModule(ctx),
+    "sales-logbook": initSalesLogbookModule(ctx),
+    analytics: initAnalyticsUtilitiesModule(ctx),
+    "staff-monitoring": initStaffMonitoringModule(ctx),
+    notifications: initNotificationsModule(ctx),
+  };
 
   // Hydrate live PostgreSQL state if Supabase is configured
   if (isSupabaseConfigured() && activeOwnerUserId) {
@@ -549,7 +581,7 @@ async function initDashboard(): Promise<void> {
         Object.assign(state, latest.state);
         saveSystemState(state);
         renderTopHeaderBadges();
-        modules.forEach((m) => m.render());
+        renderActiveModule();
       }
       isHydratingFromRemote = false;
     });
@@ -617,9 +649,19 @@ async function initDashboard(): Promise<void> {
       }
     );
     saveSystemState(state);
+    if (activeOwnerUserId) {
+      await flushSupabaseStateSync(activeOwnerUserId, state);
+    }
     allowIntentionalNavigation();
     await signOutOwnerAsync();
     window.location.replace("./index.html");
+  });
+
+  // Flush any pending debounced Supabase sync when closing or navigating away
+  window.addEventListener("pagehide", () => {
+    if (activeOwnerUserId) {
+      void flushSupabaseStateSync(activeOwnerUserId, state);
+    }
   });
 
   // Cross-tab synchronization
@@ -628,7 +670,7 @@ async function initDashboard(): Promise<void> {
       const updated = loadSystemState();
       Object.assign(state, updated);
       renderTopHeaderBadges();
-      modules.forEach((mod) => mod.render());
+      renderActiveModule();
     }
   });
 

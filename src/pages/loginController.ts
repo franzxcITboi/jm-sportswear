@@ -7,7 +7,9 @@
 //      (or creates an OTP-verified owner account / resets password via OTP).
 // ============================================================================
 
+import { isSupabaseConfigured, supabase } from "../lib/supabaseClient";
 import {
+  clearOwnerSession,
   evaluatePasswordStrength,
   getRememberedEmail,
   registerOwnerAsync,
@@ -23,6 +25,7 @@ import {
   getOwner2FASettings,
   isLogin2FAVerified,
   markLogin2FAVerified,
+  OTP_RESEND_COOLDOWN_SECONDS,
   requestOtpCode,
   saveOwner2FASettings,
   verifyOtpCode,
@@ -252,10 +255,19 @@ export function initLoginController(
   let forgotChannel: OtpChannel = "gmail";
   let forgotChallengeId = "";
 
-  // ---------------- Live Philippine +63 Phone Validation ----------------
+  // ---------------- Live Philippine +63 Phone & OTP Numeric Sanitization ----------------
   bindLivePhMobileValidation(gateMobileInput, gateMobileError, true);
   bindLivePhMobileValidation(regMobileInput, regMobileError, true);
   bindLivePhMobileValidation(recoveryMobileInput, recoveryMobileError, true);
+
+  [gateOtpCodeInput, regOtpCodeInput, recoveryOtpCodeInput].forEach((input) => {
+    input?.addEventListener("input", () => {
+      const digitsOnly = input.value.replace(/\D/g, "").slice(0, 6);
+      if (digitsOnly !== input.value) {
+        input.value = digitsOnly;
+      }
+    });
+  });
 
   // ---------------- Helper Functions ----------------
   function showStatusMessage(message: string, type: "error" | "success"): void {
@@ -308,6 +320,32 @@ export function initLoginController(
     if (labelSpan) labelSpan.textContent = isLoading ? loadingLabel : defaultLabel;
   }
 
+  const cooldownTimers = new Map<HTMLButtonElement, number>();
+  function startResendCooldown(
+    btn: HTMLButtonElement | null,
+    seconds: number,
+    defaultLabel: string
+  ): void {
+    if (!btn) return;
+    const prev = cooldownTimers.get(btn);
+    if (prev) window.clearInterval(prev);
+    let left = Math.max(1, seconds);
+    btn.disabled = true;
+    btn.textContent = `Resend (${left}s)`;
+    const id = window.setInterval(() => {
+      left -= 1;
+      if (left <= 0) {
+        window.clearInterval(id);
+        cooldownTimers.delete(btn);
+        btn.disabled = false;
+        btn.textContent = defaultLabel;
+      } else {
+        btn.textContent = `Resend (${left}s)`;
+      }
+    }, 1000);
+    cooldownTimers.set(btn, id);
+  }
+
   // ---------------- PRE-LOGIN OTP GATE LOGIC ----------------
   function setGateChannel(ch: OtpChannel): void {
     gateChannel = ch;
@@ -318,6 +356,13 @@ export function initLoginController(
     if (gateGmailError) gateGmailError.textContent = "";
     if (gateMobileError) gateMobileError.textContent = "";
     if (gateOtpCodeError) gateOtpCodeError.textContent = "";
+  }
+
+  function showGateStatus(message: string, type: "error" | "success"): void {
+    if (!otpGateStatus) return;
+    otpGateStatus.textContent = message;
+    otpGateStatus.className = `status-banner status-${type}`;
+    otpGateStatus.hidden = false;
   }
 
   function openPreLoginOtpGate(): void {
@@ -332,7 +377,7 @@ export function initLoginController(
     if (gateOtpCodeInput) gateOtpCodeInput.value = "";
     if (gateNoticeBox) {
       gateNoticeBox.hidden = true;
-      gateNoticeBox.innerHTML = "";
+      gateNoticeBox.textContent = "";
     }
     if (gateCooldownText) gateCooldownText.textContent = "";
     if (otpGateStatus) otpGateStatus.hidden = true;
@@ -353,7 +398,8 @@ export function initLoginController(
     emailInput?.focus();
   }
 
-  // Handle returning from any Supabase email verification link (?code=... or #access_token=...)
+  // Verify returning Supabase email verification links strictly against a real Supabase session
+  // (prevents forged ?code= query strings from bypassing Pre-Login 2FA).
   const hasSupabaseCallback =
     typeof window !== "undefined" &&
     (/access_token=|type=magiclink|type=signup|type=recovery/i.test(
@@ -362,21 +408,43 @@ export function initLoginController(
       /[?&]code=/i.test(window.location.search || ""));
 
   if (hasSupabaseCallback) {
-    markLogin2FAVerified(saved2fa.gmailAddress || getRememberedEmail() || "verified", "gmail");
-    try {
-      window.history.replaceState(
-        {},
-        document.title,
-        window.location.pathname
-      );
-    } catch {
-      // ignore
-    }
-    revealLoginPageAfterOtp();
-    showStatusMessage(
-      "Email verification confirmed! Please sign in to continue.",
-      "success"
-    );
+    openPreLoginOtpGate();
+    void (async () => {
+      let verifiedEmail = "";
+      if (isSupabaseConfigured() && supabase) {
+        const { data } = await supabase.auth.getSession();
+        if (data.session?.user?.email) {
+          verifiedEmail = data.session.user.email.trim().toLowerCase();
+          // Clear temporary OTP-only session so Step 2 (Gmail + Password) is still enforced
+          await supabase.auth.signOut({ scope: "local" });
+          clearOwnerSession();
+        }
+      }
+      try {
+        window.history.replaceState({}, document.title, window.location.pathname);
+      } catch {
+        // ignore
+      }
+      if (verifiedEmail) {
+        markLogin2FAVerified(verifiedEmail, "gmail");
+        saveOwner2FASettings({
+          preferredMethod: "gmail",
+          gmailAddress: verifiedEmail,
+          enabled: true,
+        });
+        if (emailInput) emailInput.value = verifiedEmail;
+        revealLoginPageAfterOtp();
+        showStatusMessage(
+          "Email verification confirmed! Please sign in with your password to continue.",
+          "success"
+        );
+      } else {
+        showGateStatus(
+          "Verification link expired or invalid. Please request a fresh 6-digit code below.",
+          "error"
+        );
+      }
+    })();
   } else if (isLogin2FAVerified()) {
     revealLoginPageAfterOtp();
   } else {
@@ -424,14 +492,20 @@ export function initLoginController(
       purpose: "login_2fa",
     });
 
-    gateSendOtpBtn.disabled = false;
-
     if (!res.success || !res.challengeId) {
+      gateSendOtpBtn.disabled = false;
       if (gateCooldownText) gateCooldownText.textContent = "";
       if (gateChannel === "gmail" && gateGmailError) {
         gateGmailError.textContent = res.error || "Invalid Gmail address.";
       } else if (gateOtpCodeError) {
         gateOtpCodeError.textContent = res.error || "Unable to send code.";
+      }
+      if (res.cooldownRemainingSeconds) {
+        startResendCooldown(
+          gateSendOtpBtn,
+          res.cooldownRemainingSeconds,
+          "Resend 6-Digit Code"
+        );
       }
       shakeEl(otpGateCard);
       return;
@@ -443,10 +517,17 @@ export function initLoginController(
     }
     if (gateNoticeBox) {
       gateNoticeBox.hidden = false;
-      gateNoticeBox.innerHTML = res.verificationNoticeCode
-        ? `<strong>Verification Code (${gateChannel === "gmail" ? "Gmail" : "SMS +63"}):</strong> <code>${res.verificationNoticeCode}</code> <small>Valid 5 mins</small>`
-        : res.notice || `Code sent to ${res.maskedDestination}.`;
+      gateNoticeBox.textContent =
+        res.notice ||
+        `A 6-digit verification code has been sent to ${res.maskedDestination}. Check your ${
+          gateChannel === "gmail" ? "Gmail inbox" : "SMS messages"
+        } and enter it below.`;
     }
+    startResendCooldown(
+      gateSendOtpBtn,
+      OTP_RESEND_COOLDOWN_SECONDS,
+      "Resend 6-Digit Code"
+    );
     gateOtpCodeInput?.focus();
   });
 
@@ -488,6 +569,13 @@ export function initLoginController(
       shakeEl(otpGateCard);
       return;
     }
+
+    // Clear the temporary OTP-only Supabase session so the owner must still
+    // complete Step 2 (Gmail + Password) on the Login Page before entering dashboard.html.
+    if (isSupabaseConfigured() && supabase) {
+      await supabase.auth.signOut({ scope: "local" });
+    }
+    clearOwnerSession();
 
     const verifiedDest =
       gateChannel === "gmail"
@@ -714,11 +802,17 @@ export function initLoginController(
       purpose: "owner_register",
     });
 
-    regSendOtpBtn.disabled = false;
-
     if (!res.success || !res.challengeId) {
+      regSendOtpBtn.disabled = false;
       if (regOtpStatusText) regOtpStatusText.textContent = "";
       if (regOtpError) regOtpError.textContent = res.error || "Unable to send OTP.";
+      if (res.cooldownRemainingSeconds) {
+        startResendCooldown(
+          regSendOtpBtn,
+          res.cooldownRemainingSeconds,
+          "Resend Verification Code"
+        );
+      }
       return;
     }
 
@@ -728,10 +822,17 @@ export function initLoginController(
     }
     if (regOtpNoticeBox) {
       regOtpNoticeBox.hidden = false;
-      regOtpNoticeBox.innerHTML = res.verificationNoticeCode
-        ? `<strong>Setup OTP (${regChannel === "gmail" ? "Gmail" : "SMS +63"}):</strong> <code>${res.verificationNoticeCode}</code> <small>Valid 5 mins</small>`
-        : res.notice || `Code sent to ${res.maskedDestination}.`;
+      regOtpNoticeBox.textContent =
+        res.notice ||
+        `A 6-digit verification code has been sent to ${res.maskedDestination}. Check your ${
+          regChannel === "gmail" ? "Gmail inbox" : "SMS messages"
+        } and enter it below.`;
     }
+    startResendCooldown(
+      regSendOtpBtn,
+      OTP_RESEND_COOLDOWN_SECONDS,
+      "Resend Verification Code"
+    );
     regOtpCodeInput?.focus();
   });
 
@@ -856,7 +957,7 @@ export function initLoginController(
     if (recoveryOtpStatus) recoveryOtpStatus.textContent = "";
     if (recoveryOtpNoticeBox) {
       recoveryOtpNoticeBox.hidden = true;
-      recoveryOtpNoticeBox.innerHTML = "";
+      recoveryOtpNoticeBox.textContent = "";
     }
     [
       recoveryError,
@@ -910,12 +1011,18 @@ export function initLoginController(
       purpose: "password_reset",
     });
 
-    recoverySendOtpBtn.disabled = false;
-
     if (!res.success || !res.challengeId) {
+      recoverySendOtpBtn.disabled = false;
       if (recoveryOtpStatus) recoveryOtpStatus.textContent = "";
       if (recoveryOtpError) {
         recoveryOtpError.textContent = res.error || "Unable to send OTP.";
+      }
+      if (res.cooldownRemainingSeconds) {
+        startResendCooldown(
+          recoverySendOtpBtn,
+          res.cooldownRemainingSeconds,
+          "Resend 6-Digit Code"
+        );
       }
       return;
     }
@@ -926,10 +1033,17 @@ export function initLoginController(
     }
     if (recoveryOtpNoticeBox) {
       recoveryOtpNoticeBox.hidden = false;
-      recoveryOtpNoticeBox.innerHTML = res.verificationNoticeCode
-        ? `<strong>Recovery OTP (${forgotChannel === "gmail" ? "Gmail" : "SMS +63"}):</strong> <code>${res.verificationNoticeCode}</code> <small>Valid 5 mins</small>`
-        : res.notice || `Code sent to ${res.maskedDestination}.`;
+      recoveryOtpNoticeBox.textContent =
+        res.notice ||
+        `A 6-digit recovery code has been sent to ${res.maskedDestination}. Check your ${
+          forgotChannel === "gmail" ? "Gmail inbox" : "SMS messages"
+        } and enter it below.`;
     }
+    startResendCooldown(
+      recoverySendOtpBtn,
+      OTP_RESEND_COOLDOWN_SECONDS,
+      "Resend 6-Digit Code"
+    );
     recoveryOtpCodeInput?.focus();
   });
 

@@ -12,6 +12,7 @@ import type {
   PaymentProofSubmission,
   PaymentVerificationLink,
 } from "../types/system.types";
+import { escapeHtml, sanitizeHttpUrl } from "../utils/dom";
 import { formatPeso } from "../utils/formatters";
 import { compressImageFile } from "../utils/imageCompressor";
 import { logError } from "../utils/logger";
@@ -104,11 +105,11 @@ function showConfirmationState(
     detailsEl.innerHTML = `
       <div class="confirm-row">
         <span>Transaction</span>
-        <strong>${link.orderLabel}</strong>
+        <strong>${escapeHtml(link.orderLabel)}</strong>
       </div>
       <div class="confirm-row">
         <span>Reference Number</span>
-        <strong><code>${submission.referenceNumber}</code></strong>
+        <strong><code>${escapeHtml(submission.referenceNumber)}</code></strong>
       </div>
       <div class="confirm-row">
         <span>Amount</span>
@@ -118,11 +119,11 @@ function showConfirmationState(
         <span>Verification Status</span>
         <span class="status-pill ${
           isApproved ? "status-approved" : "status-pending"
-        }">${submission.status}</span>
+        }">${escapeHtml(submission.status)}</span>
       </div>
       <div class="confirm-row">
         <span>Submitted</span>
-        <strong>${submission.submittedAt}</strong>
+        <strong>${escapeHtml(submission.submittedAt)}</strong>
       </div>
     `;
   }
@@ -171,25 +172,26 @@ async function renderTokenPage(): Promise<void> {
 
   const stripEl = document.getElementById("transactionContextStrip");
   if (stripEl) {
-    const payLinkHtml = resolved.storePaymentLink
+    const safePayLink = sanitizeHttpUrl(resolved.storePaymentLink);
+    const payLinkHtml = safePayLink
       ? `<div style="flex-basis:100%;margin-top:8px;padding-top:8px;border-top:1px dashed #e5e7eb;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
           <div style="min-width:0;">
-            <span style="font-size:0.74rem;color:#6b7280;display:block;">${
+            <span style="font-size:0.74rem;color:#6b7280;display:block;">${escapeHtml(
               resolved.storePaymentLinkLabel || "Send Payment Here"
-            }:</span>
-            <a href="${
-              resolved.storePaymentLink
-            }" target="_blank" rel="noopener noreferrer" style="font-size:0.8rem;font-weight:700;color:#c62828;word-break:break-all;">${
-          resolved.storePaymentLink
-        }</a>
+            )}:</span>
+            <a href="${escapeHtml(
+              safePayLink
+            )}" target="_blank" rel="noopener noreferrer" style="font-size:0.8rem;font-weight:700;color:#c62828;word-break:break-all;">${escapeHtml(
+          safePayLink
+        )}</a>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <a href="${
-              resolved.storePaymentLink
-            }" target="_blank" rel="noopener noreferrer" class="btn-outline btn-sm" style="text-decoration:none;">Open Payment Link &#8599;</a>
-            <button type="button" id="buyerCopyStorePayLinkBtn" data-store-pay-link="${
-              resolved.storePaymentLink
-            }" class="btn-outline btn-sm">Copy Link</button>
+            <a href="${escapeHtml(
+              safePayLink
+            )}" target="_blank" rel="noopener noreferrer" class="btn-outline btn-sm" style="text-decoration:none;">Open Payment Link &#8599;</a>
+            <button type="button" id="buyerCopyStorePayLinkBtn" data-store-pay-link="${escapeHtml(
+              safePayLink
+            )}" class="btn-outline btn-sm">Copy Link</button>
           </div>
         </div>`
       : "";
@@ -197,7 +199,7 @@ async function renderTokenPage(): Promise<void> {
     stripEl.innerHTML = `
       <div>
         <span>Transaction:</span><br />
-        <strong>${link.orderLabel}</strong>
+        <strong>${escapeHtml(link.orderLabel)}</strong>
       </div>
       <div style="text-align:right;">
         <span>Amount Due:</span><br />
@@ -227,10 +229,10 @@ async function renderTokenPage(): Promise<void> {
   if (rejectBanner) {
     if (latestSubmission && latestSubmission.status === "Rejected") {
       rejectBanner.innerHTML = `
-        <strong>Previous submission was rejected:</strong> ${
+        <strong>Previous submission was rejected:</strong> ${escapeHtml(
           latestSubmission.rejectionReason ||
-          "Please upload a clearer receipt and double-check your reference number."
-        }
+            "Please upload a clearer receipt and double-check your reference number."
+        )}
       `;
       rejectBanner.hidden = false;
     } else {

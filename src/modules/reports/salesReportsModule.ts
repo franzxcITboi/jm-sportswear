@@ -27,6 +27,7 @@ import {
   renderTrendLineChartSvg,
   type ChartDatum,
 } from "../../utils/charts";
+import { escapeHtml } from "../../utils/dom";
 import {
   formatPeso,
   formatTimeNow,
@@ -167,9 +168,13 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
     }
 
     if (viewMode === "CUSTOM") {
+      const effectiveFrom =
+        customFrom && customTo && customFrom > customTo ? customTo : customFrom;
+      const effectiveTo =
+        customFrom && customTo && customFrom > customTo ? customFrom : customTo;
       const rangeEntries = all.filter((e) => {
-        if (customFrom && e.isoDate < customFrom) return false;
-        if (customTo && e.isoDate > customTo) return false;
+        if (effectiveFrom && e.isoDate < effectiveFrom) return false;
+        if (effectiveTo && e.isoDate > effectiveTo) return false;
         return true;
       });
       const byDay = new Map<string, number>();
@@ -180,7 +185,7 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([iso, value]) => ({ label: shortDateLabel(iso), value }));
       return {
-        periodLabel: `Custom Range (${customFrom} to ${customTo})`,
+        periodLabel: `Custom Range (${effectiveFrom} to ${effectiveTo})`,
         entries: rangeEntries,
         barData,
         trendData: annualTrend,
@@ -213,11 +218,11 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
             .slice(0, 20)
             .map(
               (e) => `<tr>
-                <td><strong>${e.logNo}</strong><br/><small style="color:var(--text-muted);">${e.isoDate}</small></td>
-                <td><strong>${e.clientName}</strong> (${e.orderId})</td>
-                <td>${e.particulars}</td>
-                <td>${e.paymentMethod || "Cash"}${
-                e.referenceNumber ? ` <small>(${e.referenceNumber})</small>` : ""
+                <td><strong>${escapeHtml(e.logNo)}</strong><br/><small style="color:var(--text-muted);">${escapeHtml(e.isoDate)}</small></td>
+                <td><strong>${escapeHtml(e.clientName)}</strong> (${escapeHtml(e.orderId)})</td>
+                <td>${escapeHtml(e.particulars)}</td>
+                <td>${escapeHtml(e.paymentMethod || "Cash")}${
+                e.referenceNumber ? ` <small>(${escapeHtml(e.referenceNumber)})</small>` : ""
               }</td>
                 <td><strong style="color:var(--green-text);">${formatPeso(
                   e.amountPaid,

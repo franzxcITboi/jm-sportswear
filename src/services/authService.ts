@@ -474,6 +474,77 @@ export async function registerOwnerAsync(
   const preferred2faMethod: OtpChannel =
     data.preferred2faMethod === "mobile" ? "mobile" : "gmail";
 
+  // If the owner just verified a real Gmail/SMS OTP with shouldCreateUser=true,
+  // Supabase already created & authenticated their account — attach password & profile.
+  const { data: existingSess } = await supabase.auth.getSession();
+  const existingUser = existingSess.session?.user;
+  const matchesOtpUser =
+    Boolean(existingUser) &&
+    ((existingUser?.email || "").toLowerCase() === normalizedEmail ||
+      (mobileNumber && existingUser?.phone === mobileNumber));
+
+  if (existingUser && matchesOtpUser) {
+    const updatePayload: {
+      email?: string;
+      password: string;
+      data: Record<string, string>;
+    } = {
+      password: data.password,
+      data: {
+        owner_name: ownerName,
+        mobile_number: mobileNumber,
+        preferred_2fa_method: preferred2faMethod,
+        role: "owner_manager",
+      },
+    };
+    if (!existingUser.email && normalizedEmail) {
+      updatePayload.email = normalizedEmail;
+    }
+
+    const { data: updatedData, error: updateErr } =
+      await supabase.auth.updateUser(updatePayload);
+    if (updateErr) {
+      return {
+        success: false,
+        error:
+          updateErr.message ||
+          "Unable to finalize verified owner account password.",
+      };
+    }
+
+    const finalUser = updatedData.user || existingUser;
+    await supabase.from("owner_profiles").upsert(
+      {
+        id: finalUser.id,
+        email: finalUser.email || normalizedEmail,
+        owner_name: ownerName,
+        mobile_number: mobileNumber || null,
+        preferred_2fa_method: preferred2faMethod,
+        two_factor_enabled: true,
+      },
+      { onConflict: "id" }
+    );
+
+    saveOwner2FASettings({
+      gmailAddress: finalUser.email || normalizedEmail,
+      mobileNumber,
+      preferredMethod: preferred2faMethod,
+      enabled: true,
+    });
+
+    const session: OwnerSession = {
+      userId: finalUser.id,
+      email: finalUser.email || normalizedEmail,
+      mobileNumber,
+      preferred2faMethod,
+      ownerName,
+      loggedInAt: formatLoginTimeNow(),
+      role: "owner_manager",
+    };
+    saveOwnerSession(session);
+    return { success: true, session };
+  }
+
   const { data: authData, error } = await supabase.auth.signUp({
     email: normalizedEmail,
     password: data.password,
@@ -564,18 +635,28 @@ export async function resetOwnerPasswordAsync(
     return { success: false, errorFields };
   }
 
-  // Try updating password directly if an active session exists; otherwise trigger Supabase email recovery
+  // Update password directly using the verified Supabase OTP session
   const { data: sessData } = await supabase.auth.getSession();
   if (sessData.session?.user) {
     const { error: updErr } = await supabase.auth.updateUser({
       password: data.newPassword,
     });
     if (!updErr) {
+      await supabase.auth.signOut({ scope: "local" });
+      clearOwnerSession();
       return {
         success: true,
-        message: "Owner password updated successfully.",
+        message:
+          "Owner password updated successfully! You can now sign in with your new password.",
       };
     }
+    return {
+      success: false,
+      errorFields: {
+        newPassword:
+          updErr.message || "Unable to update password. Please choose a stronger password.",
+      },
+    };
   }
 
   const redirectTo = resolveAuthRedirectUrl();
@@ -586,9 +667,12 @@ export async function resetOwnerPasswordAsync(
 
   if (error) {
     return {
-      success: true,
-      message:
-        "OTP verified! Note: Supabase email rate limit active — if signed in, update your password inside Profile Settings or retry email link shortly.",
+      success: false,
+      errorFields: {
+        email:
+          error.message ||
+          "Unable to send password recovery email right now. Please try again shortly.",
+      },
     };
   }
 

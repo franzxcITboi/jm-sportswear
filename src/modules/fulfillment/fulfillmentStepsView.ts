@@ -15,6 +15,7 @@ import {
   computeOrderPaymentStatus,
   computeRemainingBalance,
 } from "../../utils/calculations";
+import { escapeHtml } from "../../utils/dom";
 import {
   formatPeso,
   formatSizeSummary,
@@ -170,18 +171,18 @@ export function renderActiveFulfillmentWorkspace(
         <div class="fulfill-review-grid">
           <div class="fulfill-review-box">
             <span class="fulfill-box-label">Customer</span>
-            <strong>${order.clientName}</strong>
-            <small>${order.clientContact || "No contact"}</small>
+            <strong>${escapeHtml(order.clientName)}</strong>
+            <small>${escapeHtml(order.clientContact || "No contact")}</small>
           </div>
           <div class="fulfill-review-box">
             <span class="fulfill-box-label">Package &amp; Sizes</span>
-            <strong>${order.sublimationType} (${order.totalQty} pcs)</strong>
+            <strong>${escapeHtml(order.sublimationType)} (${order.totalQty} pcs)</strong>
             <small>${formatSizeSummary(order.sizes)}</small>
           </div>
           <div class="fulfill-review-box">
             <span class="fulfill-box-label">Color &amp; Specs</span>
-            <strong>${order.colorway} &bull; ${order.printingOption}</strong>
-            <small>${order.designDetails || order.orderNotes || "Standard specs"}</small>
+            <strong>${escapeHtml(order.colorway)} &bull; ${escapeHtml(order.printingOption)}</strong>
+            <small>${escapeHtml(order.designDetails || order.orderNotes || "Standard specs")}</small>
           </div>
           <div class="fulfill-review-box">
             <span class="fulfill-box-label">Payment Status</span>
@@ -192,7 +193,7 @@ export function renderActiveFulfillmentWorkspace(
     }</strong>
             ${
               order.jerseyTemplateImage
-                ? `<button type="button" class="proof-inline-chip" style="margin-top:4px;" data-preview-src="${order.jerseyTemplateImage}" data-preview-title="Template #${order.id}"><span>View Template</span></button>`
+                ? `<button type="button" class="proof-inline-chip" style="margin-top:4px;" data-preview-src="${escapeHtml(order.jerseyTemplateImage)}" data-preview-title="Template #${escapeHtml(order.id)}"><span>View Template</span></button>`
                 : ""
             }
           </div>
@@ -286,7 +287,7 @@ export function renderActiveFulfillmentWorkspace(
     <section class="module-card">
       <div class="module-top">
         <div class="title-with-tip">
-          <h2>Order #${order.id} &mdash; ${order.clientName}</h2>
+          <h2>Order #${escapeHtml(order.id)} &mdash; ${escapeHtml(order.clientName)}</h2>
           ${renderInfoTip("Track step-by-step fulfillment progress. Click any step box or Edit Steps to correct a status or note.")}
         </div>
         <div class="toolbar-group">
@@ -321,7 +322,7 @@ export function renderActiveFulfillmentWorkspace(
 
       ${
         inlineErrorMsg
-          ? `<div class="fulfill-alert fulfill-alert-error" role="alert">${inlineErrorMsg}</div>`
+          ? `<div class="fulfill-alert fulfill-alert-error" role="alert">${escapeHtml(inlineErrorMsg)}</div>`
           : ""
       }
 

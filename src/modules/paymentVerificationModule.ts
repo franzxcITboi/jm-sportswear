@@ -13,6 +13,7 @@
 import { getOwnerSession } from "../services/authService";
 import { paymentAdapter } from "../services/paymentAdapter";
 import { isPaymentLinkExpired } from "../services/paymentValidation";
+import { saveSystemState } from "../store/systemStore";
 import type {
   CustomOrder,
   PaymentProofStatus,
@@ -22,6 +23,7 @@ import type {
 import { computeRemainingBalance, roundCurrency } from "../utils/calculations";
 import {
   copyToClipboard,
+  escapeHtml,
   handleImagePreviewClick,
   restoreInputFocus,
 } from "../utils/dom";
@@ -165,7 +167,9 @@ export function initPaymentVerificationModule(ctx: ModuleContext): {
   }
 
   function render(): void {
-    syncAutoLinksForActiveOrders();
+    if (syncAutoLinksForActiveOrders()) {
+      saveSystemState(ctx.state);
+    }
 
     const orders = ctx.state.orders || [];
     const unpaidOrders = orders.filter(
@@ -222,9 +226,9 @@ export function initPaymentVerificationModule(ctx: ModuleContext): {
         ? unpaidOrders
             .map((o) => {
               const bal = computeRemainingBalance(o.totalAmount, o.amountPaid);
-              return `<option value="${o.id}" ${
+              return `<option value="${escapeHtml(o.id)}" ${
                 selectedLinkOrderId === o.id ? "selected" : ""
-              }>Order #${o.id} &mdash; ${o.clientName} (Balance: ${formatPeso(
+              }>Order #${escapeHtml(o.id)} &mdash; ${escapeHtml(o.clientName)} (Balance: ${formatPeso(
                 bal,
                 true
               )})</option>`;
@@ -262,8 +266,8 @@ export function initPaymentVerificationModule(ctx: ModuleContext): {
               const url = paymentAdapter.buildVerificationUrl(link.token);
               return `<tr>
                 <td>
-                  <strong>Order #${link.orderId}</strong> &mdash; ${link.buyerName}
-                  <div style="font-size:0.72rem;color:var(--text-muted);word-break:break-all;">${url}</div>
+                  <strong>Order #${escapeHtml(link.orderId)}</strong> &mdash; ${escapeHtml(link.buyerName)}
+                  <div style="font-size:0.72rem;color:var(--text-muted);word-break:break-all;">${escapeHtml(url)}</div>
                 </td>
                 <td>
                   <strong>${formatPeso(link.expectedAmount, true)}</strong>
@@ -316,30 +320,30 @@ export function initPaymentVerificationModule(ctx: ModuleContext): {
 
               return `<tr>
                 <td>
-                  <strong>${sub.submissionCode}</strong>
-                  <div style="font-size:0.72rem;color:var(--text-muted);">${sub.submittedAt}</div>
+                  <strong>${escapeHtml(sub.submissionCode)}</strong>
+                  <div style="font-size:0.72rem;color:var(--text-muted);">${escapeHtml(sub.submittedAt)}</div>
                 </td>
                 <td>
-                  <strong>Order #${sub.orderId} &mdash; ${sub.buyerName}</strong>
+                  <strong>Order #${escapeHtml(sub.orderId)} &mdash; ${escapeHtml(sub.buyerName)}</strong>
                   ${
                     sub.buyerNotes
-                      ? `<div style="font-size:0.72rem;color:var(--text-secondary);">${sub.buyerNotes}</div>`
+                      ? `<div style="font-size:0.72rem;color:var(--text-secondary);">${escapeHtml(sub.buyerNotes)}</div>`
                       : ""
                   }
                 </td>
                 <td>
-                  <strong>${sub.paymentMethod}</strong><br/>
-                  <code>${sub.referenceNumber}</code>
+                  <strong>${escapeHtml(sub.paymentMethod)}</strong><br/>
+                  <code>${escapeHtml(sub.referenceNumber)}</code>
                 </td>
                 <td><strong style="color:var(--green-text);">${formatPeso(
                   sub.amount,
                   true
                 )}</strong></td>
                 <td>
-                  <button type="button" class="proof-inline-chip" data-preview-src="${
+                  <button type="button" class="proof-inline-chip" data-preview-src="${escapeHtml(
                     sub.proofImageDataUrl
-                  }" data-preview-title="Payment Proof — #${sub.orderId}">
-                    <img src="${sub.proofImageDataUrl}" alt="Proof" />
+                  )}" data-preview-title="Payment Proof — #${escapeHtml(sub.orderId)}">
+                    <img src="${escapeHtml(sub.proofImageDataUrl)}" alt="Proof" />
                     <span>Inspect</span>
                   </button>
                 </td>
@@ -347,7 +351,7 @@ export function initPaymentVerificationModule(ctx: ModuleContext): {
                   <span class="status-pill ${statusCls}">${statusLabel}</span>
                   ${
                     sub.rejectionReason
-                      ? `<div style="font-size:0.72rem;color:var(--brand-red);margin-top:3px;">${sub.rejectionReason}</div>`
+                      ? `<div style="font-size:0.72rem;color:var(--brand-red);margin-top:3px;">${escapeHtml(sub.rejectionReason)}</div>`
                       : ""
                   }
                 </td>
@@ -462,7 +466,7 @@ export function initPaymentVerificationModule(ctx: ModuleContext): {
             ${renderInfoTip("Submitting proof does not mark an order paid. Click Confirm Payment only after verifying the received funds; balances, receipts, and sales reports update automatically.")}
           </div>
           <div class="toolbar-group">
-            <input type="search" id="paySearchInput" class="toolbar-input" placeholder="Search order, customer, ref..." value="${searchQuery}" />
+            <input type="search" id="paySearchInput" class="toolbar-input" placeholder="Search order, customer, ref..." value="${escapeHtml(searchQuery)}" />
           </div>
         </div>
 

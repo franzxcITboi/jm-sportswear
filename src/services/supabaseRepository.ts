@@ -311,9 +311,10 @@ export async function fetchFullSystemStateFromSupabase(
   const salesLogbook = logbookRows.map((row) =>
     mapSalesLogbookRowToDomain(row, invUuidToSku, customerUuidToCode)
   );
-  const notifications = notifRows.map((row) =>
-    mapNotificationRowToDomain(row, orderUuidToCode)
-  );
+  const notifications = notifRows.map((row) => {
+    lastSyncedNotifReadState.set(row.id, Boolean(row.is_read));
+    return mapNotificationRowToDomain(row, orderUuidToCode);
+  });
   const auditLogs = auditRows.map((row) =>
     mapAuditLogRowToDomain(row, staffUuidToCode, orderUuidToCode, taskUuidToCode)
   );
@@ -369,8 +370,11 @@ export async function fetchFullSystemStateFromSupabase(
   };
 }
 
-// Serialized sync queue so rapid UI clicks never execute out of order
+// Serialized sync queue + trailing debounce so rapid UI edits coalesce cleanly
 let syncQueue: Promise<void> = Promise.resolve();
+let debounceSyncTimer: number | undefined;
+let pendingSyncArgs: { ownerId: string; state: SystemState } | null = null;
+const lastSyncedNotifReadState = new Map<string, boolean>();
 
 /**
  * Persists the current in-memory SystemState cleanly to all normalized
@@ -387,6 +391,50 @@ export function queueSupabaseStateSync(
       logError("SupabaseSync", "Background sync encountered an error.", err);
     });
   return syncQueue;
+}
+
+/**
+ * Debounces background Supabase sync calls (default 350ms) so bursts of edits
+ * coalesce into a single ordered sync pass without stalling the UI.
+ */
+export function scheduleSupabaseStateSync(
+  ownerId: string,
+  state: SystemState,
+  delayMs = 350
+): void {
+  if (!isSupabaseConfigured() || !ownerId) return;
+  pendingSyncArgs = { ownerId, state };
+  if (debounceSyncTimer !== undefined && typeof window !== "undefined") {
+    window.clearTimeout(debounceSyncTimer);
+  }
+  if (typeof window === "undefined") {
+    void queueSupabaseStateSync(ownerId, state);
+    pendingSyncArgs = null;
+    return;
+  }
+  debounceSyncTimer = window.setTimeout(() => {
+    debounceSyncTimer = undefined;
+    const args = pendingSyncArgs;
+    pendingSyncArgs = null;
+    if (args) {
+      void queueSupabaseStateSync(args.ownerId, args.state);
+    }
+  }, delayMs);
+}
+
+/** Immediately flushes any pending debounced sync (e.g., before Sign Out). */
+export function flushSupabaseStateSync(
+  ownerId?: string,
+  state?: SystemState
+): Promise<void> {
+  if (debounceSyncTimer !== undefined && typeof window !== "undefined") {
+    window.clearTimeout(debounceSyncTimer);
+    debounceSyncTimer = undefined;
+  }
+  const args = pendingSyncArgs || (ownerId && state ? { ownerId, state } : null);
+  pendingSyncArgs = null;
+  if (!args) return syncQueue;
+  return queueSupabaseStateSync(args.ownerId, args.state);
 }
 
 function parseDisplayDateToIso(display?: string): string | null {
@@ -1039,28 +1087,56 @@ async function syncSystemStateToSupabase(
     if (logErr) logWarn("SupabaseSync", "Failed syncing sales_logbook.", logErr);
   }
 
-  // 7. Sync notifications (insert newly created client notifications + sync is_read flags)
+  // 7. Sync notifications in batched queries (eliminates N+1 per-row HTTP round-trips)
+  const changedToReadIds: string[] = [];
+  const changedToUnreadIds: string[] = [];
+  const newNotifs: typeof state.notifications = [];
+
   for (const notif of state.notifications) {
     if (isUuid(notif.id)) {
-      await supabase
-        .from("notifications")
-        .update({ is_read: notif.read })
-        .eq("id", notif.id)
-        .eq("owner_id", ownerId);
+      const prevRead = lastSyncedNotifReadState.get(notif.id);
+      if (prevRead !== notif.read) {
+        if (notif.read) changedToReadIds.push(notif.id);
+        else changedToUnreadIds.push(notif.id);
+      }
     } else {
-      const validCat = (
-        ["Orders & Payments", "Fulfillment", "Inventory", "Store"] as const
-      ).includes(notif.category as "Orders & Payments")
-        ? (notif.category as
-            | "Orders & Payments"
-            | "Fulfillment"
-            | "Inventory"
-            | "Store")
-        : "Store";
+      newNotifs.push(notif);
+    }
+  }
 
-      const { data: insertedNotif } = await supabase
-        .from("notifications")
-        .insert({
+  if (changedToReadIds.length > 0) {
+    const { error: readErr } = await supabase
+      .from("notifications")
+      .update({ is_read: true })
+      .in("id", changedToReadIds)
+      .eq("owner_id", ownerId);
+    if (!readErr) {
+      changedToReadIds.forEach((id) => lastSyncedNotifReadState.set(id, true));
+    }
+  }
+
+  if (changedToUnreadIds.length > 0) {
+    const { error: unreadErr } = await supabase
+      .from("notifications")
+      .update({ is_read: false })
+      .in("id", changedToUnreadIds)
+      .eq("owner_id", ownerId);
+    if (!unreadErr) {
+      changedToUnreadIds.forEach((id) => lastSyncedNotifReadState.set(id, false));
+    }
+  }
+
+  if (newNotifs.length > 0) {
+    const validCategories = [
+      "Orders & Payments",
+      "Fulfillment",
+      "Inventory",
+      "Store",
+    ] as const;
+    const { data: insertedNotifs } = await supabase
+      .from("notifications")
+      .insert(
+        newNotifs.map((notif) => ({
           owner_id: ownerId,
           linked_order_id: notif.linkedOrderId
             ? orderCodeToUuid.get(notif.linkedOrderId) || null
@@ -1069,17 +1145,27 @@ async function syncSystemStateToSupabase(
           linked_payment_proof_id: null,
           title: notif.title,
           message: notif.message,
-          category: validCat,
+          category: validCategories.includes(notif.category as "Orders & Payments")
+            ? (notif.category as
+                | "Orders & Payments"
+                | "Fulfillment"
+                | "Inventory"
+                | "Store")
+            : "Store",
           severity: notif.severity,
           is_read: notif.read,
           target_page: notif.targetPage,
-        })
-        .select("id")
-        .single();
+        }))
+      )
+      .select("id");
 
-      if (insertedNotif?.id) {
-        notif.id = insertedNotif.id;
-      }
+    if (insertedNotifs) {
+      insertedNotifs.forEach((row, idx) => {
+        if (newNotifs[idx] && row.id) {
+          newNotifs[idx].id = row.id;
+          lastSyncedNotifReadState.set(row.id, Boolean(newNotifs[idx].read));
+        }
+      });
     }
   }
 
@@ -1396,15 +1482,85 @@ export async function recordWalkInStockSaleInSupabase(params: {
     : { success: false, error: res.error || "Unable to record stock sale." };
 }
 
+export async function recordStaffSalaryPaymentInSupabase(params: {
+  salaryRecordId: string;
+  amount: number;
+  paymentDate?: string;
+  paymentMethod?: string;
+  notes?: string;
+}): Promise<
+  ServiceResult<{
+    paymentCode: string;
+    amountPaid: number;
+    remainingBalance: number;
+    status: string;
+  }>
+> {
+  if (!supabase) {
+    return { success: false, error: "Supabase client is not configured." };
+  }
+  const { data, error } = await supabase.rpc("record_staff_salary_payment", {
+    p_salary_record_id: params.salaryRecordId,
+    p_amount: params.amount,
+    p_payment_date: params.paymentDate || new Date().toISOString().slice(0, 10),
+    p_payment_method: params.paymentMethod || "Cash",
+    p_notes: params.notes || "",
+  });
+  if (error || !data || typeof data !== "object") {
+    logError("OwnerRPC", "Failed recording staff salary payment.", error);
+    return {
+      success: false,
+      error: error?.message || "Unable to record staff salary payment.",
+    };
+  }
+  const res = data as unknown as {
+    success: boolean;
+    paymentCode?: string;
+    amountPaid?: number;
+    remainingBalance?: number;
+    status?: string;
+    error?: string;
+  };
+  return res.success && res.paymentCode
+    ? {
+        success: true,
+        data: {
+          paymentCode: res.paymentCode,
+          amountPaid: Number(res.amountPaid) || 0,
+          remainingBalance: Number(res.remainingBalance) || 0,
+          status: res.status || "Partially Paid",
+        },
+      }
+    : {
+        success: false,
+        error: res.error || "Unable to record staff salary payment.",
+      };
+}
+
 /**
- * Subscribes to live PostgreSQL changes so buyer proof submissions from any
- * device appear immediately in the Owner/Manager dashboard.
+ * Subscribes to live PostgreSQL changes (debounced) so buyer proof submissions
+ * and multi-device updates appear promptly without flooding database reads.
  */
 export function subscribeToRealtimeStoreChanges(
   ownerId: string,
   onRemoteUpdate: () => void
 ): () => void {
   if (!supabase || !ownerId) return () => {};
+
+  let realtimeTimer: number | undefined;
+  const triggerDebounced = (): void => {
+    if (realtimeTimer !== undefined && typeof window !== "undefined") {
+      window.clearTimeout(realtimeTimer);
+    }
+    if (typeof window === "undefined") {
+      onRemoteUpdate();
+      return;
+    }
+    realtimeTimer = window.setTimeout(() => {
+      realtimeTimer = undefined;
+      onRemoteUpdate();
+    }, 450);
+  };
 
   const channel = supabase
     .channel(`jm-store-${ownerId}`)
@@ -1416,7 +1572,7 @@ export function subscribeToRealtimeStoreChanges(
         table: "payment_proof_submissions",
         filter: `owner_id=eq.${ownerId}`,
       },
-      onRemoteUpdate
+      triggerDebounced
     )
     .on(
       "postgres_changes",
@@ -1426,11 +1582,14 @@ export function subscribeToRealtimeStoreChanges(
         table: "notifications",
         filter: `owner_id=eq.${ownerId}`,
       },
-      onRemoteUpdate
+      triggerDebounced
     )
     .subscribe();
 
   return () => {
+    if (realtimeTimer !== undefined && typeof window !== "undefined") {
+      window.clearTimeout(realtimeTimer);
+    }
     void supabase?.removeChannel(channel);
   };
 }

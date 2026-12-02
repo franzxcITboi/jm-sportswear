@@ -5,7 +5,11 @@
 // Removed redundant "Record Finished Goods Sale" form per adviser feedback.
 // ============================================================================
 
-import { handleImagePreviewClick, restoreInputFocus } from "../utils/dom";
+import {
+  escapeHtml,
+  handleImagePreviewClick,
+  restoreInputFocus,
+} from "../utils/dom";
 import { formatPeso, getTodayIsoDate } from "../utils/formatters";
 import { renderInfoTip } from "../utils/infoTip";
 import type { ModuleContext } from "./moduleTypes";
@@ -51,10 +55,8 @@ export function initSalesLogbookModule(ctx: ModuleContext): {
     return true;
   }
 
-  function render(): void {
-    if (!container) return;
-
-    const filteredEntries = ctx.state.salesLogbook.filter((entry) => {
+  function getFilteredEntries() {
+    return ctx.state.salesLogbook.filter((entry) => {
       const matchesType =
         filterType === "ALL" || entry.paymentType === filterType;
       const matchesDate = matchesDateFilter(entry.isoDate);
@@ -69,6 +71,12 @@ export function initSalesLogbookModule(ctx: ModuleContext): {
         (entry.referenceNumber || "").toLowerCase().includes(q);
       return matchesType && matchesDate && matchesSearch;
     });
+  }
+
+  function render(): void {
+    if (!container) return;
+
+    const filteredEntries = getFilteredEntries();
 
     const filteredCollected = filteredEntries.reduce(
       (sum, e) => sum + e.amountPaid,
@@ -90,11 +98,11 @@ export function initSalesLogbookModule(ctx: ModuleContext): {
                   : "status-pending";
               const method = entry.paymentMethod || "Cash";
               const refText = entry.referenceNumber
-                ? `<br/><small style="color:var(--text-muted);">Ref: ${entry.referenceNumber}</small>`
+                ? `<br/><small style="color:var(--text-muted);">Ref: ${escapeHtml(entry.referenceNumber)}</small>`
                 : "";
               const proofCell = entry.paymentProofImage
-                ? `<button type="button" class="proof-inline-chip" data-preview-src="${entry.paymentProofImage}" data-preview-title="Payment Proof — ${entry.logNo}">
-                    <img src="${entry.paymentProofImage}" alt="Proof" />
+                ? `<button type="button" class="proof-inline-chip" data-preview-src="${escapeHtml(entry.paymentProofImage)}" data-preview-title="Payment Proof — ${escapeHtml(entry.logNo)}">
+                    <img src="${escapeHtml(entry.paymentProofImage)}" alt="Proof" />
                     <span>View</span>
                   </button>`
                 : `<span style="color:var(--text-muted);font-size:0.75rem;">—</span>`;
@@ -104,18 +112,18 @@ export function initSalesLogbookModule(ctx: ModuleContext): {
                 Math.round(entry.amountPaid / Math.max(1, entry.qty));
 
               return `<tr>
-                <td style="white-space:nowrap;"><strong>${entry.logNo}</strong><br/><small style="color:var(--text-muted);">${entry.orNumber}</small></td>
-                <td style="white-space:nowrap;">${entry.dateTime}<br/><small style="color:var(--text-muted);">${entry.isoDate}</small></td>
-                <td><strong>${entry.particulars}</strong><br/><small style="color:var(--text-muted);">Order: ${entry.orderId}</small></td>
-                <td><strong>${entry.clientName}</strong></td>
+                <td style="white-space:nowrap;"><strong>${escapeHtml(entry.logNo)}</strong><br/><small style="color:var(--text-muted);">${escapeHtml(entry.orNumber)}</small></td>
+                <td style="white-space:nowrap;">${escapeHtml(entry.dateTime)}<br/><small style="color:var(--text-muted);">${escapeHtml(entry.isoDate)}</small></td>
+                <td><strong>${escapeHtml(entry.particulars)}</strong><br/><small style="color:var(--text-muted);">Order: ${escapeHtml(entry.orderId)}</small></td>
+                <td><strong>${escapeHtml(entry.clientName)}</strong></td>
                 <td>${entry.qty} pcs</td>
                 <td>${formatPeso(unitP, true)}</td>
                 <td><strong style="color:var(--green-text);">${formatPeso(
                   entry.amountPaid,
                   true
                 )}</strong></td>
-                <td><span class="status-pill ${badgeCls}">${entry.paymentType}</span></td>
-                <td><strong>${method}</strong>${refText}</td>
+                <td><span class="status-pill ${badgeCls}">${escapeHtml(entry.paymentType)}</span></td>
+                <td><strong>${escapeHtml(method)}</strong>${refText}</td>
                 <td>${proofCell}</td>
                 <td>${
                   entry.balanceRemaining === 0
@@ -165,7 +173,7 @@ export function initSalesLogbookModule(ctx: ModuleContext): {
               id="logSearchInput"
               class="toolbar-input"
               placeholder="Search txn, customer, ref..."
-              value="${searchQuery}"
+              value="${escapeHtml(searchQuery)}"
             />
             <select id="logTypeFilter" class="toolbar-input" style="width:auto;">
               <option value="ALL" ${filterType === "ALL" ? "selected" : ""}>All Types</option>
@@ -255,14 +263,15 @@ export function initSalesLogbookModule(ctx: ModuleContext): {
     }
 
     if (target.closest("#logPrintBtn")) {
-      const rows = ctx.state.salesLogbook
+      const printableEntries = getFilteredEntries();
+      const rows = printableEntries
         .map(
           (entry) => `<tr>
-            <td>${entry.logNo}</td>
-            <td>${entry.isoDate}</td>
-            <td>${entry.clientName} (${entry.orderId})</td>
-            <td>${entry.particulars}</td>
-            <td>${entry.paymentMethod || "Cash"}</td>
+            <td>${escapeHtml(entry.logNo)}</td>
+            <td>${escapeHtml(entry.isoDate)}</td>
+            <td>${escapeHtml(entry.clientName)} (${escapeHtml(entry.orderId)})</td>
+            <td>${escapeHtml(entry.particulars)}</td>
+            <td>${escapeHtml(entry.paymentMethod || "Cash")}</td>
             <td>${formatPeso(entry.amountPaid, true)}</td>
             <td>${
               entry.balanceRemaining === 0

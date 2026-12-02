@@ -15,6 +15,9 @@
 //   - Accepts both Philippine mobile formats (09XXXXXXXXX & 639XXXXXXXXX)
 // ============================================================================
 
+import { isSupabaseConfigured } from "../../lib/supabaseClient";
+import { isUuid } from "../../services/supabaseMappers";
+import { recordStaffSalaryPaymentInSupabase } from "../../services/supabaseRepository";
 import { appendAuditLog } from "../../store/systemStore";
 import type {
   PaymentMethod,
@@ -31,7 +34,7 @@ import {
   computeSalaryStatus,
   roundCurrency,
 } from "../../utils/calculations";
-import { restoreInputFocus } from "../../utils/dom";
+import { escapeHtml, restoreInputFocus } from "../../utils/dom";
 import {
   formatLogbookDateNow,
   formatPeso,
@@ -132,8 +135,11 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
   let editingSalaryRecordId: string | null = null;
   let preselectedSalaryStaffId = "";
 
-  // Record Salary Payment Modal state
+  // Record Salary Payment Modal state + double-submit guards
   let paySalaryRecordId: string | null = null;
+  let isSubmittingStaff = false;
+  let isSubmittingSalaryRecord = false;
+  let isSubmittingSalaryPayment = false;
 
   function findAttendance(
     staffId: string,
@@ -201,13 +207,13 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
               const curRemarks = rec?.remarks || "";
               const isMarked = Boolean(rec);
 
-              return `<tr data-att-staff-row="${staff.id}">
+              return `<tr data-att-staff-row="${escapeHtml(staff.id)}">
                 <td>
-                  <strong>${staff.fullName}</strong>
-                  <div style="font-size:0.73rem;color:var(--text-muted);">${staff.staffCode} &bull; ${staff.positionTitle}</div>
+                  <strong>${escapeHtml(staff.fullName)}</strong>
+                  <div style="font-size:0.73rem;color:var(--text-muted);">${escapeHtml(staff.staffCode)} &bull; ${escapeHtml(staff.positionTitle)}</div>
                 </td>
                 <td>
-                  <select class="toolbar-input att-status-sel" data-att-status="${staff.id}" style="width:auto;min-width:115px;">
+                  <select class="toolbar-input att-status-sel" data-att-status="${escapeHtml(staff.id)}" style="width:auto;min-width:115px;">
                     ${ATTENDANCE_STATUSES.map(
                       (st) =>
                         `<option value="${st}" ${
@@ -217,18 +223,18 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
                   </select>
                 </td>
                 <td>
-                  <input type="time" class="toolbar-input" data-att-in="${staff.id}" value="${curTimeIn}" style="width:116px;" />
+                  <input type="time" class="toolbar-input" data-att-in="${escapeHtml(staff.id)}" value="${escapeHtml(curTimeIn)}" style="width:116px;" />
                 </td>
                 <td>
-                  <input type="time" class="toolbar-input" data-att-out="${staff.id}" value="${curTimeOut}" style="width:116px;" />
+                  <input type="time" class="toolbar-input" data-att-out="${escapeHtml(staff.id)}" value="${escapeHtml(curTimeOut)}" style="width:116px;" />
                 </td>
                 <td>
-                  <input type="text" class="toolbar-input" data-att-remarks="${staff.id}" value="${curRemarks}" placeholder="Optional note" style="min-width:130px;" />
+                  <input type="text" class="toolbar-input" data-att-remarks="${escapeHtml(staff.id)}" value="${escapeHtml(curRemarks)}" placeholder="Optional note" style="min-width:130px;" />
                 </td>
                 <td>
                   <button type="button" class="btn ${
                     isMarked ? "btn-light" : "btn-red"
-                  } btn-sm" data-save-att-id="${staff.id}">
+                  } btn-sm" data-save-att-id="${escapeHtml(staff.id)}">
                     ${isMarked ? "Update" : "Mark"}
                   </button>
                 </td>
@@ -256,30 +262,30 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
               const isPaid = rec.status === "Paid";
               return `<tr>
                 <td>
-                  <strong>${stf?.fullName || rec.staffMemberId}</strong>
-                  <div style="font-size:0.72rem;color:var(--text-muted);">${stf?.positionTitle || rec.staffMemberId}</div>
+                  <strong>${escapeHtml(stf?.fullName || rec.staffMemberId)}</strong>
+                  <div style="font-size:0.72rem;color:var(--text-muted);">${escapeHtml(stf?.positionTitle || rec.staffMemberId)}</div>
                 </td>
                 <td><strong>${formatPeso(rec.salaryRate, true)}</strong></td>
                 <td>
-                  <span class="module-tag tag-blue">${rec.salaryPeriod}</span>
-                  <div style="font-size:0.72rem;color:var(--text-muted);margin-top:2px;">${rec.periodLabel} (${rec.unitsWorked})</div>
+                  <span class="module-tag tag-blue">${escapeHtml(rec.salaryPeriod)}</span>
+                  <div style="font-size:0.72rem;color:var(--text-muted);margin-top:2px;">${escapeHtml(rec.periodLabel)} (${rec.unitsWorked})</div>
                 </td>
                 <td><strong>${formatPeso(rec.totalEarned, true)}</strong></td>
                 <td><strong style="color:var(--green-text);">${formatPeso(rec.amountPaid, true)}</strong></td>
                 <td><strong style="color:${
                   rec.remainingBalance > 0 ? "var(--brand-red)" : "var(--green-text)"
                 };">${formatPeso(rec.remainingBalance, true)}</strong></td>
-                <td>${rec.lastPaymentDate || "&mdash;"}</td>
-                <td><span class="status-pill ${getSalaryStatusPillClass(rec.status)}">${rec.status}</span></td>
+                <td>${escapeHtml(rec.lastPaymentDate || "") || "&mdash;"}</td>
+                <td><span class="status-pill ${getSalaryStatusPillClass(rec.status)}">${escapeHtml(rec.status)}</span></td>
                 <td>
                   <div style="display:flex;gap:4px;flex-wrap:wrap;">
                     ${
                       !isPaid
-                        ? `<button type="button" class="btn btn-red btn-sm" data-pay-salary-id="${rec.id}">Pay</button>`
+                        ? `<button type="button" class="btn btn-red btn-sm" data-pay-salary-id="${escapeHtml(rec.id)}">Pay</button>`
                         : ""
                     }
-                    <button type="button" class="btn btn-light btn-sm" data-edit-salary-id="${rec.id}">Edit</button>
-                    <button type="button" class="btn btn-light btn-sm" data-view-sal-hist-staff="${rec.staffMemberId}">History</button>
+                    <button type="button" class="btn btn-light btn-sm" data-edit-salary-id="${escapeHtml(rec.id)}">Edit</button>
+                    <button type="button" class="btn btn-light btn-sm" data-view-sal-hist-staff="${escapeHtml(rec.staffMemberId)}">History</button>
                   </div>
                 </td>
               </tr>`;
@@ -314,14 +320,14 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
             .map((pay) => {
               const stf = staffNameMap.get(pay.staffMemberId);
               return `<tr>
-                <td><strong>${pay.paymentDate}</strong><br/><small style="color:var(--text-muted);">${pay.id}</small></td>
-                <td><strong>${stf?.fullName || pay.staffMemberId}</strong></td>
-                <td><span class="module-tag tag-blue">${pay.salaryPeriod}</span> <small style="color:var(--text-muted);">${pay.periodLabel}</small></td>
+                <td><strong>${escapeHtml(pay.paymentDate)}</strong><br/><small style="color:var(--text-muted);">${escapeHtml(pay.id)}</small></td>
+                <td><strong>${escapeHtml(stf?.fullName || pay.staffMemberId)}</strong></td>
+                <td><span class="module-tag tag-blue">${escapeHtml(pay.salaryPeriod)}</span> <small style="color:var(--text-muted);">${escapeHtml(pay.periodLabel)}</small></td>
                 <td><strong style="color:var(--green-text);">${formatPeso(pay.amountPaid, true)}</strong></td>
                 <td><strong style="color:${
                   pay.remainingAfter > 0 ? "var(--brand-red)" : "var(--green-text)"
                 };">${formatPeso(pay.remainingAfter, true)}</strong></td>
-                <td>${pay.paymentMethod}${pay.notes ? ` &bull; <small style="color:var(--text-muted);">${pay.notes}</small>` : ""}</td>
+                <td>${escapeHtml(pay.paymentMethod)}${pay.notes ? ` &bull; <small style="color:var(--text-muted);">${escapeHtml(pay.notes)}</small>` : ""}</td>
               </tr>`;
             })
             .join("")
@@ -361,11 +367,11 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
             .map((rec) => {
               const stf = staffNameMap.get(rec.staffMemberId);
               return `<tr>
-                <td><strong>${rec.attendanceDate}</strong></td>
-                <td><strong>${stf?.fullName || rec.staffMemberId}</strong><br/><small style="color:var(--text-muted);">${stf?.positionTitle || ""}</small></td>
-                <td><span class="status-pill ${getStatusPillClass(rec.status)}">${rec.status}</span></td>
-                <td>${rec.timeIn || "&mdash;"} &ndash; ${rec.timeOut || "&mdash;"}</td>
-                <td>${rec.remarks || "&mdash;"}</td>
+                <td><strong>${escapeHtml(rec.attendanceDate)}</strong></td>
+                <td><strong>${escapeHtml(stf?.fullName || rec.staffMemberId)}</strong><br/><small style="color:var(--text-muted);">${escapeHtml(stf?.positionTitle || "")}</small></td>
+                <td><span class="status-pill ${getStatusPillClass(rec.status)}">${escapeHtml(rec.status)}</span></td>
+                <td>${escapeHtml(rec.timeIn || "") || "&mdash;"} &ndash; ${escapeHtml(rec.timeOut || "") || "&mdash;"}</td>
+                <td>${escapeHtml(rec.remarks || "") || "&mdash;"}</td>
               </tr>`;
             })
             .join("")
@@ -377,19 +383,19 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
         ? staffList
             .map(
               (s) => `<tr>
-                <td><strong>${s.fullName}</strong><br/><small style="color:var(--text-muted);">${s.staffCode}</small></td>
-                <td>${s.positionTitle}</td>
-                <td>${s.contactNumber || "&mdash;"}</td>
-                <td><strong>${formatPeso(s.salaryRate || 0, true)}</strong> / ${s.salaryPeriod || "Daily"}</td>
-                <td>${s.shiftSchedule}</td>
+                <td><strong>${escapeHtml(s.fullName)}</strong><br/><small style="color:var(--text-muted);">${escapeHtml(s.staffCode)}</small></td>
+                <td>${escapeHtml(s.positionTitle)}</td>
+                <td>${escapeHtml(s.contactNumber || "") || "&mdash;"}</td>
+                <td><strong>${formatPeso(s.salaryRate || 0, true)}</strong> / ${escapeHtml(s.salaryPeriod || "Daily")}</td>
+                <td>${escapeHtml(s.shiftSchedule)}</td>
                 <td><span class="status-pill ${
                   s.accountStatus === "Active" ? "status-available" : "status-out"
-                }">${s.accountStatus}</span></td>
+                }">${escapeHtml(s.accountStatus)}</span></td>
                 <td>
                   <div style="display:flex;gap:5px;flex-wrap:wrap;">
-                    <button type="button" class="btn btn-light btn-sm" data-quick-salary-staff="${s.id}">+ Salary</button>
-                    <button type="button" class="btn btn-light btn-sm" data-edit-staff-id="${s.id}">Edit</button>
-                    <button type="button" class="btn btn-danger-outline btn-sm" data-del-staff-id="${s.id}">Delete</button>
+                    <button type="button" class="btn btn-light btn-sm" data-quick-salary-staff="${escapeHtml(s.id)}">+ Salary</button>
+                    <button type="button" class="btn btn-light btn-sm" data-edit-staff-id="${escapeHtml(s.id)}">Edit</button>
+                    <button type="button" class="btn btn-danger-outline btn-sm" data-del-staff-id="${escapeHtml(s.id)}">Delete</button>
                   </div>
                 </td>
               </tr>`
@@ -407,7 +413,9 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
         <div class="jm-modal-card jm-restock-modal">
           <div class="jm-modal-head">
             <h3 id="staffRegModalTitle">${
-              editStaff ? `Edit Staff &mdash; ${editStaff.fullName}` : "Add Staff Member"
+              editStaff
+                ? `Edit Staff &mdash; ${escapeHtml(editStaff.fullName)}`
+                : "Add Staff Member"
             }</h3>
             <button type="button" class="modal-close-btn" id="staffCloseModalBtn" aria-label="Close">&times;</button>
           </div>
@@ -416,33 +424,33 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
             <div class="form-grid-2">
               <div class="field">
                 <label for="stfModalName">Full Name *</label>
-                <input type="text" id="stfModalName" value="${
+                <input type="text" id="stfModalName" value="${escapeHtml(
                   editStaff?.fullName || ""
-                }" placeholder="e.g., Carlo Mendoza" required />
+                )}" placeholder="e.g., Carlo Mendoza" required />
               </div>
               <div class="field">
                 <label for="stfModalPosition">Position *</label>
-                <input type="text" id="stfModalPosition" value="${
+                <input type="text" id="stfModalPosition" value="${escapeHtml(
                   editStaff?.positionTitle || ""
-                }" placeholder="e.g., Sublimation Artist" required />
+                )}" placeholder="e.g., Sublimation Artist" required />
               </div>
             </div>
 
             <div class="form-grid-2">
               <div class="field">
                 <label for="stfModalMobile">Philippine Mobile *</label>
-                <input type="tel" id="stfModalMobile" value="${
+                <input type="tel" id="stfModalMobile" value="${escapeHtml(
                   editStaff?.contactNumber || ""
-                }" maxlength="13" placeholder="${PH_MOBILE_EXAMPLE}" class="${
+                )}" maxlength="13" placeholder="${PH_MOBILE_EXAMPLE}" class="${
       modalMobileError ? "input-error" : ""
     }" required />
-                <span id="stfModalMobileError" class="field-error-text">${modalMobileError}</span>
+                <span id="stfModalMobileError" class="field-error-text">${escapeHtml(modalMobileError)}</span>
               </div>
               <div class="field">
                 <label for="stfModalShift">Shift Schedule</label>
-                <input type="text" id="stfModalShift" value="${
+                <input type="text" id="stfModalShift" value="${escapeHtml(
                   editStaff?.shiftSchedule || "Mon–Sat 8:00 AM – 5:00 PM"
-                }" />
+                )}" />
               </div>
             </div>
 
@@ -554,9 +562,9 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
 
             <div class="field">
               <label for="salPeriodLabelInput">Period Label / Date Range *</label>
-              <input type="text" id="salPeriodLabelInput" value="${
+              <input type="text" id="salPeriodLabelInput" value="${escapeHtml(
                 editSalRec?.periodLabel || defaultPeriodLabel(defaultPeriod)
-              }" placeholder="e.g., 2026-12-03, Week of 2026-12-01, or December 2026" required />
+              )}" placeholder="e.g., 2026-12-03, Week of 2026-12-01, or December 2026" required />
             </div>
 
             <div class="form-grid-3">
@@ -587,9 +595,9 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
 
             <div class="field">
               <label for="salNotesInput">Notes / Correction Reason</label>
-              <input type="text" id="salNotesInput" value="${
+              <input type="text" id="salNotesInput" value="${escapeHtml(
                 editSalRec?.notes || ""
-              }" placeholder="Optional note or reason for correction" />
+              )}" placeholder="Optional note or reason for correction" />
             </div>
 
             <div class="jm-modal-actions">
@@ -622,7 +630,7 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
           </div>
 
           <div class="otp-notice-banner" style="margin-bottom:10px;">
-            <strong>${payStaff?.fullName || payTarget.staffMemberId}</strong> &bull; ${payTarget.salaryPeriod} (${payTarget.periodLabel})<br/>
+            <strong>${escapeHtml(payStaff?.fullName || payTarget.staffMemberId)}</strong> &bull; ${escapeHtml(payTarget.salaryPeriod)} (${escapeHtml(payTarget.periodLabel)})<br/>
             Earned: <strong>${formatPeso(payTarget.totalEarned, true)}</strong> &bull;
             Paid: <strong style="color:var(--green-text);">${formatPeso(payTarget.amountPaid, true)}</strong> &bull;
             Remaining: <strong style="color:var(--brand-red);">${formatPeso(payTarget.remainingBalance, true)}</strong>
@@ -816,7 +824,7 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
             ${renderInfoTip("Historical staff attendance log filterable by staff member, date, or status.")}
           </div>
           <div class="toolbar-group">
-            <input type="search" id="attSearchInput" class="toolbar-input" placeholder="Search date or name..." value="${searchQuery}" />
+            <input type="search" id="attSearchInput" class="toolbar-input" placeholder="Search date or name..." value="${escapeHtml(searchQuery)}" />
             <select id="attHistoryStaffSel" class="toolbar-input" style="width:auto;">
               <option value="ALL">All Staff</option>
               ${staffList
@@ -1232,14 +1240,14 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
         .map((r) => {
           const stf = map.get(r.staffMemberId);
           return `<tr>
-            <td>${stf?.fullName || r.staffMemberId}</td>
-            <td>${r.salaryPeriod} (${r.periodLabel})</td>
+            <td>${escapeHtml(stf?.fullName || r.staffMemberId)}</td>
+            <td>${escapeHtml(r.salaryPeriod)} (${escapeHtml(r.periodLabel)})</td>
             <td>${formatPeso(r.salaryRate, true)}</td>
             <td>${formatPeso(r.totalEarned, true)}</td>
             <td>${formatPeso(r.amountPaid, true)}</td>
             <td>${formatPeso(r.remainingBalance, true)}</td>
-            <td>${r.lastPaymentDate || "—"}</td>
-            <td>${r.status}</td>
+            <td>${escapeHtml(r.lastPaymentDate || "—")}</td>
+            <td>${escapeHtml(r.status)}</td>
           </tr>`;
         })
         .join("");
@@ -1267,12 +1275,12 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
         .map((a) => {
           const stf = map.get(a.staffMemberId);
           return `<tr>
-            <td>${a.attendanceDate}</td>
-            <td>${stf?.fullName || a.staffMemberId}</td>
-            <td>${stf?.positionTitle || "—"}</td>
-            <td>${a.status}</td>
-            <td>${a.timeIn || "—"} – ${a.timeOut || "—"}</td>
-            <td>${a.remarks || "—"}</td>
+            <td>${escapeHtml(a.attendanceDate)}</td>
+            <td>${escapeHtml(stf?.fullName || a.staffMemberId)}</td>
+            <td>${escapeHtml(stf?.positionTitle || "—")}</td>
+            <td>${escapeHtml(a.status)}</td>
+            <td>${escapeHtml(a.timeIn || "—")} – ${escapeHtml(a.timeOut || "—")}</td>
+            <td>${escapeHtml(a.remarks || "—")}</td>
           </tr>`;
         })
         .join("");
@@ -1300,6 +1308,7 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
     // 1. Add / Edit Staff Modal Submit
     if (form.id === "staffModalForm") {
       e.preventDefault();
+      if (isSubmittingStaff) return;
 
       const fullName =
         (document.getElementById("stfModalName") as HTMLInputElement | null)?.value.trim() ||
@@ -1345,69 +1354,75 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
       }
       modalMobileError = "";
 
-      const confirmed = await ctx.confirmAction({
-        title: editingStaffId ? "Update Staff Member" : "Register Staff Member",
-        message: editingStaffId
-          ? `Save changes for "${fullName}" (${positionTitle})?`
-          : `Register "${fullName}" (${positionTitle}) in Staff Monitoring?`,
-        confirmLabel: "Confirm",
-      });
-      if (!confirmed) return;
+      isSubmittingStaff = true;
+      try {
+        const confirmed = await ctx.confirmAction({
+          title: editingStaffId ? "Update Staff Member" : "Register Staff Member",
+          message: editingStaffId
+            ? `Save changes for "${fullName}" (${positionTitle})?`
+            : `Register "${fullName}" (${positionTitle}) in Staff Monitoring?`,
+          confirmLabel: "Confirm",
+        });
+        if (!confirmed) return;
 
-      if (editingStaffId) {
-        const existing = ctx.state.staffMembers.find(
-          (s) => s.id === editingStaffId
-        );
-        if (existing) {
-          existing.fullName = fullName;
-          existing.positionTitle = positionTitle;
-          existing.contactNumber = phoneCheck.normalized;
-          existing.shiftSchedule = shiftSchedule;
-          existing.salaryRate = salaryRate;
-          existing.salaryPeriod = salaryPeriod;
-          existing.accountStatus = accountStatus;
+        if (editingStaffId) {
+          const existing = ctx.state.staffMembers.find(
+            (s) => s.id === editingStaffId
+          );
+          if (existing) {
+            existing.fullName = fullName;
+            existing.positionTitle = positionTitle;
+            existing.contactNumber = phoneCheck.normalized;
+            existing.shiftSchedule = shiftSchedule;
+            existing.salaryRate = salaryRate;
+            existing.salaryPeriod = salaryPeriod;
+            existing.accountStatus = accountStatus;
+          }
+          staffModalOpen = false;
+          editingStaffId = null;
+          ctx.refreshAll();
+          ctx.showToast(`Updated staff member "${fullName}".`);
+          return;
         }
+
+        const code = generateNextStaffCode(ctx.state.staffMembers);
+        const newStaff: StaffMember = {
+          id: code,
+          staffCode: code,
+          fullName,
+          contactNumber: phoneCheck.normalized,
+          positionTitle,
+          roleLevel: "staff",
+          availabilityStatus: "On Duty",
+          accountStatus,
+          shiftSchedule,
+          salaryRate,
+          salaryPeriod,
+          permissions: {
+            canManagePOS: false,
+            canManageOrders: false,
+            canManageInventory: false,
+            canVerifyPayments: false,
+            canViewReports: false,
+          },
+          createdAt: getTodayIsoDate(),
+        };
+
+        ctx.state.staffMembers.push(newStaff);
         staffModalOpen = false;
         editingStaffId = null;
         ctx.refreshAll();
-        ctx.showToast(`Updated staff member "${fullName}".`);
-        return;
+        ctx.showToast(`Registered "${fullName}" (${code}).`);
+      } finally {
+        isSubmittingStaff = false;
       }
-
-      const code = generateNextStaffCode(ctx.state.staffMembers);
-      const newStaff: StaffMember = {
-        id: code,
-        staffCode: code,
-        fullName,
-        contactNumber: phoneCheck.normalized,
-        positionTitle,
-        roleLevel: "staff",
-        availabilityStatus: "On Duty",
-        accountStatus,
-        shiftSchedule,
-        salaryRate,
-        salaryPeriod,
-        permissions: {
-          canManagePOS: false,
-          canManageOrders: false,
-          canManageInventory: false,
-          canVerifyPayments: false,
-          canViewReports: false,
-        },
-        createdAt: getTodayIsoDate(),
-      };
-
-      ctx.state.staffMembers.push(newStaff);
-      staffModalOpen = false;
-      editingStaffId = null;
-      ctx.refreshAll();
-      ctx.showToast(`Registered "${fullName}" (${code}).`);
       return;
     }
 
     // 2. Add / Edit Salary Record Modal Submit
     if (form.id === "salaryRecordForm") {
       e.preventDefault();
+      if (isSubmittingSalaryRecord) return;
       if (!ctx.state.staffSalaryRecords) ctx.state.staffSalaryRecords = [];
 
       const staffId =
@@ -1463,120 +1478,125 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
         return;
       }
 
-      if (editingSalaryRecordId) {
-        const existing = ctx.state.staffSalaryRecords.find(
-          (r) => r.id === editingSalaryRecordId
-        );
-        if (!existing) return;
-        if (totalEarned < existing.amountPaid) {
-          ctx.showToast(
-            `Total salary earned cannot be lower than already recorded payments (${formatPeso(
-              existing.amountPaid,
-              true
-            )}).`
+      isSubmittingSalaryRecord = true;
+      try {
+        if (editingSalaryRecordId) {
+          const existing = ctx.state.staffSalaryRecords.find(
+            (r) => r.id === editingSalaryRecordId
           );
+          if (!existing) return;
+          if (totalEarned < existing.amountPaid) {
+            ctx.showToast(
+              `Total salary earned cannot be lower than already recorded payments (${formatPeso(
+                existing.amountPaid,
+                true
+              )}).`
+            );
+            return;
+          }
+
+          const ok = await ctx.confirmAction({
+            title: "Update Salary Record",
+            message: `Save updated ${period} salary (${formatPeso(
+              totalEarned,
+              true
+            )}) for ${stf.fullName}?`,
+            confirmLabel: "Confirm",
+          });
+          if (!ok) return;
+
+          const prevEarned = existing.totalEarned;
+          existing.salaryRate = salaryRate;
+          existing.salaryPeriod = period;
+          existing.periodLabel = periodLabel;
+          existing.unitsWorked = unitsWorked;
+          existing.totalEarned = totalEarned;
+          existing.notes = notes;
+          existing.updatedAt = formatLogbookDateNow();
+          recalcSalaryRecordFromPayments(existing);
+
+          stf.salaryRate = salaryRate;
+          stf.salaryPeriod = period;
+
+          appendAuditLog(
+            ctx.state,
+            "Staff Salary",
+            `Updated salary record ${existing.id} for ${stf.fullName} (${formatPeso(
+              prevEarned,
+              true
+            )} -> ${formatPeso(totalEarned, true)}).`,
+            {
+              actionType: "staff_admin",
+              staffMemberId: stf.id,
+              recordAffected: existing.id,
+              previousValue: formatPeso(prevEarned, true),
+              updatedValue: formatPeso(totalEarned, true),
+            }
+          );
+
+          salaryModalOpen = false;
+          editingSalaryRecordId = null;
+          ctx.refreshAll();
+          ctx.showToast(`Salary record updated for ${stf.fullName}.`);
           return;
         }
 
         const ok = await ctx.confirmAction({
-          title: "Update Salary Record",
-          message: `Save updated ${period} salary (${formatPeso(
+          title: "Add Salary Record",
+          message: `Create ${period} salary record of ${formatPeso(
             totalEarned,
             true
-          )}) for ${stf.fullName}?`,
+          )} for ${stf.fullName} (${periodLabel})?`,
           confirmLabel: "Confirm",
         });
         if (!ok) return;
 
-        const prevEarned = existing.totalEarned;
-        existing.salaryRate = salaryRate;
-        existing.salaryPeriod = period;
-        existing.periodLabel = periodLabel;
-        existing.unitsWorked = unitsWorked;
-        existing.totalEarned = totalEarned;
-        existing.notes = notes;
-        existing.updatedAt = formatLogbookDateNow();
-        recalcSalaryRecordFromPayments(existing);
-
+        const newRec: StaffSalaryRecord = {
+          id: generateNextSalaryRecordId(ctx.state.staffSalaryRecords),
+          staffMemberId: stf.id,
+          salaryRate,
+          salaryPeriod: period,
+          periodLabel,
+          unitsWorked,
+          totalEarned,
+          amountPaid: 0,
+          remainingBalance: totalEarned,
+          status: "Unpaid",
+          notes,
+          updatedAt: formatLogbookDateNow(),
+        };
+        ctx.state.staffSalaryRecords.unshift(newRec);
         stf.salaryRate = salaryRate;
         stf.salaryPeriod = period;
 
         appendAuditLog(
           ctx.state,
           "Staff Salary",
-          `Updated salary record ${existing.id} for ${stf.fullName} (${formatPeso(
-            prevEarned,
+          `Created ${period} salary record ${newRec.id} for ${stf.fullName} (${formatPeso(
+            totalEarned,
             true
-          )} -> ${formatPeso(totalEarned, true)}).`,
+          )}).`,
           {
             actionType: "staff_admin",
             staffMemberId: stf.id,
-            recordAffected: existing.id,
-            previousValue: formatPeso(prevEarned, true),
-            updatedValue: formatPeso(totalEarned, true),
+            recordAffected: newRec.id,
           }
         );
 
         salaryModalOpen = false;
-        editingSalaryRecordId = null;
+        preselectedSalaryStaffId = "";
         ctx.refreshAll();
-        ctx.showToast(`Salary record updated for ${stf.fullName}.`);
-        return;
+        ctx.showToast(`Salary record added for ${stf.fullName}.`);
+      } finally {
+        isSubmittingSalaryRecord = false;
       }
-
-      const ok = await ctx.confirmAction({
-        title: "Add Salary Record",
-        message: `Create ${period} salary record of ${formatPeso(
-          totalEarned,
-          true
-        )} for ${stf.fullName} (${periodLabel})?`,
-        confirmLabel: "Confirm",
-      });
-      if (!ok) return;
-
-      const newRec: StaffSalaryRecord = {
-        id: generateNextSalaryRecordId(ctx.state.staffSalaryRecords),
-        staffMemberId: stf.id,
-        salaryRate,
-        salaryPeriod: period,
-        periodLabel,
-        unitsWorked,
-        totalEarned,
-        amountPaid: 0,
-        remainingBalance: totalEarned,
-        status: "Unpaid",
-        notes,
-        updatedAt: formatLogbookDateNow(),
-      };
-      ctx.state.staffSalaryRecords.unshift(newRec);
-      stf.salaryRate = salaryRate;
-      stf.salaryPeriod = period;
-
-      appendAuditLog(
-        ctx.state,
-        "Staff Salary",
-        `Created ${period} salary record ${newRec.id} for ${stf.fullName} (${formatPeso(
-          totalEarned,
-          true
-        )}).`,
-        {
-          actionType: "staff_admin",
-          staffMemberId: stf.id,
-          recordAffected: newRec.id,
-        }
-      );
-
-      salaryModalOpen = false;
-      preselectedSalaryStaffId = "";
-      ctx.refreshAll();
-      ctx.showToast(`Salary record added for ${stf.fullName}.`);
       return;
     }
 
-    // 3. Record Salary Payment Modal Submit
+    // 3. Record Salary Payment Modal Submit (Atomic RPC + Double-Submit Lock)
     if (form.id === "salaryPaymentForm") {
       e.preventDefault();
-      if (!paySalaryRecordId) return;
+      if (isSubmittingSalaryPayment || !paySalaryRecordId) return;
       const rec = (ctx.state.staffSalaryRecords || []).find(
         (r) => r.id === paySalaryRecordId
       );
@@ -1614,64 +1634,92 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
         return;
       }
 
-      const confirmed = await ctx.confirmAction({
-        title: "Confirm Salary Payment",
-        message: `Are you sure you want to record a ${paymentMethod} salary payment of ${formatPeso(
-          amount,
-          true
-        )} for ${stf?.fullName || rec.staffMemberId} (${rec.salaryPeriod} — ${
-          rec.periodLabel
-        })?`,
-        confirmLabel: "Confirm",
-      });
-      if (!confirmed) return;
-
-      if (!ctx.state.staffSalaryPayments) ctx.state.staffSalaryPayments = [];
-      const nextPaid = roundCurrency(rec.amountPaid + amount);
-      const remainingAfter = computeRemainingSalary(rec.totalEarned, nextPaid);
-
-      const payment: StaffSalaryPayment = {
-        id: generateNextSalaryPaymentId(ctx.state.staffSalaryPayments),
-        salaryRecordId: rec.id,
-        staffMemberId: rec.staffMemberId,
-        salaryPeriod: rec.salaryPeriod,
-        periodLabel: rec.periodLabel,
-        amountPaid: amount,
-        remainingAfter,
-        paymentDate,
-        paymentMethod,
-        notes,
-        recordedAt: formatLogbookDateNow(),
-      };
-
-      ctx.state.staffSalaryPayments.unshift(payment);
-      rec.lastPaymentDate = paymentDate;
-      rec.updatedAt = formatLogbookDateNow();
-      recalcSalaryRecordFromPayments(rec);
-
-      appendAuditLog(
-        ctx.state,
-        "Staff Salary",
-        `Recorded ${paymentMethod} salary payment ${payment.id} of ${formatPeso(
-          amount,
-          true
-        )} for ${stf?.fullName || rec.staffMemberId}. Status: ${rec.status}.`,
-        {
-          actionType: "payment",
-          staffMemberId: rec.staffMemberId,
-          recordAffected: rec.id,
-          updatedValue: `Paid ${formatPeso(rec.amountPaid, true)} / Remaining ${formatPeso(
-            rec.remainingBalance,
+      isSubmittingSalaryPayment = true;
+      try {
+        const confirmed = await ctx.confirmAction({
+          title: "Confirm Salary Payment",
+          message: `Are you sure you want to record a ${paymentMethod} salary payment of ${formatPeso(
+            amount,
             true
-          )} (${rec.status})`,
-        }
-      );
+          )} for ${stf?.fullName || rec.staffMemberId} (${rec.salaryPeriod} — ${
+            rec.periodLabel
+          })?`,
+          confirmLabel: "Confirm",
+        });
+        if (!confirmed) return;
 
-      paySalaryRecordId = null;
-      ctx.refreshAll();
-      ctx.showToast(
-        `Recorded ${formatPeso(amount, true)} salary payment (${rec.status}).`
-      );
+        let paymentCode = generateNextSalaryPaymentId(
+          ctx.state.staffSalaryPayments || []
+        );
+
+        // Execute atomic PostgreSQL RPC with FOR UPDATE lock when synced with Supabase
+        if (isSupabaseConfigured() && isUuid(rec.dbId)) {
+          const rpcRes = await recordStaffSalaryPaymentInSupabase({
+            salaryRecordId: rec.dbId,
+            amount,
+            paymentDate,
+            paymentMethod,
+            notes,
+          });
+          if (!rpcRes.success || !rpcRes.data) {
+            ctx.showToast(
+              rpcRes.error ||
+                "Server safeguard rejected this salary payment. Please refresh and try again."
+            );
+            return;
+          }
+          paymentCode = rpcRes.data.paymentCode;
+        }
+
+        if (!ctx.state.staffSalaryPayments) ctx.state.staffSalaryPayments = [];
+        const nextPaid = roundCurrency(rec.amountPaid + amount);
+        const remainingAfter = computeRemainingSalary(rec.totalEarned, nextPaid);
+
+        const payment: StaffSalaryPayment = {
+          id: paymentCode,
+          salaryRecordId: rec.id,
+          staffMemberId: rec.staffMemberId,
+          salaryPeriod: rec.salaryPeriod,
+          periodLabel: rec.periodLabel,
+          amountPaid: amount,
+          remainingAfter,
+          paymentDate,
+          paymentMethod,
+          notes,
+          recordedAt: formatLogbookDateNow(),
+        };
+
+        ctx.state.staffSalaryPayments.unshift(payment);
+        rec.lastPaymentDate = paymentDate;
+        rec.updatedAt = formatLogbookDateNow();
+        recalcSalaryRecordFromPayments(rec);
+
+        appendAuditLog(
+          ctx.state,
+          "Staff Salary",
+          `Recorded ${paymentMethod} salary payment ${payment.id} of ${formatPeso(
+            amount,
+            true
+          )} for ${stf?.fullName || rec.staffMemberId}. Status: ${rec.status}.`,
+          {
+            actionType: "payment",
+            staffMemberId: rec.staffMemberId,
+            recordAffected: rec.id,
+            updatedValue: `Paid ${formatPeso(rec.amountPaid, true)} / Remaining ${formatPeso(
+              rec.remainingBalance,
+              true
+            )} (${rec.status})`,
+          }
+        );
+
+        paySalaryRecordId = null;
+        ctx.refreshAll();
+        ctx.showToast(
+          `Recorded ${formatPeso(amount, true)} salary payment (${rec.status}).`
+        );
+      } finally {
+        isSubmittingSalaryPayment = false;
+      }
     }
   });
 

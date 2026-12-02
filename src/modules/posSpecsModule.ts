@@ -43,6 +43,7 @@ import {
 } from "../utils/calculations";
 import {
   copyToClipboard,
+  escapeHtml,
   handleImagePreviewClick,
 } from "../utils/dom";
 import {
@@ -152,10 +153,10 @@ function buildOfficialReceiptHtml(
       ? orderPayments
           .map(
             (p) => `<tr>
-              <td>${p.isoDate}</td>
-              <td>${p.paymentType}</td>
-              <td>${p.paymentMethod || "Cash"}${
-              p.referenceNumber ? ` (${p.referenceNumber})` : ""
+              <td>${escapeHtml(p.isoDate)}</td>
+              <td>${escapeHtml(p.paymentType)}</td>
+              <td>${escapeHtml(p.paymentMethod || "Cash")}${
+              p.referenceNumber ? ` (${escapeHtml(p.referenceNumber)})` : ""
             }</td>
               <td style="text-align:right;"><strong>${formatPeso(
                 p.amountPaid,
@@ -181,11 +182,11 @@ function buildOfficialReceiptHtml(
       </div>
 
       <div class="receipt-meta-grid">
-        <div><span>Receipt / Txn No:</span> <strong>${receiptNo}</strong></div>
-        <div><span>Date:</span> <strong>${txnDate}</strong></div>
-        <div><span>Order ID:</span> <strong>#${order.id}</strong></div>
-        <div><span>Customer:</span> <strong>${order.clientName}</strong>${
-    order.clientContact ? ` (${order.clientContact})` : ""
+        <div><span>Receipt / Txn No:</span> <strong>${escapeHtml(receiptNo)}</strong></div>
+        <div><span>Date:</span> <strong>${escapeHtml(txnDate)}</strong></div>
+        <div><span>Order ID:</span> <strong>#${escapeHtml(order.id)}</strong></div>
+        <div><span>Customer:</span> <strong>${escapeHtml(order.clientName)}</strong>${
+    order.clientContact ? ` (${escapeHtml(order.clientContact)})` : ""
   }</div>
       </div>
 
@@ -202,11 +203,11 @@ function buildOfficialReceiptHtml(
         <tbody>
           <tr>
             <td>
-              <strong>${order.sublimationType}</strong><br/>
-              <small>${order.colorway} &bull; ${order.printingOption}</small>
+              <strong>${escapeHtml(order.sublimationType)}</strong><br/>
+              <small>${escapeHtml(order.colorway)} &bull; ${escapeHtml(order.printingOption)}</small>
               ${
                 order.designDetails
-                  ? `<br/><small>Design: ${order.designDetails}</small>`
+                  ? `<br/><small>Design: ${escapeHtml(order.designDetails)}</small>`
                   : ""
               }
             </td>
@@ -312,6 +313,8 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
   let contactErrorMsg = "";
   let receiptModalOrderId: string | null = null;
   let manualPayMethod: PaymentMethod = "Cash";
+  let isSubmittingOrder = false;
+  let isSubmittingPayment = false;
 
   function ensureAutoLinkForOrder(order: CustomOrder): string | null {
     if (order.stage === "Cancelled") return null;
@@ -395,9 +398,9 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
         ? orders
             .map(
               (o) =>
-                `<option value="${o.id}" ${
+                `<option value="${escapeHtml(o.id)}" ${
                   activeOrder && o.id === activeOrder.id ? "selected" : ""
-                }>#${o.id} — ${o.clientName} (${formatStageEcommerce(
+                }>#${escapeHtml(o.id)} — ${escapeHtml(o.clientName)} (${formatStageEcommerce(
                   o.stage
                 )})</option>`
             )
@@ -451,11 +454,11 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
         ? orderPayments
             .map(
               (p) => `<tr>
-                <td style="white-space:nowrap;"><strong>${p.isoDate}</strong><br/><small style="color:var(--text-muted);">${p.logNo}</small></td>
-                <td><span class="module-tag tag-blue">${p.paymentType}</span></td>
-                <td><strong>${p.paymentMethod || "Cash"}</strong>${
+                <td style="white-space:nowrap;"><strong>${escapeHtml(p.isoDate)}</strong><br/><small style="color:var(--text-muted);">${escapeHtml(p.logNo)}</small></td>
+                <td><span class="module-tag tag-blue">${escapeHtml(p.paymentType)}</span></td>
+                <td><strong>${escapeHtml(p.paymentMethod || "Cash")}</strong>${
                 p.referenceNumber
-                  ? `<br/><small style="color:var(--text-muted);">Ref: <code>${p.referenceNumber}</code></small>`
+                  ? `<br/><small style="color:var(--text-muted);">Ref: <code>${escapeHtml(p.referenceNumber)}</code></small>`
                   : ""
               }</td>
                 <td><strong style="color:var(--green-text);">${formatPeso(
@@ -494,26 +497,26 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
 
           <div class="spec-body">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-              <p class="spec-client">Order <strong>#${activeOrder.id} — ${
+              <p class="spec-client">Order <strong>#${escapeHtml(activeOrder.id)} — ${escapeHtml(
           activeOrder.clientName
-        }</strong></p>
+        )}</strong></p>
               ${
                 activeOrder.jerseyTemplateImage
-                  ? `<button type="button" class="proof-inline-chip" data-preview-src="${activeOrder.jerseyTemplateImage}" data-preview-title="Template — Order #${activeOrder.id}">
-                      <img src="${activeOrder.jerseyTemplateImage}" alt="Template" />
+                  ? `<button type="button" class="proof-inline-chip" data-preview-src="${escapeHtml(activeOrder.jerseyTemplateImage)}" data-preview-title="Template — Order #${escapeHtml(activeOrder.id)}">
+                      <img src="${escapeHtml(activeOrder.jerseyTemplateImage)}" alt="Template" />
                       <span>Template</span>
                     </button>`
                   : ""
               }
             </div>
-            <p class="spec-detail">${activeOrder.sublimationType} &bull; ${
+            <p class="spec-detail">${escapeHtml(activeOrder.sublimationType)} &bull; ${
           activeOrder.totalQty
         } pcs (${formatSizeSummary(activeOrder.sizes)})</p>
-            <p class="spec-subdetail">${activeOrder.colorway} &bull; ${
+            <p class="spec-subdetail">${escapeHtml(activeOrder.colorway)} &bull; ${escapeHtml(
           activeOrder.printingOption
-        }${
+        )}${
           activeOrder.clientContact
-            ? ` &bull; Mobile: <strong>${activeOrder.clientContact}</strong>`
+            ? ` &bull; Mobile: <strong>${escapeHtml(activeOrder.clientContact)}</strong>`
             : ""
         }</p>
             ${
@@ -521,7 +524,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
                 ? `<p class="spec-subdetail" style="padding:6px 8px;border-radius:6px;background:var(--bg-subtle);border:1px solid var(--border-color);">
                     ${
                       activeOrder.designDetails
-                        ? `<strong>Design:</strong> ${activeOrder.designDetails}`
+                        ? `<strong>Design:</strong> ${escapeHtml(activeOrder.designDetails)}`
                         : ""
                     }${
                     activeOrder.designDetails && activeOrder.orderNotes
@@ -529,7 +532,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
                       : ""
                   }${
                     activeOrder.orderNotes
-                      ? `<strong>Notes:</strong> ${activeOrder.orderNotes}`
+                      ? `<strong>Notes:</strong> ${escapeHtml(activeOrder.orderNotes)}`
                       : ""
                   }
                   </p>`
@@ -758,22 +761,22 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
             <div class="form-grid-2">
               <div class="field">
                 <label for="posClientInput">Customer / Team Name *</label>
-                <input type="text" id="posClientInput" value="${
+                <input type="text" id="posClientInput" value="${escapeHtml(
                   draft.clientName
-                }" placeholder="e.g., Cabuyao Eagles" required />
+                )}" placeholder="e.g., Cabuyao Eagles" required />
               </div>
               <div class="field">
                 <label for="posClientContactInput">Philippine Mobile *</label>
                 <input
                   type="tel"
                   id="posClientContactInput"
-                  value="${draft.clientContact}"
+                  value="${escapeHtml(draft.clientContact)}"
                   maxlength="13"
                   placeholder="${PH_MOBILE_EXAMPLE}"
                   class="${contactErrorMsg ? "input-error" : ""}"
                   required
                 />
-                <span id="posClientContactError" class="field-error-text">${contactErrorMsg}</span>
+                <span id="posClientContactError" class="field-error-text">${escapeHtml(contactErrorMsg)}</span>
               </div>
             </div>
 
@@ -784,32 +787,32 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
               </div>
               <div class="field">
                 <label for="posColorwayInput">Colorway / Colors</label>
-                <input type="text" id="posColorwayInput" value="${
+                <input type="text" id="posColorwayInput" value="${escapeHtml(
                   draft.colorway
-                }" placeholder="e.g., Red / Black / Gold" />
+                )}" placeholder="e.g., Red / Black / Gold" />
               </div>
             </div>
 
             <div class="form-grid-2">
               <div class="field">
                 <label for="posPrintingInput">Printing Method</label>
-                <input type="text" id="posPrintingInput" value="${
+                <input type="text" id="posPrintingInput" value="${escapeHtml(
                   draft.printingOption
-                }" placeholder="e.g., Full Sublimation + Numbers" />
+                )}" placeholder="e.g., Full Sublimation + Numbers" />
               </div>
               <div class="field">
                 <label for="posDesignDetailsInput">Design Specs</label>
-                <input type="text" id="posDesignDetailsInput" value="${
+                <input type="text" id="posDesignDetailsInput" value="${escapeHtml(
                   draft.designDetails
-                }" placeholder="e.g., V-neck, chest crest" />
+                )}" placeholder="e.g., V-neck, chest crest" />
               </div>
             </div>
 
             <div class="field">
               <label for="posOrderNotesInput">Order Notes</label>
-              <input type="text" id="posOrderNotesInput" value="${
+              <input type="text" id="posOrderNotesInput" value="${escapeHtml(
                 draft.orderNotes
-              }" placeholder="Optional pickup date or jersey notes" />
+              )}" placeholder="Optional pickup date or jersey notes" />
             </div>
 
             <div class="upload-box">
@@ -817,14 +820,14 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
               <div class="upload-left">
                 ${
                   draft.jerseyTemplateImage
-                    ? `<img src="${draft.jerseyTemplateImage}" alt="Template" class="upload-thumb" data-preview-src="${draft.jerseyTemplateImage}" data-preview-title="Jersey Template" />`
+                    ? `<img src="${escapeHtml(draft.jerseyTemplateImage)}" alt="Template" class="upload-thumb" data-preview-src="${escapeHtml(draft.jerseyTemplateImage)}" data-preview-title="Jersey Template" />`
                     : `<div class="upload-placeholder-icon">+</div>`
                 }
                 <div class="upload-meta">
                   <span class="upload-title">Jersey Design Template</span>
-                  <span class="upload-sub">${
+                  <span class="upload-sub">${escapeHtml(
                     draft.jerseyTemplateName || "Optional mockup (JPG, PNG, WEBP)"
-                  }</span>
+                  )}</span>
                 </div>
               </div>
               <div class="upload-actions">
@@ -895,8 +898,8 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
                     ${
                       showInitialRefField
                         ? `<div class="field" id="posInitialRefFieldWrap">
-                            <label for="posInitialPayRefInput">Reference # (${draft.initialPaymentMethod})</label>
-                            <input type="text" id="posInitialPayRefInput" value="${draft.initialPaymentRef}" placeholder="Enter reference number" />
+                            <label for="posInitialPayRefInput">Reference # (${escapeHtml(draft.initialPaymentMethod)})</label>
+                            <input type="text" id="posInitialPayRefInput" value="${escapeHtml(draft.initialPaymentRef)}" placeholder="Enter reference number" />
                           </div>`
                         : ""
                     }
@@ -1192,6 +1195,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
     // 1. Record Manual Order Payment
     if (form.id === "posRecordPaymentForm") {
       e.preventDefault();
+      if (isSubmittingPayment) return;
       const active = getSelectedOrder(ctx.state);
       if (!active) return;
 
@@ -1215,42 +1219,63 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
         (document.getElementById("posPayRemarksInput") as HTMLInputElement | null)
           ?.value || "";
 
-      const confirmed = await ctx.confirmAction({
-        title: "Record Payment",
-        message: `Are you sure you want to record a ${method} payment of ${formatPeso(
+      isSubmittingPayment = true;
+      try {
+        const confirmed = await ctx.confirmAction({
+          title: "Record Payment",
+          message: `Are you sure you want to record a ${method} payment of ${formatPeso(
+            amount,
+            true
+          )} for Order #${active.id}?`,
+          confirmLabel: "Confirm",
+        });
+        if (!confirmed) return;
+
+        const result = recordManualOrderPayment(ctx.state, {
+          orderId: active.id,
           amount,
-          true
-        )} for Order #${active.id}?`,
-        confirmLabel: "Confirm",
-      });
-      if (!confirmed) return;
+          paymentMethod: method,
+          referenceNumber: refNum,
+          paymentDate,
+          remarks,
+        });
 
-      const result = recordManualOrderPayment(ctx.state, {
-        orderId: active.id,
-        amount,
-        paymentMethod: method,
-        referenceNumber: refNum,
-        paymentDate,
-        remarks,
-      });
+        if (!result.success) {
+          ctx.showToast(result.error || "Unable to record payment.");
+          return;
+        }
 
-      if (!result.success) {
-        ctx.showToast(result.error || "Unable to record payment.");
-        return;
+        // Sync or revoke any active payment link to reflect updated balance
+        const updatedBal = computeRemainingBalance(
+          active.totalAmount,
+          active.amountPaid
+        );
+        (ctx.state.paymentVerificationLinks || []).forEach((lnk) => {
+          if (lnk.orderId === active.id && lnk.status === "Active") {
+            if (updatedBal <= 0) {
+              lnk.status = "Revoked";
+            } else {
+              lnk.expectedAmount = updatedBal;
+            }
+          }
+        });
+
+        ctx.refreshAll();
+        ctx.showToast(
+          `Payment recorded (${formatPeso(amount, true)}). Status: ${
+            result.paymentStatus === "Fully Paid" ? "PAID" : "TO PAY"
+          }.`
+        );
+      } finally {
+        isSubmittingPayment = false;
       }
-
-      ctx.refreshAll();
-      ctx.showToast(
-        `Payment recorded (${formatPeso(amount, true)}). Status: ${
-          result.paymentStatus === "Fully Paid" ? "PAID" : "TO PAY"
-        }.`
-      );
       return;
     }
 
     // 2. Place New Custom Order OR Update Existing Order
     if (form.id !== "posCreateOrderForm") return;
     e.preventDefault();
+    if (isSubmittingOrder) return;
 
     const clientName = draft.clientName.trim();
     if (!clientName) {
@@ -1293,43 +1318,64 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
         return;
       }
 
-      const confirmed = await ctx.confirmAction({
-        title: "Update Custom Order",
-        message: `Are you sure you want to save updates to Order #${existing.id} (${clientName})?`,
-        confirmLabel: "Confirm",
-      });
-      if (!confirmed) return;
+      isSubmittingOrder = true;
+      try {
+        const confirmed = await ctx.confirmAction({
+          title: "Update Custom Order",
+          message: `Are you sure you want to save updates to Order #${existing.id} (${clientName})?`,
+          confirmLabel: "Confirm",
+        });
+        if (!confirmed) return;
 
-      existing.clientName = clientName;
-      existing.clientContact = validPhone;
-      existing.sublimationType = draft.sublimationType;
-      existing.designDetails = draft.designDetails.trim();
-      existing.colorway = draft.colorway.trim() || "Standard Colorway";
-      existing.printingOption = draft.printingOption.trim() || "Full Sublimation";
-      existing.orderNotes = draft.orderNotes.trim();
-      existing.unitPrice = unitPrice;
-      existing.sizes = { ...draft.sizes };
-      existing.totalQty = computed.totalQty;
-      existing.discountAmount = computed.discountAmount;
-      existing.totalAmount = computed.totalAmount;
-      existing.jerseyTemplateImage = draft.jerseyTemplateImage;
-      existing.jerseyTemplateName = draft.jerseyTemplateName;
+        existing.clientName = clientName;
+        existing.clientContact = validPhone;
+        existing.sublimationType = draft.sublimationType;
+        existing.designDetails = draft.designDetails.trim();
+        existing.colorway = draft.colorway.trim() || "Standard Colorway";
+        existing.printingOption = draft.printingOption.trim() || "Full Sublimation";
+        existing.orderNotes = draft.orderNotes.trim();
+        existing.unitPrice = unitPrice;
+        existing.sizes = { ...draft.sizes };
+        existing.totalQty = computed.totalQty;
+        existing.discountAmount = computed.discountAmount;
+        existing.totalAmount = computed.totalAmount;
+        existing.jerseyTemplateImage = draft.jerseyTemplateImage;
+        existing.jerseyTemplateName = draft.jerseyTemplateName;
 
-      appendAuditLog(
-        ctx.state,
-        "POS",
-        `Updated Order #${existing.id} (${clientName}).`,
-        {
-          actionType: "order_update",
-          relatedOrderId: existing.id,
-          recordAffected: `Order #${existing.id}`,
-        }
-      );
+        // Keep any active payment link synced with the revised balance
+        const revisedBalance = computeRemainingBalance(
+          existing.totalAmount,
+          existing.amountPaid
+        );
+        (ctx.state.paymentVerificationLinks || []).forEach((lnk) => {
+          if (lnk.orderId === existing.id && lnk.status === "Active") {
+            if (revisedBalance <= 0) {
+              lnk.status = "Revoked";
+            } else {
+              lnk.expectedAmount = revisedBalance;
+              lnk.buyerName = existing.clientName;
+            }
+          }
+        });
 
-      formMode = "create";
-      draft = createBlankDraft();
-      ctx.refreshAll();
-      ctx.showToast(`Order #${existing.id} updated.`);
+        appendAuditLog(
+          ctx.state,
+          "POS",
+          `Updated Order #${existing.id} (${clientName}).`,
+          {
+            actionType: "order_update",
+            relatedOrderId: existing.id,
+            recordAffected: `Order #${existing.id}`,
+          }
+        );
+
+        formMode = "create";
+        draft = createBlankDraft();
+        ctx.refreshAll();
+        ctx.showToast(`Order #${existing.id} updated.`);
+      } finally {
+        isSubmittingOrder = false;
+      }
       return;
     }
 
@@ -1351,96 +1397,101 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
       return;
     }
 
-    // Confirmation Pop-Up (Requirement 14)
-    const confirmed = await ctx.confirmAction({
-      title: "Place Custom Order",
-      message: `Are you sure you want to place this order for ${clientName} (${
-        computed.totalQty
-      } pcs, ${formatPeso(computed.totalAmount, true)})?`,
-      confirmLabel: "Confirm",
-    });
-    if (!confirmed) return;
-
-    const newId = generateNextFourDigitOrderId(ctx.state);
-    const newOrder: CustomOrder = {
-      id: newId,
-      clientName,
-      clientContact: validPhone,
-      sublimationType: draft.sublimationType,
-      designDetails: draft.designDetails.trim(),
-      colorway: draft.colorway.trim() || "Standard Colorway",
-      printingOption: draft.printingOption.trim() || "Full Sublimation",
-      orderNotes: draft.orderNotes.trim(),
-      unitPrice,
-      sizes: { ...draft.sizes },
-      totalQty: computed.totalQty,
-      discountAmount: computed.discountAmount,
-      totalAmount: computed.totalAmount,
-      amountPaid: initPay,
-      stage: "Order Received",
-      specsVerified: false,
-      fulfillmentChecklist: createEmptyFulfillmentChecklist(),
-      fulfillmentEditHistory: [],
-      createdAt: getTodayIsoDate(),
-      jerseyTemplateImage: draft.jerseyTemplateImage,
-      jerseyTemplateName: draft.jerseyTemplateName,
-    };
-
-    ctx.state.orders.unshift(newOrder);
-    ctx.state.selectedOrderId = newOrder.id;
-
-    if (initPay > 0) {
-      const remBal = Math.max(0, computed.totalAmount - initPay);
-      const payType: LogbookPaymentType =
-        remBal === 0 ? "Full Payment" : "Downpayment";
-      appendLogbookEntry(ctx.state, {
-        orderId: `#${newOrder.id}`,
-        clientName: newOrder.clientName,
-        particulars: `${newOrder.sublimationType} (${formatSizeSummary(
-          newOrder.sizes
-        )})`,
-        qty: newOrder.totalQty,
-        unitPrice: newOrder.unitPrice,
-        paymentType: payType,
-        paymentMethod: payMethod,
-        referenceNumber: normRef || undefined,
-        amountPaid: initPay,
-        balanceRemaining: remBal,
-        remarks: `${payType} via ${payMethod}`,
+    // Confirmation Pop-Up (Requirement 14) with double-submit protection
+    isSubmittingOrder = true;
+    try {
+      const confirmed = await ctx.confirmAction({
+        title: "Place Custom Order",
+        message: `Are you sure you want to place this order for ${clientName} (${
+          computed.totalQty
+        } pcs, ${formatPeso(computed.totalAmount, true)})?`,
+        confirmLabel: "Confirm",
       });
-    }
+      if (!confirmed) return;
 
-    // Automatically generate tokenized payment link for this custom order (Requirement 9)
-    ensureAutoLinkForOrder(newOrder);
+      const newId = generateNextFourDigitOrderId(ctx.state);
+      const newOrder: CustomOrder = {
+        id: newId,
+        clientName,
+        clientContact: validPhone,
+        sublimationType: draft.sublimationType,
+        designDetails: draft.designDetails.trim(),
+        colorway: draft.colorway.trim() || "Standard Colorway",
+        printingOption: draft.printingOption.trim() || "Full Sublimation",
+        orderNotes: draft.orderNotes.trim(),
+        unitPrice,
+        sizes: { ...draft.sizes },
+        totalQty: computed.totalQty,
+        discountAmount: computed.discountAmount,
+        totalAmount: computed.totalAmount,
+        amountPaid: initPay,
+        stage: "Order Received",
+        specsVerified: false,
+        fulfillmentChecklist: createEmptyFulfillmentChecklist(),
+        fulfillmentEditHistory: [],
+        createdAt: getTodayIsoDate(),
+        jerseyTemplateImage: draft.jerseyTemplateImage,
+        jerseyTemplateName: draft.jerseyTemplateName,
+      };
 
-    pushNotification(ctx.state, {
-      title: `New Order #${newOrder.id}`,
-      message: `${newOrder.clientName} (${newOrder.totalQty} pcs • ${formatPeso(
-        newOrder.totalAmount,
-        true
-      )}) placed.`,
-      category: "Orders & Payments",
-      severity: "info",
-      targetPage: "workflow",
-      linkedOrderId: newOrder.id,
-    });
+      ctx.state.orders.unshift(newOrder);
+      ctx.state.selectedOrderId = newOrder.id;
 
-    appendAuditLog(
-      ctx.state,
-      "Orders",
-      `Placed Order #${newOrder.id} for ${newOrder.clientName} at ${formatTimeNow()}.`,
-      {
-        actionType: "order_update",
-        relatedOrderId: newOrder.id,
-        recordAffected: `Order #${newOrder.id}`,
+      if (initPay > 0) {
+        const remBal = Math.max(0, computed.totalAmount - initPay);
+        const payType: LogbookPaymentType =
+          remBal === 0 ? "Full Payment" : "Downpayment";
+        appendLogbookEntry(ctx.state, {
+          orderId: `#${newOrder.id}`,
+          clientName: newOrder.clientName,
+          particulars: `${newOrder.sublimationType} (${formatSizeSummary(
+            newOrder.sizes
+          )})`,
+          qty: newOrder.totalQty,
+          unitPrice: newOrder.unitPrice,
+          paymentType: payType,
+          paymentMethod: payMethod,
+          referenceNumber: normRef || undefined,
+          amountPaid: initPay,
+          balanceRemaining: remBal,
+          remarks: `${payType} via ${payMethod}`,
+        });
       }
-    );
 
-    draft = createBlankDraft();
-    ctx.refreshAll();
-    ctx.showToast(
-      `Order #${newOrder.id} placed and payment link auto-generated!`
-    );
+      // Automatically generate tokenized payment link for this custom order (Requirement 9)
+      ensureAutoLinkForOrder(newOrder);
+
+      pushNotification(ctx.state, {
+        title: `New Order #${newOrder.id}`,
+        message: `${newOrder.clientName} (${newOrder.totalQty} pcs • ${formatPeso(
+          newOrder.totalAmount,
+          true
+        )}) placed.`,
+        category: "Orders & Payments",
+        severity: "info",
+        targetPage: "workflow",
+        linkedOrderId: newOrder.id,
+      });
+
+      appendAuditLog(
+        ctx.state,
+        "Orders",
+        `Placed Order #${newOrder.id} for ${newOrder.clientName} at ${formatTimeNow()}.`,
+        {
+          actionType: "order_update",
+          relatedOrderId: newOrder.id,
+          recordAffected: `Order #${newOrder.id}`,
+        }
+      );
+
+      draft = createBlankDraft();
+      ctx.refreshAll();
+      ctx.showToast(
+        `Order #${newOrder.id} placed and payment link auto-generated!`
+      );
+    } finally {
+      isSubmittingOrder = false;
+    }
   });
 
   return { render };

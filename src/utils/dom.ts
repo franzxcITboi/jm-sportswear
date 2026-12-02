@@ -7,6 +7,37 @@
 import { logWarn } from "./logger";
 
 /**
+ * Escapes HTML special characters to neutralize XSS when interpolating
+ * user-controlled strings into template literals / `innerHTML`.
+ */
+export function escapeHtml(value: unknown): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+/**
+ * Validates that an external link uses an http(s) scheme before placing it
+ * inside an `<a href="...">` attribute, blocking `javascript:` / `data:` URIs.
+ */
+export function sanitizeHttpUrl(rawUrl: string | undefined | null): string {
+  const trimmed = String(rawUrl ?? "").trim();
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.href;
+    }
+    return "";
+  } catch {
+    return "";
+  }
+}
+
+/**
  * Restores focus and cursor position to a search input immediately after a
  * container re-renders on live input filtering.
  */
