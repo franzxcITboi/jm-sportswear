@@ -85,35 +85,35 @@ ALTER TABLE public.staff_attendance ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "staff_attendance_select_own" ON public.staff_attendance;
 CREATE POLICY "staff_attendance_select_own"
   ON public.staff_attendance FOR SELECT TO authenticated
-  USING (owner_id = auth.uid());
+  USING (owner_id = (SELECT auth.uid()));
 
 DROP POLICY IF EXISTS "staff_attendance_insert_own" ON public.staff_attendance;
 CREATE POLICY "staff_attendance_insert_own"
   ON public.staff_attendance FOR INSERT TO authenticated
   WITH CHECK (
-    owner_id = auth.uid()
+    owner_id = (SELECT auth.uid())
     AND EXISTS (
       SELECT 1 FROM public.staff_members sm
-       WHERE sm.id = staff_member_id AND sm.owner_id = auth.uid()
+       WHERE sm.id = staff_member_id AND sm.owner_id = (SELECT auth.uid())
     )
   );
 
 DROP POLICY IF EXISTS "staff_attendance_update_own" ON public.staff_attendance;
 CREATE POLICY "staff_attendance_update_own"
   ON public.staff_attendance FOR UPDATE TO authenticated
-  USING (owner_id = auth.uid())
+  USING (owner_id = (SELECT auth.uid()))
   WITH CHECK (
-    owner_id = auth.uid()
+    owner_id = (SELECT auth.uid())
     AND EXISTS (
       SELECT 1 FROM public.staff_members sm
-       WHERE sm.id = staff_member_id AND sm.owner_id = auth.uid()
+       WHERE sm.id = staff_member_id AND sm.owner_id = (SELECT auth.uid())
     )
   );
 
 DROP POLICY IF EXISTS "staff_attendance_delete_own" ON public.staff_attendance;
 CREATE POLICY "staff_attendance_delete_own"
   ON public.staff_attendance FOR DELETE TO authenticated
-  USING (owner_id = auth.uid());
+  USING (owner_id = (SELECT auth.uid()));
 
 -- 4. Update reset_owner_store_data() to also clear staff_attendance for the signed-in owner
 CREATE OR REPLACE FUNCTION public.reset_owner_store_data()

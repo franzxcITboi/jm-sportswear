@@ -70,6 +70,7 @@ CREATE TABLE IF NOT EXISTS public.staff_salary_records (
 CREATE OR REPLACE FUNCTION public.compute_staff_salary_record_fields()
 RETURNS trigger
 LANGUAGE plpgsql
+SET search_path = public
 AS $$
 BEGIN
   NEW.total_earned := ROUND(GREATEST(0, COALESCE(NEW.total_earned, 0)), 2);
@@ -101,6 +102,9 @@ CREATE INDEX IF NOT EXISTS idx_staff_salary_records_owner_staff
 CREATE INDEX IF NOT EXISTS idx_staff_salary_records_owner_status
   ON public.staff_salary_records (owner_id, status, salary_period);
 
+CREATE INDEX IF NOT EXISTS idx_staff_salary_records_staff_member_id
+  ON public.staff_salary_records (staff_member_id);
+
 -- 4. Staff Salary Payments History Table (1:N from staff_salary_records)
 CREATE TABLE IF NOT EXISTS public.staff_salary_payments (
   id               uuid          PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -127,6 +131,9 @@ CREATE INDEX IF NOT EXISTS idx_staff_salary_payments_owner_date
 CREATE INDEX IF NOT EXISTS idx_staff_salary_payments_record
   ON public.staff_salary_payments (salary_record_id, payment_date DESC);
 
+CREATE INDEX IF NOT EXISTS idx_staff_salary_payments_staff_member_id
+  ON public.staff_salary_payments (staff_member_id);
+
 -- 5. Least-Privilege Grants & Strict Owner-Only RLS on Salary Tables
 REVOKE ALL ON public.staff_salary_records FROM anon;
 REVOKE ALL ON public.staff_salary_payments FROM anon;
@@ -140,62 +147,62 @@ ALTER TABLE public.staff_salary_payments ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "staff_salary_records_select_own" ON public.staff_salary_records;
 CREATE POLICY "staff_salary_records_select_own"
   ON public.staff_salary_records FOR SELECT TO authenticated
-  USING (owner_id = auth.uid());
+  USING (owner_id = (SELECT auth.uid()));
 
 DROP POLICY IF EXISTS "staff_salary_records_insert_own" ON public.staff_salary_records;
 CREATE POLICY "staff_salary_records_insert_own"
   ON public.staff_salary_records FOR INSERT TO authenticated
   WITH CHECK (
-    owner_id = auth.uid()
+    owner_id = (SELECT auth.uid())
     AND EXISTS (
       SELECT 1 FROM public.staff_members sm
-       WHERE sm.id = staff_member_id AND sm.owner_id = auth.uid()
+       WHERE sm.id = staff_member_id AND sm.owner_id = (SELECT auth.uid())
     )
   );
 
 DROP POLICY IF EXISTS "staff_salary_records_update_own" ON public.staff_salary_records;
 CREATE POLICY "staff_salary_records_update_own"
   ON public.staff_salary_records FOR UPDATE TO authenticated
-  USING (owner_id = auth.uid())
+  USING (owner_id = (SELECT auth.uid()))
   WITH CHECK (
-    owner_id = auth.uid()
+    owner_id = (SELECT auth.uid())
     AND EXISTS (
       SELECT 1 FROM public.staff_members sm
-       WHERE sm.id = staff_member_id AND sm.owner_id = auth.uid()
+       WHERE sm.id = staff_member_id AND sm.owner_id = (SELECT auth.uid())
     )
   );
 
 DROP POLICY IF EXISTS "staff_salary_records_delete_own" ON public.staff_salary_records;
 CREATE POLICY "staff_salary_records_delete_own"
   ON public.staff_salary_records FOR DELETE TO authenticated
-  USING (owner_id = auth.uid());
+  USING (owner_id = (SELECT auth.uid()));
 
 DROP POLICY IF EXISTS "staff_salary_payments_select_own" ON public.staff_salary_payments;
 CREATE POLICY "staff_salary_payments_select_own"
   ON public.staff_salary_payments FOR SELECT TO authenticated
-  USING (owner_id = auth.uid());
+  USING (owner_id = (SELECT auth.uid()));
 
 DROP POLICY IF EXISTS "staff_salary_payments_insert_own" ON public.staff_salary_payments;
 CREATE POLICY "staff_salary_payments_insert_own"
   ON public.staff_salary_payments FOR INSERT TO authenticated
   WITH CHECK (
-    owner_id = auth.uid()
+    owner_id = (SELECT auth.uid())
     AND EXISTS (
       SELECT 1 FROM public.staff_salary_records sr
-       WHERE sr.id = salary_record_id AND sr.owner_id = auth.uid()
+       WHERE sr.id = salary_record_id AND sr.owner_id = (SELECT auth.uid())
     )
   );
 
 DROP POLICY IF EXISTS "staff_salary_payments_update_own" ON public.staff_salary_payments;
 CREATE POLICY "staff_salary_payments_update_own"
   ON public.staff_salary_payments FOR UPDATE TO authenticated
-  USING (owner_id = auth.uid())
-  WITH CHECK (owner_id = auth.uid());
+  USING (owner_id = (SELECT auth.uid()))
+  WITH CHECK (owner_id = (SELECT auth.uid()));
 
 DROP POLICY IF EXISTS "staff_salary_payments_delete_own" ON public.staff_salary_payments;
 CREATE POLICY "staff_salary_payments_delete_own"
   ON public.staff_salary_payments FOR DELETE TO authenticated
-  USING (owner_id = auth.uid());
+  USING (owner_id = (SELECT auth.uid()));
 
 -- 6. Hardened approve_payment_proof() RPC (Part 6.4 Duplicate & Partial Safeguards)
 CREATE OR REPLACE FUNCTION public.approve_payment_proof(p_submission_id uuid)
