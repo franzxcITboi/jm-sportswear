@@ -4,7 +4,7 @@
 // the deployed Vercel domain (https://jm-maker-sportswear.vercel.app).
 // ============================================================================
 
-export const PRODUCTION_APP_URL = "https://jm-maker-sportswear.vercel.app";
+export const PRODUCTION_APP_URL = "https://jm-sportswear.vercel.app";
 
 /**
  * Resolves the active base URL (no trailing slash).

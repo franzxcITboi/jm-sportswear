@@ -386,11 +386,11 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
       if (!file) return;
       (target as HTMLInputElement).value = "";
 
-      const otpOk = await ctx.requireOwnerOtp(
+      const verified = await ctx.requireOwnerVerification(
         "Verify Restore Backup",
-        "Complete 2FA OTP verification before restoring a database snapshot."
+        "Click the Magic Verification Link sent to your Gmail before restoring a database snapshot."
       );
-      if (!otpOk) return;
+      if (!verified) return;
 
       const confirmed = await ctx.confirmAction({
         title: "Restore Backup Snapshot",
@@ -492,11 +492,11 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
     }
 
     if (target.closest("#anClearDataBtn")) {
-      const otpOk = await ctx.requireOwnerOtp(
+      const verified = await ctx.requireOwnerVerification(
         "Verify Reset Store Data",
-        "Complete 2FA OTP verification before clearing store records."
+        "Click the Magic Verification Link sent to your Gmail before clearing store records."
       );
-      if (!otpOk) return;
+      if (!verified) return;
 
       const confirmed = await ctx.confirmAction({
         title: "Reset Store Data",

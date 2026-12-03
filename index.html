@@ -13,80 +13,38 @@
     <link rel="stylesheet" href="./src/styles/login.css" />
   </head>
   <body>
-    <!-- PRE-LOGIN VERIFICATION POP-UP (Verify Gmail or +63 Mobile OTP before Login Page) -->
+    <!-- PRE-LOGIN MAGIC LINK VERIFICATION POP-UP -->
     <div id="siteOtpGate" class="otp-gate-backdrop" role="dialog" aria-modal="true" aria-labelledby="otpGateTitle">
       <div class="otp-gate-card" id="otpGateCard">
         <div class="logo-box" style="margin-bottom:0.95rem;">
           <img src="./images/logo.png" alt="JM Maker Sportswear Logo" class="otp-gate-logo" />
           <h2 id="otpGateTitle">Owner Verification</h2>
-          <p class="verse">Two-Step Verification (2FA)</p>
-          <p class="motto" style="margin-top:0.35rem;">*Verify your Gmail or +63 mobile number to access the login page.</p>
+          <p class="verse">Magic Link Verification</p>
+          <p class="motto" style="margin-top:0.35rem;">*Verify your owner Gmail via Magic Link to access the login page.</p>
         </div>
 
         <div id="otpGateStatus" class="status-banner" role="alert" hidden></div>
 
-        <form id="siteOtpGateForm" novalidate style="display:flex;flex-direction:column;gap:0.75rem;">
-          <div class="input-group">
-            <label>Preferred Verification Method</label>
-            <div class="otp-channel-row">
-              <button type="button" id="gateGmailTab" class="otp-channel-btn active">
-                Gmail OTP
-              </button>
-              <button type="button" id="gateMobileTab" class="otp-channel-btn">
-                Mobile OTP (+63)
-              </button>
-            </div>
-          </div>
-
+        <form id="siteOtpGateForm" novalidate style="display:flex;flex-direction:column;gap:0.85rem;">
           <div class="input-group" id="gateGmailWrap">
             <label for="gateGmailInput">Owner Gmail Address</label>
             <input
               type="email"
               id="gateGmailInput"
-              placeholder="Enter your Gmail address"
+              placeholder="Enter your registered Gmail address"
               autocomplete="email"
             />
             <span class="error-msg" id="gateGmailError"></span>
           </div>
 
-          <div class="input-group" id="gateMobileWrap" hidden>
-            <label for="gateMobileInput">Philippine Mobile Number</label>
-            <input
-              type="tel"
-              id="gateMobileInput"
-              maxlength="13"
-              placeholder="09171234567 or 639171234567"
-              autocomplete="tel"
-            />
-            <span class="error-msg" id="gateMobileError"></span>
-          </div>
-
-          <div class="otp-inline-row">
-            <button type="button" id="gateSendOtpBtn" class="secondary-btn" style="flex:0 0 auto;padding:0.6rem 0.95rem;">
-              Send 6-Digit Code
-            </button>
-            <span id="gateCooldownText" class="otp-meta-hint"></span>
-          </div>
-
           <div id="gateNoticeBox" class="otp-notice-box" hidden></div>
 
-          <div class="input-group">
-            <label for="gateOtpCodeInput">6-Digit Verification Code</label>
-            <input
-              type="text"
-              id="gateOtpCodeInput"
-              inputmode="numeric"
-              maxlength="6"
-              placeholder="Enter 6-digit OTP"
-              autocomplete="one-time-code"
-            />
-            <span class="error-msg" id="gateOtpCodeError"></span>
-          </div>
-
-          <button type="submit" id="gateVerifyBtn" class="login-btn">
+          <button type="submit" id="gateSendLinkBtn" class="login-btn">
             <span class="btn-spinner" aria-hidden="true"></span>
-            <span class="btn-text">Verify &amp; Continue to Login</span>
+            <span class="btn-text">Send Magic Verification Link</span>
           </button>
+
+          <span id="gateCooldownText" class="otp-meta-hint" style="text-align:center;"></span>
         </form>
 
         <p class="owner-notice" style="text-align:center;margin-top:0.9rem;">
@@ -95,7 +53,7 @@
       </div>
     </div>
 
-    <!-- OWNER LOGIN & ACCOUNT SETUP (Unlocked after Pre-Login OTP Verification) -->
+    <!-- OWNER LOGIN & ACCOUNT SETUP (Unlocked after Magic Link Verification) -->
     <div id="authView" class="login-container" hidden>
       <div class="login-card">
         <div class="logo-box">
@@ -165,7 +123,7 @@
               <input type="checkbox" id="rememberMe" />
               <span>Remember my email</span>
             </label>
-            <a href="#" id="reopenOtpGateLink" class="forgot-link">Change 2FA Method</a>
+            <a href="#" id="reopenOtpGateLink" class="forgot-link">Verify Different Gmail</a>
           </div>
 
           <button type="submit" id="loginBtn" class="login-btn">
@@ -174,9 +132,9 @@
           </button>
         </form>
 
-        <!-- Owner Account Creation Form (OTP-Verified — No Security PIN) -->
+        <!-- Owner Account Creation Form (Verified via Email Confirmation Magic Link) -->
         <form id="registerOwnerForm" novalidate hidden>
-          <div class="form-section-badge">Owner Account Setup (2FA Enabled)</div>
+          <div class="form-section-badge">Owner Account Setup (Magic Link Verified)</div>
 
           <div class="input-group">
             <label for="regOwnerName">Owner Full Name</label>
@@ -213,46 +171,12 @@
           </div>
 
           <div class="input-group">
-            <label>Preferred 2FA Method &amp; Verification</label>
-            <div class="otp-channel-row">
-              <button type="button" id="regChannelGmailBtn" class="otp-channel-btn active">
-                Gmail OTP
-              </button>
-              <button type="button" id="regChannelMobileBtn" class="otp-channel-btn">
-                Mobile OTP (+63)
-              </button>
-            </div>
-          </div>
-
-          <div class="otp-inline-row">
-            <button type="button" id="regSendOtpBtn" class="secondary-btn" style="flex:0 0 auto;padding:0.55rem 0.9rem;">
-              Send Verification Code
-            </button>
-            <span id="regOtpStatusText" class="otp-meta-hint"></span>
-          </div>
-
-          <div id="regOtpNoticeBox" class="otp-notice-box" hidden></div>
-
-          <div class="input-group">
-            <label for="regOtpCode">6-Digit OTP Code</label>
-            <input
-              type="text"
-              id="regOtpCode"
-              inputmode="numeric"
-              maxlength="6"
-              placeholder="Enter 6-digit code"
-              autocomplete="one-time-code"
-            />
-            <span class="error-msg" id="regOtpError"></span>
-          </div>
-
-          <div class="input-group">
             <label for="regPassword">Create Password</label>
             <div class="password-wrapper">
               <input
                 type="password"
                 id="regPassword"
-                placeholder="At least 6 characters"
+                placeholder="At least 8 characters"
                 autocomplete="new-password"
               />
               <button
@@ -288,7 +212,7 @@
 
           <button type="submit" id="registerOwnerBtn" class="login-btn">
             <span class="btn-spinner" aria-hidden="true"></span>
-            <span class="btn-text">Verify OTP &amp; Create Owner Account</span>
+            <span class="btn-text">Create Account &amp; Send Verification Link</span>
           </button>
         </form>
 
@@ -297,7 +221,7 @@
             <span id="authSwitchPrompt">Setting up your owner login?</span>
             <a href="#" id="toggleAuthModeLink" class="auth-switch-link">Create Account</a>
           </p>
-          <p class="owner-notice">Authorized Owner Access Only &bull; Verified via 2FA OTP</p>
+          <p class="owner-notice">Authorized Owner Access Only &bull; Verified via Magic Link</p>
         </div>
       </div>
 
@@ -306,67 +230,57 @@
       </div>
     </div>
 
-    <!-- Forgot Password Modal (OTP Verification via Gmail or +63 Mobile — No Security PIN) -->
+    <!-- Forgot Password Modal (Magic Reset Link + Direct Set New Password Mode) -->
     <div id="forgotModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="forgotModalTitle" hidden>
       <div class="modal-card">
         <div class="modal-header">
           <h3 id="forgotModalTitle">Reset Owner Password</h3>
           <button type="button" id="closeForgotModalBtn" class="modal-close-btn" aria-label="Close modal">&times;</button>
         </div>
-        <p class="modal-desc">
-          Verify via 6-digit OTP using your Gmail or +63 mobile number to reset your password.
-        </p>
+
+        <!-- Mode A: Request Password Reset Magic Link -->
         <form id="forgotForm" novalidate>
-          <div class="input-group">
-            <label>Verification Method</label>
-            <div class="otp-channel-row">
-              <button type="button" id="forgotChannelGmailBtn" class="otp-channel-btn active">
-                Gmail OTP
-              </button>
-              <button type="button" id="forgotChannelMobileBtn" class="otp-channel-btn">
-                Mobile OTP (+63)
-              </button>
-            </div>
-          </div>
+          <p class="modal-desc">
+            Enter your registered owner Gmail address and we will send you a secure Magic Reset Link to update your password.
+          </p>
 
           <div class="input-group">
             <label for="recoveryEmail">Registered Gmail Address</label>
-            <input type="email" id="recoveryEmail" placeholder="owner@gmail.com" />
+            <input
+              type="email"
+              id="recoveryEmail"
+              placeholder="owner@gmail.com"
+              autocomplete="email"
+            />
             <span class="error-msg" id="recoveryError"></span>
           </div>
 
-          <div class="input-group" id="recoveryMobileWrap" hidden>
-            <label for="recoveryMobile">Registered Mobile Number</label>
-            <input type="tel" id="recoveryMobile" maxlength="13" placeholder="09171234567 or 639171234567" />
-            <span class="error-msg" id="recoveryMobileError"></span>
-          </div>
+          <div id="recoverySuccess" class="status-banner status-success" hidden></div>
 
-          <div class="otp-inline-row">
-            <button type="button" id="recoverySendOtpBtn" class="secondary-btn" style="flex:0 0 auto;padding:0.55rem 0.9rem;">
-              Send 6-Digit Code
+          <div class="modal-actions">
+            <button type="button" id="cancelForgotBtn" class="secondary-btn">Cancel</button>
+            <button type="submit" id="sendRecoveryBtn" class="login-btn modal-submit-btn">
+              <span class="btn-spinner" aria-hidden="true"></span>
+              <span class="btn-text">Send Reset Magic Link</span>
             </button>
-            <span id="recoveryOtpStatus" class="otp-meta-hint"></span>
           </div>
+        </form>
 
-          <div id="recoveryOtpNoticeBox" class="otp-notice-box" hidden></div>
-
-          <div class="input-group">
-            <label for="recoveryOtpCode">6-Digit Verification Code</label>
-            <input
-              type="text"
-              id="recoveryOtpCode"
-              maxlength="6"
-              inputmode="numeric"
-              placeholder="Enter 6-digit OTP"
-              autocomplete="one-time-code"
-            />
-            <span class="error-msg" id="recoveryOtpError"></span>
-          </div>
+        <!-- Mode B: Set New Password (Auto-opened after clicking Recovery Magic Link in Gmail) -->
+        <form id="completeRecoveryForm" novalidate hidden>
+          <p class="modal-desc">
+            Your recovery Magic Link is verified. Enter your new owner password below.
+          </p>
 
           <div class="input-group">
             <label for="recoveryNewPassword">New Password</label>
             <div class="password-wrapper">
-              <input type="password" id="recoveryNewPassword" placeholder="Enter new password (min. 6 chars)" />
+              <input
+                type="password"
+                id="recoveryNewPassword"
+                placeholder="Enter new password (min. 8 chars)"
+                autocomplete="new-password"
+              />
               <button
                 type="button"
                 id="toggleRecoveryPasswordBtn"
@@ -379,12 +293,24 @@
             <span class="error-msg" id="recoveryNewPasswordError"></span>
           </div>
 
-          <div id="recoverySuccess" class="status-banner status-success" hidden></div>
+          <div class="input-group">
+            <label for="recoveryConfirmPassword">Confirm New Password</label>
+            <input
+              type="password"
+              id="recoveryConfirmPassword"
+              placeholder="Re-enter your new password"
+              autocomplete="new-password"
+            />
+            <span class="error-msg" id="recoveryConfirmPasswordError"></span>
+          </div>
+
+          <div id="completeRecoverySuccess" class="status-banner status-success" hidden></div>
+
           <div class="modal-actions">
-            <button type="button" id="cancelForgotBtn" class="secondary-btn">Cancel</button>
-            <button type="submit" id="sendRecoveryBtn" class="login-btn modal-submit-btn">
+            <button type="button" id="cancelCompleteRecoveryBtn" class="secondary-btn">Cancel</button>
+            <button type="submit" id="updatePasswordBtn" class="login-btn modal-submit-btn">
               <span class="btn-spinner" aria-hidden="true"></span>
-              <span class="btn-text">Verify OTP &amp; Update Password</span>
+              <span class="btn-text">Update Owner Password</span>
             </button>
           </div>
         </form>

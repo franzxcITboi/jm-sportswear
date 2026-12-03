@@ -1,6 +1,6 @@
 // ============================================================================
-// JM MAKER SPORTSWEAR — OWNER PROFILE, AVATAR & 2FA SETTINGS MODAL
-// Combines Avatar Customization and Owner 2FA OTP Preferences (Gmail / +63)
+// JM MAKER SPORTSWEAR — OWNER PROFILE, AVATAR & MAGIC LINK SETTINGS MODAL
+// Combines Avatar Customization and Owner Magic Link / Contact Preferences
 // inside one clean modal accessible from the upper-right header dropdown.
 // ============================================================================
 
@@ -19,7 +19,6 @@ import {
   saveOwner2FASettings,
 } from "../services/otpService";
 import { updateOwnerProfileInSupabase } from "../services/supabaseRepository";
-import type { OtpChannel } from "../types/auth.types";
 import type {
   CharacterAccessory,
   CharacterHairStyle,
@@ -37,7 +36,7 @@ import {
   getOwnerAvatarConfig,
   saveOwnerAvatarConfig,
 } from "./avatarBuilder";
-import { showConfirmModal, showOwnerOtpModal } from "./confirmModal";
+import { showConfirmModal } from "./confirmModal";
 
 function renderSwatchButtons(
   items: Array<{ label: string; hex: string }>,
@@ -88,9 +87,7 @@ export function initAvatarCustomizationModal(
   const paneAvatar = document.getElementById("profileTabAvatarPane");
   const pane2fa = document.getElementById("profileTab2faPane");
 
-  // 2FA Controls
-  const settings2faGmailBtn = document.getElementById("settings2faGmailBtn");
-  const settings2faMobileBtn = document.getElementById("settings2faMobileBtn");
+  // Magic Link Security & Contact Controls
   const settings2faGmailInput = document.getElementById(
     "settings2faGmailInput"
   ) as HTMLInputElement | null;
@@ -102,7 +99,6 @@ export function initAvatarCustomizationModal(
   bindLivePhMobileValidation(settings2faMobileInput, settings2faMobileError, false);
 
   let draftConfig: OwnerAvatarConfig = getOwnerAvatarConfig();
-  let draft2faChannel: OtpChannel = getOwner2FASettings().preferredMethod || "gmail";
 
   function setActiveTab(tab: "avatar" | "2fa"): void {
     const isAvatar = tab === "avatar";
@@ -117,7 +113,6 @@ export function initAvatarCustomizationModal(
   function render2faSettingsUi(): void {
     const saved = getOwner2FASettings();
     const sess = getOwnerSession();
-    draft2faChannel = saved.preferredMethod || "gmail";
     if (settings2faGmailInput) {
       settings2faGmailInput.value = saved.gmailAddress || sess?.email || "";
     }
@@ -125,24 +120,7 @@ export function initAvatarCustomizationModal(
       settings2faMobileInput.value = saved.mobileNumber || sess?.mobileNumber || "";
     }
     if (settings2faMobileError) settings2faMobileError.textContent = "";
-    update2faChannelButtons();
   }
-
-  function update2faChannelButtons(): void {
-    settings2faGmailBtn?.classList.toggle("btn-red", draft2faChannel === "gmail");
-    settings2faGmailBtn?.classList.toggle("btn-light", draft2faChannel !== "gmail");
-    settings2faMobileBtn?.classList.toggle("btn-red", draft2faChannel === "mobile");
-    settings2faMobileBtn?.classList.toggle("btn-light", draft2faChannel !== "mobile");
-  }
-
-  settings2faGmailBtn?.addEventListener("click", () => {
-    draft2faChannel = "gmail";
-    update2faChannelButtons();
-  });
-  settings2faMobileBtn?.addEventListener("click", () => {
-    draft2faChannel = "mobile";
-    update2faChannelButtons();
-  });
 
   function getDraftPreviewSrc(): string {
     if (draftConfig.mode === "custom") {
@@ -367,11 +345,8 @@ export function initAvatarCustomizationModal(
       const gmail = settings2faGmailInput?.value.trim().toLowerCase() || "";
       const mobileRaw = settings2faMobileInput?.value.trim() || "";
 
-      if (draft2faChannel === "mobile" || mobileRaw) {
-        const phoneCheck = validatePhMobileNumber(
-          mobileRaw,
-          draft2faChannel === "mobile"
-        );
+      if (mobileRaw) {
+        const phoneCheck = validatePhMobileNumber(mobileRaw, false);
         if (!phoneCheck.valid) {
           if (settings2faMobileError) {
             settings2faMobileError.textContent =
@@ -382,20 +357,17 @@ export function initAvatarCustomizationModal(
         }
       }
 
-      const session = getOwnerSession();
-      const otpOk = await showOwnerOtpModal({
-        title: "Verify 2FA Settings Update",
-        subtitle:
-          "Complete OTP verification before changing your preferred 2FA method or contact.",
-        purpose: "restricted_action",
-        ownerEmail: gmail || session?.email || "",
-        ownerMobile: mobileRaw,
+      const confirmed = await showConfirmModal({
+        title: "Save Magic Link Security Settings",
+        message: "Save updated owner Gmail and contact settings?",
+        confirmLabel: "Save",
       });
-      if (!otpOk) return;
+      if (!confirmed) return;
 
+      const session = getOwnerSession();
       const cleanMobile = validatePhMobileNumber(mobileRaw, false).normalized;
       saveOwner2FASettings({
-        preferredMethod: draft2faChannel,
+        preferredMethod: "gmail",
         gmailAddress: gmail || session?.email || "",
         mobileNumber: cleanMobile,
         enabled: true,
@@ -405,23 +377,19 @@ export function initAvatarCustomizationModal(
         saveOwnerSession({
           ...session,
           mobileNumber: cleanMobile,
-          preferred2faMethod: draft2faChannel,
+          preferred2faMethod: "gmail",
         });
         if (session.userId) {
           void updateOwnerProfileInSupabase(session.userId, {
             mobileNumber: cleanMobile,
-            preferred2faMethod: draft2faChannel,
+            preferred2faMethod: "gmail",
             twoFactorEnabled: true,
           });
         }
       }
 
       closeModal();
-      showToast(
-        `2FA updated: ${
-          draft2faChannel === "gmail" ? "Gmail OTP" : `Mobile OTP (${cleanMobile})`
-        } is now preferred.`
-      );
+      showToast("Magic Link security and owner contact settings saved.");
     });
 
   return { openTab: openModal };

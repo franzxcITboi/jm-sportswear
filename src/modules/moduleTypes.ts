@@ -4,7 +4,7 @@
 // ============================================================================
 
 import type { ConfirmModalOptions } from "../components/confirmModal";
-import type { OtpPurpose } from "../types/auth.types";
+import type { MagicLinkPurpose } from "../types/auth.types";
 import type { PageId, SystemState } from "../types/system.types";
 
 export interface ModuleContext {
@@ -15,5 +15,9 @@ export interface ModuleContext {
   printHtml: (htmlContent: string) => void;
   openImagePreview: (src: string, title: string) => void;
   confirmAction: (options: ConfirmModalOptions) => Promise<boolean>;
-  requireOwnerOtp: (title: string, subtitle?: string, purpose?: OtpPurpose) => Promise<boolean>;
+  requireOwnerVerification: (
+    title: string,
+    subtitle?: string,
+    purpose?: MagicLinkPurpose
+  ) => Promise<boolean>;
 }

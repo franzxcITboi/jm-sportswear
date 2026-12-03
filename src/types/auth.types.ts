@@ -1,13 +1,13 @@
 // ============================================================================
-// JM MAKER SPORTSWEAR — AUTHENTICATION & TWO-STEP VERIFICATION (2FA) TYPES
-// Owner-only access protected by email/password plus 6-digit OTP verification
-// via either registered Gmail address or Philippine mobile number (+63).
+// JM MAKER SPORTSWEAR — AUTHENTICATION & MAGIC LINK VERIFICATION TYPES
+// Owner-only access protected by Supabase Magic Link email verification
+// plus Owner Gmail & Password authentication.
 // ============================================================================
 
 export type OtpChannel = "gmail" | "mobile";
 
-export type OtpPurpose =
-  | "login_2fa"
+export type MagicLinkPurpose =
+  | "login_gate"
   | "owner_register"
   | "password_reset"
   | "restricted_action";
@@ -29,18 +29,14 @@ export interface OwnerRegistrationValues {
   ownerName: string;
   email: string;
   mobileNumber: string;
-  preferred2faMethod: OtpChannel;
   password: string;
   confirmPassword: string;
-  otpVerified?: boolean;
 }
 
 export interface PasswordResetValues {
   email: string;
-  mobileNumber?: string;
-  verificationChannel: OtpChannel;
   newPassword: string;
-  otpVerified?: boolean;
+  confirmNewPassword?: string;
 }
 
 export interface ValidationResult {
@@ -51,7 +47,6 @@ export interface ValidationResult {
     mobileNumber?: string;
     password?: string;
     confirmPassword?: string;
-    otp?: string;
     auth?: string;
   };
 }

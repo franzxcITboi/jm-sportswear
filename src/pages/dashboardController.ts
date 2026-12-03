@@ -11,7 +11,10 @@ import {
   saveOwnerAvatarConfig,
 } from "../components/avatarBuilder";
 import { initAvatarCustomizationModal } from "../components/avatarModal";
-import { showConfirmModal, showOwnerOtpModal } from "../components/confirmModal";
+import {
+  showConfirmModal,
+  showOwnerMagicLinkModal,
+} from "../components/confirmModal";
 import { STORAGE_KEY, THEME_STORAGE_KEY } from "../config/constants";
 import { isSupabaseConfigured, supabase } from "../lib/supabaseClient";
 import { initWorkflowModule } from "../modules/fulfillment/fulfillmentModule";
@@ -35,6 +38,8 @@ import {
   clearLogin2FAVerified,
   getOwner2FASettings,
   isLogin2FAVerified,
+  markLogin2FAVerified,
+  recordMagicLinkActionVerified,
   saveOwner2FASettings,
 } from "../services/otpService";
 import {
@@ -49,7 +54,7 @@ import {
   loadSystemState,
   saveSystemState,
 } from "../store/systemStore";
-import type { OtpPurpose } from "../types/auth.types";
+import type { MagicLinkPurpose } from "../types/auth.types";
 import type { PageId, SystemState } from "../types/system.types";
 import { escapeHtml } from "../utils/dom";
 import { initGlobalInfoTipListeners } from "../utils/infoTip";
@@ -443,13 +448,27 @@ function initTopbarMenus(): void {
 // ============================================================================
 
 async function initDashboard(): Promise<void> {
+  // Handle returning from a restricted-action Magic Link (?verified_action=1)
+  const urlParams = new URLSearchParams(window.location.search);
+  const isVerifiedActionCallback = urlParams.get("verified_action") === "1";
+
   // When Supabase Auth is configured, treat the live JWT session as authoritative
   // (never fall back to stale localStorage sessions after expiry or sign-out).
   const session = isSupabaseConfigured()
     ? await hydrateOwnerSessionAsync()
     : getOwnerSession();
 
-  // Require BOTH pre-login 2FA OTP verification AND authenticated owner session
+  if (isVerifiedActionCallback && isSessionAuthenticated(session) && session?.email) {
+    markLogin2FAVerified(session.email);
+    recordMagicLinkActionVerified(session.email);
+    try {
+      window.history.replaceState({}, document.title, window.location.pathname);
+    } catch {
+      // ignore
+    }
+  }
+
+  // Require BOTH pre-login Magic Link verification AND authenticated owner session
   if (!isSessionAuthenticated(session) || !isLogin2FAVerified()) {
     allowIntentionalNavigation();
     window.location.replace("./index.html");
@@ -478,7 +497,7 @@ async function initDashboard(): Promise<void> {
   if (ownerNameEl) ownerNameEl.textContent = ownerNameText.split(" ")[0] || "Owner";
   if (modalOwnerNameEl) modalOwnerNameEl.textContent = ownerNameText;
   if (ddNameEl) ddNameEl.textContent = ownerNameText;
-  if (ddEmailEl) ddEmailEl.textContent = session?.email || "Owner • 2FA Active";
+  if (ddEmailEl) ddEmailEl.textContent = session?.email || "Owner • Magic Link";
 
   const avatarImg = document.getElementById(
     "ownerAvatarImg"
@@ -519,19 +538,18 @@ async function initDashboard(): Promise<void> {
     printHtml,
     openImagePreview,
     confirmAction: showConfirmModal,
-    requireOwnerOtp: async (
+    requireOwnerVerification: async (
       title: string,
       subtitle?: string,
-      purpose: OtpPurpose = "restricted_action"
+      purpose: MagicLinkPurpose = "restricted_action"
     ) => {
       const activeSess = getOwnerSession();
       const s2fa = getOwner2FASettings();
-      return showOwnerOtpModal({
+      return showOwnerMagicLinkModal({
         title,
         subtitle,
         purpose,
         ownerEmail: activeSess?.email || s2fa.gmailAddress || "",
-        ownerMobile: activeSess?.mobileNumber || s2fa.mobileNumber || "",
       });
     },
   };
@@ -562,8 +580,7 @@ async function initDashboard(): Promise<void> {
         saveOwner2FASettings({
           gmailAddress: remote.profile.email || session?.email || "",
           mobileNumber: remote.profile.mobile_number || "",
-          preferredMethod:
-            remote.profile.preferred_2fa_method === "mobile" ? "mobile" : "gmail",
+          preferredMethod: "gmail",
         });
       }
       if (remote.avatarConfig) {
@@ -675,6 +692,12 @@ async function initDashboard(): Promise<void> {
   });
 
   navigateTo(currentPage);
+
+  if (isVerifiedActionCallback) {
+    showToast(
+      "Owner identity verified via Magic Link! You can now return to your previous tab."
+    );
+  }
 }
 
 void initDashboard();

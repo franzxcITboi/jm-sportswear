@@ -1,24 +1,24 @@
 // ============================================================================
-// JM MAKER SPORTSWEAR — GLOBAL CONFIRMATION & OWNER OTP VERIFICATION MODALS
+// JM MAKER SPORTSWEAR — GLOBAL CONFIRMATION & MAGIC LINK VERIFICATION MODALS
 // Provides:
 //   1. showConfirmModal() — Uniform Confirm / Cancel pop-up for all important
 //      system actions (placing orders, saving, restocking, updating, deleting).
-//   2. showOwnerOtpModal() — 2FA OTP verification pop-up via Gmail or +63
-//      Philippine mobile number for restricted owner operations.
+//   2. showOwnerMagicLinkModal() — Pure Magic Link owner verification pop-up
+//      for restricted dashboard actions (Restore Backup, Reset Store Data).
+//      Zero 6-digit OTP inputs and zero Security PIN prompts.
 // ============================================================================
 
+import { isSupabaseConfigured } from "../lib/supabaseClient";
 import {
+  clearMagicLinkActionVerified,
   getOwner2FASettings,
-  OTP_RESEND_COOLDOWN_SECONDS,
-  requestOtpCode,
-  verifyOtpCode,
+  hasRecentMagicLinkActionVerification,
+  MAGIC_LINK_ACTION_VERIFIED_KEY,
+  MAGIC_LINK_RESEND_COOLDOWN_SECONDS,
+  requestMagicLink,
 } from "../services/otpService";
-import type { OtpChannel, OtpPurpose } from "../types/auth.types";
+import type { MagicLinkPurpose } from "../types/auth.types";
 import { escapeHtml } from "../utils/dom";
-import {
-  bindLivePhMobileValidation,
-  PH_MOBILE_EXAMPLE,
-} from "../utils/phoneValidation";
 
 export interface ConfirmModalOptions {
   title: string;
@@ -41,8 +41,6 @@ export function showConfirmModal(options: ConfirmModalOptions): Promise<boolean>
     const existing = document.getElementById("jmConfirmModalBackdrop");
     if (existing) existing.remove();
 
-    const confirmBtnClass = "btn btn-red";
-
     const backdrop = document.createElement("div");
     backdrop.id = "jmConfirmModalBackdrop";
     backdrop.className = "jm-modal-backdrop";
@@ -59,7 +57,7 @@ export function showConfirmModal(options: ConfirmModalOptions): Promise<boolean>
           <button type="button" class="btn btn-light" id="jmConfirmCancelBtn">
             ${escapeHtml(options.cancelLabel || "Cancel")}
           </button>
-          <button type="button" class="${confirmBtnClass}" id="jmConfirmOkBtn">
+          <button type="button" class="btn btn-red" id="jmConfirmOkBtn">
             ${escapeHtml(options.confirmLabel || "Confirm")}
           </button>
         </div>
@@ -98,39 +96,50 @@ export function showConfirmModal(options: ConfirmModalOptions): Promise<boolean>
   });
 }
 
-export interface OwnerOtpModalOptions {
+export interface OwnerMagicLinkModalOptions {
   title: string;
   subtitle?: string;
-  purpose: OtpPurpose;
+  purpose?: MagicLinkPurpose;
   ownerEmail: string;
-  ownerMobile?: string;
 }
 
 /**
- * Prompts the owner to verify their identity via a 6-digit OTP sent to their
- * preferred Gmail address or Philippine mobile number (+63) before completing
- * restricted actions (replaces all legacy Owner Security PIN prompts).
+ * Verifies the owner's identity for restricted dashboard actions using a real
+ * Supabase Magic Link sent to their Gmail address. Automatically unlocks as
+ * soon as the owner clicks the Magic Link in Gmail (cross-tab detection).
  */
-export function showOwnerOtpModal(
-  options: OwnerOtpModalOptions
+export function showOwnerMagicLinkModal(
+  options: OwnerMagicLinkModalOptions
 ): Promise<boolean> {
   if (typeof document === "undefined" || !document.body) {
     return Promise.resolve(true);
   }
 
+  // Offline local-only fallback when Supabase isn't configured
+  if (!isSupabaseConfigured()) {
+    return showConfirmModal({
+      title: options.title,
+      message:
+        options.subtitle ||
+        "Confirm that you are the authorized JM Maker owner before proceeding.",
+      confirmLabel: "Confirm as Owner",
+      tone: "warning",
+    });
+  }
+
   return new Promise<boolean>((resolve) => {
-    const existing = document.getElementById("jmOtpModalBackdrop");
+    const existing = document.getElementById("jmMagicLinkModalBackdrop");
     if (existing) existing.remove();
 
     const saved = getOwner2FASettings();
-    let selectedChannel: OtpChannel = saved.preferredMethod || "gmail";
-    let activeChallengeId = "";
-
-    const defaultGmail = options.ownerEmail || saved.gmailAddress || "";
-    const defaultMobile = options.ownerMobile || saved.mobileNumber || "";
+    const defaultGmail = (options.ownerEmail || saved.gmailAddress || "")
+      .trim()
+      .toLowerCase();
+    const requestStartedAt = Date.now();
+    clearMagicLinkActionVerified();
 
     const backdrop = document.createElement("div");
-    backdrop.id = "jmOtpModalBackdrop";
+    backdrop.id = "jmMagicLinkModalBackdrop";
     backdrop.className = "jm-modal-backdrop";
     backdrop.setAttribute("role", "dialog");
     backdrop.setAttribute("aria-modal", "true");
@@ -138,187 +147,159 @@ export function showOwnerOtpModal(
       <div class="jm-modal-card jm-otp-card">
         <div class="jm-modal-head">
           <h3>${escapeHtml(options.title)}</h3>
-          <button type="button" class="modal-close-btn" id="jmOtpCloseBtn" aria-label="Close">&times;</button>
+          <button type="button" class="modal-close-btn" id="jmMagicCloseBtn" aria-label="Close">&times;</button>
         </div>
         <p class="jm-confirm-message" style="margin-bottom:10px;">
           ${escapeHtml(
             options.subtitle ||
-              "Verify via 6-digit OTP using your registered Gmail or Philippine mobile number (+63)."
+              "Verify your owner identity by clicking the Magic Verification Link sent to your Gmail."
           )}
         </p>
 
-        <div class="otp-channel-toggle" style="display:flex;gap:6px;margin-bottom:10px;">
-          <button type="button" id="jmOtpUseGmailBtn" class="btn ${
-            selectedChannel === "gmail" ? "btn-red" : "btn-light"
-          } btn-sm" style="flex:1;">Gmail OTP</button>
-          <button type="button" id="jmOtpUseMobileBtn" class="btn ${
-            selectedChannel === "mobile" ? "btn-red" : "btn-light"
-          } btn-sm" style="flex:1;">Mobile OTP (+63)</button>
-        </div>
-
-        <div class="field" id="jmOtpGmailWrap" ${selectedChannel === "gmail" ? "" : "hidden"}>
-          <label for="jmOtpGmailInput">Registered Gmail Address</label>
-          <input type="email" id="jmOtpGmailInput" value="${escapeHtml(defaultGmail)}" placeholder="owner@gmail.com" />
-        </div>
-
-        <div class="field" id="jmOtpMobileWrap" ${selectedChannel === "mobile" ? "" : "hidden"}>
-          <label for="jmOtpMobileInput">Philippine Mobile Number (+63)</label>
-          <input type="tel" id="jmOtpMobileInput" value="${escapeHtml(defaultMobile)}" placeholder="${PH_MOBILE_EXAMPLE}" maxlength="13" />
-          <span id="jmOtpMobileError" class="field-error-text"></span>
+        <div class="field">
+          <label for="jmMagicGmailInput">Owner Gmail Address</label>
+          <input type="email" id="jmMagicGmailInput" value="${escapeHtml(defaultGmail)}" placeholder="owner@gmail.com" />
+          <span id="jmMagicError" class="field-error-text"></span>
         </div>
 
         <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;">
-          <button type="button" id="jmOtpSendBtn" class="btn btn-light btn-sm">Send 6-Digit Code</button>
-          <span id="jmOtpStatusText" style="font-size:0.76rem;color:var(--text-secondary);"></span>
+          <button type="button" id="jmMagicSendBtn" class="btn btn-red btn-sm">Send Magic Verification Link</button>
+          <span id="jmMagicStatusText" style="font-size:0.76rem;color:var(--text-secondary);"></span>
         </div>
 
-        <div id="jmOtpNoticeBox" class="otp-notice-banner" hidden></div>
-
-        <div class="field" style="margin-top:8px;">
-          <label for="jmOtpCodeInput">Enter 6-Digit Verification Code</label>
-          <input type="text" id="jmOtpCodeInput" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="one-time-code" />
-          <span id="jmOtpCodeError" class="field-error-text"></span>
-        </div>
+        <div id="jmMagicNoticeBox" class="otp-notice-banner" hidden></div>
 
         <div class="jm-modal-actions">
-          <button type="button" class="btn btn-light" id="jmOtpCancelBtn">Cancel</button>
-          <button type="button" class="btn btn-red" id="jmOtpVerifyBtn" disabled>Verify &amp; Proceed</button>
+          <button type="button" class="btn btn-light" id="jmMagicCancelBtn">Cancel</button>
+          <button type="button" class="btn btn-red" id="jmMagicProceedBtn" disabled>I Clicked the Link &mdash; Proceed</button>
         </div>
       </div>
     `;
 
     document.body.appendChild(backdrop);
 
-    const gmailBtn = backdrop.querySelector<HTMLButtonElement>("#jmOtpUseGmailBtn");
-    const mobileBtn = backdrop.querySelector<HTMLButtonElement>("#jmOtpUseMobileBtn");
-    const gmailWrap = backdrop.querySelector<HTMLDivElement>("#jmOtpGmailWrap");
-    const mobileWrap = backdrop.querySelector<HTMLDivElement>("#jmOtpMobileWrap");
-    const gmailInput = backdrop.querySelector<HTMLInputElement>("#jmOtpGmailInput");
-    const mobileInput = backdrop.querySelector<HTMLInputElement>("#jmOtpMobileInput");
-    const mobileErr = backdrop.querySelector<HTMLSpanElement>("#jmOtpMobileError");
-    const sendBtn = backdrop.querySelector<HTMLButtonElement>("#jmOtpSendBtn");
-    const statusText = backdrop.querySelector<HTMLSpanElement>("#jmOtpStatusText");
-    const noticeBox = backdrop.querySelector<HTMLDivElement>("#jmOtpNoticeBox");
-    const codeInput = backdrop.querySelector<HTMLInputElement>("#jmOtpCodeInput");
-    const codeErr = backdrop.querySelector<HTMLSpanElement>("#jmOtpCodeError");
-    const verifyBtn = backdrop.querySelector<HTMLButtonElement>("#jmOtpVerifyBtn");
-
-    bindLivePhMobileValidation(mobileInput, mobileErr, true);
-
-    const setChannel = (ch: OtpChannel): void => {
-      selectedChannel = ch;
-      if (gmailWrap) gmailWrap.hidden = ch !== "gmail";
-      if (mobileWrap) mobileWrap.hidden = ch !== "mobile";
-      gmailBtn?.classList.toggle("btn-red", ch === "gmail");
-      gmailBtn?.classList.toggle("btn-light", ch !== "gmail");
-      mobileBtn?.classList.toggle("btn-red", ch === "mobile");
-      mobileBtn?.classList.toggle("btn-light", ch !== "mobile");
-      if (codeErr) codeErr.textContent = "";
-    };
-
-    gmailBtn?.addEventListener("click", () => setChannel("gmail"));
-    mobileBtn?.addEventListener("click", () => setChannel("mobile"));
+    const gmailInput =
+      backdrop.querySelector<HTMLInputElement>("#jmMagicGmailInput");
+    const errEl = backdrop.querySelector<HTMLSpanElement>("#jmMagicError");
+    const sendBtn = backdrop.querySelector<HTMLButtonElement>("#jmMagicSendBtn");
+    const statusText =
+      backdrop.querySelector<HTMLSpanElement>("#jmMagicStatusText");
+    const noticeBox =
+      backdrop.querySelector<HTMLDivElement>("#jmMagicNoticeBox");
+    const proceedBtn =
+      backdrop.querySelector<HTMLButtonElement>("#jmMagicProceedBtn");
 
     let cooldownTimerId: number | undefined;
-    const startModalResendCooldown = (seconds: number): void => {
-      if (!sendBtn) return;
-      if (cooldownTimerId) window.clearInterval(cooldownTimerId);
-      let left = Math.max(1, seconds);
-      sendBtn.disabled = true;
-      sendBtn.textContent = `Resend (${left}s)`;
-      cooldownTimerId = window.setInterval(() => {
-        left -= 1;
-        if (left <= 0) {
-          if (cooldownTimerId) window.clearInterval(cooldownTimerId);
-          cooldownTimerId = undefined;
-          sendBtn.disabled = false;
-          sendBtn.textContent = "Resend Code";
-        } else {
-          sendBtn.textContent = `Resend (${left}s)`;
-        }
-      }, 1000);
-    };
-
-    sendBtn?.addEventListener("click", async () => {
-      if (!sendBtn) return;
-      if (codeErr) codeErr.textContent = "";
-      if (statusText) statusText.textContent = "Sending...";
-      sendBtn.disabled = true;
-
-      const dest =
-        selectedChannel === "gmail"
-          ? gmailInput?.value || ""
-          : mobileInput?.value || "";
-
-      const res = await requestOtpCode({
-        channel: selectedChannel,
-        destination: dest,
-        purpose: options.purpose,
-      });
-
-      if (!res.success || !res.challengeId) {
-        sendBtn.disabled = false;
-        if (statusText) statusText.textContent = "";
-        if (codeErr) codeErr.textContent = res.error || "Unable to send OTP.";
-        if (res.cooldownRemainingSeconds) {
-          startModalResendCooldown(res.cooldownRemainingSeconds);
-        }
-        return;
-      }
-
-      activeChallengeId = res.challengeId;
-      if (verifyBtn) verifyBtn.disabled = false;
-      if (statusText) {
-        statusText.textContent = `Sent to ${res.maskedDestination}`;
-      }
-      if (noticeBox) {
-        noticeBox.hidden = false;
-        noticeBox.textContent =
-          res.notice ||
-          `A 6-digit verification code has been sent to ${res.maskedDestination}. Check your ${
-            selectedChannel === "gmail" ? "Gmail inbox" : "SMS messages"
-          } and enter the code below.`;
-      }
-      startModalResendCooldown(OTP_RESEND_COOLDOWN_SECONDS);
-      codeInput?.focus();
-    });
+    let pollTimerId: number | undefined;
 
     const cleanup = (result: boolean): void => {
       if (cooldownTimerId) window.clearInterval(cooldownTimerId);
+      if (pollTimerId) window.clearInterval(pollTimerId);
+      window.removeEventListener("storage", onStorage);
       document.removeEventListener("keydown", onKeyDown);
       backdrop.remove();
       resolve(result);
     };
+
+    const checkVerified = (): boolean => {
+      const targetEmail = (gmailInput?.value || defaultGmail)
+        .trim()
+        .toLowerCase();
+      if (hasRecentMagicLinkActionVerification(targetEmail, requestStartedAt)) {
+        clearMagicLinkActionVerified();
+        cleanup(true);
+        return true;
+      }
+      return false;
+    };
+
+    const onStorage = (e: StorageEvent): void => {
+      if (e.key === MAGIC_LINK_ACTION_VERIFIED_KEY) {
+        checkVerified();
+      }
+    };
+    window.addEventListener("storage", onStorage);
 
     const onKeyDown = (e: KeyboardEvent): void => {
       if (e.key === "Escape") cleanup(false);
     };
     document.addEventListener("keydown", onKeyDown);
 
+    const startCooldown = (seconds: number): void => {
+      if (!sendBtn) return;
+      if (cooldownTimerId) window.clearInterval(cooldownTimerId);
+      let left = Math.max(1, seconds);
+      sendBtn.disabled = true;
+      sendBtn.textContent = `Resend Link (${left}s)`;
+      cooldownTimerId = window.setInterval(() => {
+        left -= 1;
+        if (left <= 0) {
+          if (cooldownTimerId) window.clearInterval(cooldownTimerId);
+          cooldownTimerId = undefined;
+          sendBtn.disabled = false;
+          sendBtn.textContent = "Resend Magic Link";
+        } else {
+          sendBtn.textContent = `Resend Link (${left}s)`;
+        }
+      }, 1000);
+    };
+
+    sendBtn?.addEventListener("click", async () => {
+      if (!sendBtn) return;
+      if (errEl) errEl.textContent = "";
+      if (statusText) statusText.textContent = "Sending...";
+      sendBtn.disabled = true;
+
+      const dest = (gmailInput?.value || "").trim().toLowerCase();
+      const res = await requestMagicLink({
+        email: dest,
+        purpose: options.purpose || "restricted_action",
+      });
+
+      if (!res.success) {
+        sendBtn.disabled = false;
+        if (statusText) statusText.textContent = "";
+        if (errEl) {
+          errEl.textContent =
+            res.error || "Unable to send Magic Verification Link.";
+        }
+        if (res.cooldownRemainingSeconds) {
+          startCooldown(res.cooldownRemainingSeconds);
+        }
+        return;
+      }
+
+      if (proceedBtn) proceedBtn.disabled = false;
+      if (statusText) statusText.textContent = `Sent to ${res.maskedEmail}`;
+      if (noticeBox) {
+        noticeBox.hidden = false;
+        noticeBox.textContent =
+          res.notice ||
+          `Verification Magic Link sent to ${res.maskedEmail}. Open Gmail and click the Sign In link — this dialog will unlock automatically.`;
+      }
+      startCooldown(MAGIC_LINK_RESEND_COOLDOWN_SECONDS);
+
+      // Gentle poll fallback in case browser blocks storage events across contexts
+      if (!pollTimerId) {
+        pollTimerId = window.setInterval(checkVerified, 1200);
+      }
+    });
+
+    proceedBtn?.addEventListener("click", () => {
+      if (!checkVerified() && errEl) {
+        errEl.textContent =
+          "Magic Link click not detected yet. Please open your Gmail and click the Sign In link first.";
+      }
+    });
+
     backdrop.addEventListener("click", (e) => {
       if (e.target === backdrop) cleanup(false);
     });
     backdrop
-      .querySelector("#jmOtpCloseBtn")
+      .querySelector("#jmMagicCloseBtn")
       ?.addEventListener("click", () => cleanup(false));
     backdrop
-      .querySelector("#jmOtpCancelBtn")
+      .querySelector("#jmMagicCancelBtn")
       ?.addEventListener("click", () => cleanup(false));
-
-    verifyBtn?.addEventListener("click", async () => {
-      if (!activeChallengeId) {
-        if (codeErr) codeErr.textContent = "Please click Send 6-Digit Code first.";
-        return;
-      }
-      const res = await verifyOtpCode({
-        challengeId: activeChallengeId,
-        code: codeInput?.value || "",
-      });
-      if (!res.success) {
-        if (codeErr) codeErr.textContent = res.error || "Invalid verification code.";
-        return;
-      }
-      cleanup(true);
-    });
   });
 }
