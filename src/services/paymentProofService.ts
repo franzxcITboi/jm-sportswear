@@ -10,6 +10,7 @@ import {
   loadSystemState,
   pushNotification,
   saveSystemState,
+  syncOrderFinancialState,
 } from "../store/systemStore";
 import type { OwnerSession } from "../types/auth.types";
 import type {
@@ -160,17 +161,27 @@ export function submitTokenizedPaymentProof(
   return { success: true, data: submission };
 }
 
+export interface ApprovedProofRpcMeta {
+  logNo?: string;
+  orNumber?: string;
+  newAmountPaid?: number;
+  remainingBalance?: number;
+}
+
 /**
  * Owner/Manager-only: approves or rejects a submitted payment proof.
  * - Rejecting requires a clear reason and re-activates the link for resubmission.
- * - Approving credits the linked order balance and logs a Sales History entry.
+ * - Approving credits the linked order balance, guards against overpayment or
+ *   duplicate crediting, revokes/updates active links, and logs a verified
+ *   Custom Order Sales History entry.
  */
 export function verifyPaymentProofSubmission(
   state: SystemState,
   ownerSession: OwnerSession | null,
   submissionId: string,
   decision: Extract<PaymentProofStatus, "Approved" | "Rejected">,
-  rejectionReason = ""
+  rejectionReason = "",
+  rpcMeta?: ApprovedProofRpcMeta
 ): ServiceResult<PaymentProofSubmission> {
   const authCheck = assertAdminVerificationAccess(ownerSession);
   if (!authCheck.valid) {
@@ -191,13 +202,16 @@ export function verifyPaymentProofSubmission(
     };
   }
 
-  // Safeguard against duplicate verification by submission code or reference number
+  // Safeguard against duplicate verification or overpayment on already-settled orders
   if (decision === "Approved") {
-    const alreadyLoggedByCode = (state.salesLogbook || []).some((entry) =>
-      entry.remarks.includes(submission.submissionCode)
+    const alreadyLoggedByCode = (state.salesLogbook || []).some(
+      (entry) =>
+        entry.remarks.includes(submission.submissionCode) ||
+        (rpcMeta?.logNo ? entry.logNo === rpcMeta.logNo : false)
     );
     const normRef = normalizeReferenceNumber(submission.referenceNumber || "");
     const alreadyLoggedByRef =
+      !rpcMeta?.logNo &&
       normRef.length >= 4 &&
       (state.salesLogbook || []).some(
         (entry) =>
@@ -209,6 +223,32 @@ export function verifyPaymentProofSubmission(
         error:
           "Duplicate payment detected: this transaction reference or submission has already been verified and recorded.",
       };
+    }
+
+    const linkedOrderCheck = state.orders.find((o) => o.id === submission.orderId);
+    if (!rpcMeta && linkedOrderCheck) {
+      const currentRemaining = computeRemainingBalance(
+        linkedOrderCheck.totalAmount,
+        linkedOrderCheck.amountPaid
+      );
+      if (currentRemaining <= 0) {
+        return {
+          success: false,
+          error: `Order #${linkedOrderCheck.id} is already Fully Paid (₱0.00 remaining). Reject this duplicate proof instead.`,
+        };
+      }
+      if (roundCurrency(submission.amount) > currentRemaining) {
+        return {
+          success: false,
+          error: `Submitted amount (${formatPeso(
+            submission.amount,
+            true
+          )}) exceeds remaining balance (${formatPeso(
+            currentRemaining,
+            true
+          )}) for Order #${linkedOrderCheck.id}.`,
+        };
+      }
     }
   }
 
@@ -275,13 +315,29 @@ export function verifyPaymentProofSubmission(
     if (linkedOrder) {
       const previousPaid = roundCurrency(linkedOrder.amountPaid);
       const verifiedAmt = roundCurrency(submission.amount);
-      linkedOrder.amountPaid = roundCurrency(
-        Math.min(roundCurrency(linkedOrder.totalAmount), previousPaid + verifiedAmt)
-      );
-      balanceRemaining = computeRemainingBalance(
-        linkedOrder.totalAmount,
-        linkedOrder.amountPaid
-      );
+      linkedOrder.amountPaid =
+        typeof rpcMeta?.newAmountPaid === "number"
+          ? roundCurrency(
+              Math.min(
+                roundCurrency(linkedOrder.totalAmount),
+                Math.max(0, rpcMeta.newAmountPaid)
+              )
+            )
+          : roundCurrency(
+              Math.min(
+                roundCurrency(linkedOrder.totalAmount),
+                previousPaid + verifiedAmt
+              )
+            );
+      syncOrderFinancialState(linkedOrder);
+      balanceRemaining =
+        typeof rpcMeta?.remainingBalance === "number"
+          ? Math.max(0, roundCurrency(rpcMeta.remainingBalance))
+          : linkedOrder.remainingBalance ??
+            computeRemainingBalance(
+              linkedOrder.totalAmount,
+              linkedOrder.amountPaid
+            );
       qty = linkedOrder.totalQty || 1;
       unitPrice =
         linkedOrder.unitPrice || roundCurrency(verifiedAmt / Math.max(1, qty));
@@ -294,13 +350,28 @@ export function verifyPaymentProofSubmission(
           : previousPaid === 0
           ? "Downpayment"
           : "Partial Payment";
+
+      // Immediately revoke or adjust any remaining active links for this order
+      (state.paymentVerificationLinks || []).forEach((lnk) => {
+        if (lnk.orderId === linkedOrder.id && lnk.status === "Active") {
+          if (balanceRemaining <= 0) {
+            lnk.status = "Revoked";
+          } else {
+            lnk.expectedAmount = balanceRemaining;
+          }
+        }
+      });
     }
 
-    const alreadyLogged = state.salesLogbook.some((entry) =>
-      entry.remarks.includes(submission.submissionCode)
+    const alreadyLogged = state.salesLogbook.some(
+      (entry) =>
+        entry.remarks.includes(submission.submissionCode) ||
+        (rpcMeta?.logNo ? entry.logNo === rpcMeta.logNo : false)
     );
     if (!alreadyLogged) {
       appendLogbookEntry(state, {
+        logNo: rpcMeta?.logNo,
+        orNumber: rpcMeta?.orNumber,
         orderId: `#${submission.orderId}`,
         clientName: linkedOrder ? linkedOrder.clientName : submission.buyerName,
         particulars,
@@ -308,6 +379,8 @@ export function verifyPaymentProofSubmission(
         unitPrice,
         paymentType,
         paymentMethod: submission.paymentMethod,
+        salesCategory: "custom_orders",
+        isVerified: true,
         referenceNumber: submission.referenceNumber,
         paymentProofImage: submission.proofImageDataUrl,
         amountPaid: submission.amount,

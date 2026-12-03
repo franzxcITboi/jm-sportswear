@@ -9,13 +9,17 @@
 //     staging, and stock movement history
 // ============================================================================
 
+import { isSupabaseConfigured } from "../lib/supabaseClient";
+import { isUuid } from "../services/supabaseMappers";
+import { recordWalkInStockSaleInSupabase } from "../services/supabaseRepository";
 import {
   appendAuditLog,
   pushNotification,
+  recordFinishedGoodsSale,
   recordInventoryMovement,
 } from "../store/systemStore";
-import type { InventoryItem } from "../types/system.types";
-import { computeStockStatus } from "../utils/calculations";
+import type { InventoryItem, PaymentMethod } from "../types/system.types";
+import { computeStockStatus, roundCurrency } from "../utils/calculations";
 import {
   escapeHtml,
   handleImagePreviewClick,
@@ -52,6 +56,14 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
   let pendingPhotoItemId: string | null = null;
   let showMovements = false;
   let isSubmittingRestock = false;
+  let saleModalOpen = false;
+  let saleItemId = "";
+  let saleQty = 1;
+  let saleBuyerName = "";
+  let saleMethod: PaymentMethod = "Cash";
+  let saleRefNumber = "";
+  let saleRemarks = "";
+  let isSubmittingSale = false;
 
   function render(): void {
     if (!container) return;
@@ -139,6 +151,11 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
                 <td><span class="status-pill ${pillClass}">${cond}</span></td>
                 <td>
                   <div class="qty-adjust-group">
+                    ${
+                      item.qty > 0
+                        ? `<button type="button" class="btn btn-red btn-sm" data-sell-item-id="${item.id}" title="Record Finished Goods Sale">Sell</button>`
+                        : ""
+                    }
                     <button type="button" class="btn btn-light btn-sm" data-quick-restock-id="${
                       item.id
                     }" title="Restock product">+ Restock</button>
@@ -387,6 +404,11 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
               placeholder="Search products..."
               value="${escapeHtml(searchQuery)}"
             />
+            <button type="button" id="openRecordFgSaleBtn" class="btn btn-light btn-sm" ${
+              blankItems.filter((i) => i.qty > 0).length === 0 ? "disabled" : ""
+            }>
+              Record Finished Goods Sale
+            </button>
             <button type="button" id="openRestockModalBtn" class="btn btn-red btn-sm">
               + Restock Products
             </button>
@@ -482,7 +504,132 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
       </section>
 
       ${modalHtml}
+      ${(() => {
+        if (!saleModalOpen) return "";
+        const availableStock = blankItems.filter((i) => i.qty > 0);
+        const selItem =
+          availableStock.find((i) => i.id === saleItemId) || availableStock[0];
+        if (!selItem) return "";
+        saleItemId = selItem.id;
+        const clampedQty = Math.min(selItem.qty, Math.max(1, saleQty));
+        const saleTotal = roundCurrency(clampedQty * (selItem.unitPrice || 0));
+        return `
+          <div id="invRecordSaleModal" class="jm-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="invSaleModalTitle">
+            <div class="jm-modal-card jm-restock-modal">
+              <div class="jm-modal-head">
+                <h3 id="invSaleModalTitle">Record Finished Goods Sale</h3>
+                <button type="button" class="modal-close-btn" id="invCloseSaleModalBtn" aria-label="Close">&times;</button>
+              </div>
+              <form id="invRecordSaleForm" novalidate>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:8px;background:var(--bg-subtle);border:1px solid var(--border-color);margin-bottom:10px;">
+                  <div>
+                    <span style="font-size:0.72rem;font-weight:700;text-transform:uppercase;color:var(--text-muted);display:block;">Sales Category</span>
+                    <strong style="font-size:0.86rem;color:var(--green-text);">Finished Goods (Ready-to-Sell Stock)</strong>
+                  </div>
+                  <button type="button" id="invSwitchToCustomOrderBtn" class="btn btn-light btn-sm">Switch to Custom Orders &rarr;</button>
+                </div>
+
+                <div class="field">
+                  <label for="invSaleItemSelect">Select Finished Product *</label>
+                  <select id="invSaleItemSelect" required>
+                    ${availableStock
+                      .map(
+                        (item) =>
+                          `<option value="${escapeHtml(item.id)}" ${
+                            item.id === selItem.id ? "selected" : ""
+                          }>${escapeHtml(item.itemName)} (${escapeHtml(
+                            item.sizeInfo || "Assorted"
+                          )}) — ${item.qty} pcs @ ${formatPeso(
+                            item.unitPrice || 0,
+                            true
+                          )}</option>`
+                      )
+                      .join("")}
+                  </select>
+                </div>
+
+                <div class="form-grid-2">
+                  <div class="field">
+                    <label for="invSaleBuyerInput">Customer Name</label>
+                    <input type="text" id="invSaleBuyerInput" value="${escapeHtml(
+                      saleBuyerName
+                    )}" placeholder="Walk-In Customer" />
+                  </div>
+                  <div class="field">
+                    <label for="invSaleQtyInput">Quantity Sold (Max ${selItem.qty}) *</label>
+                    <input type="number" id="invSaleQtyInput" min="1" max="${selItem.qty}" step="1" value="${clampedQty}" required />
+                  </div>
+                </div>
+
+                <div class="form-grid-2">
+                  <div class="field">
+                    <label for="invSaleMethodSelect">Payment Method</label>
+                    <select id="invSaleMethodSelect">
+                      <option value="Cash" ${saleMethod === "Cash" ? "selected" : ""}>Cash</option>
+                      <option value="GCash" ${saleMethod === "GCash" ? "selected" : ""}>GCash</option>
+                      <option value="Bank Transfer" ${saleMethod === "Bank Transfer" ? "selected" : ""}>Bank Transfer</option>
+                      <option value="Maya" ${saleMethod === "Maya" ? "selected" : ""}>Maya</option>
+                    </select>
+                  </div>
+                  ${
+                    saleMethod !== "Cash"
+                      ? `<div class="field">
+                          <label for="invSaleRefInput">Reference # ${saleMethod === "GCash" ? "*" : "(Optional)"}</label>
+                          <input type="text" id="invSaleRefInput" value="${escapeHtml(saleRefNumber)}" placeholder="e.g., 902184756123" />
+                        </div>`
+                      : `<div class="field">
+                          <label for="invSaleRemarksInput">Remarks (Optional)</label>
+                          <input type="text" id="invSaleRemarksInput" value="${escapeHtml(saleRemarks)}" placeholder="Walk-in cash purchase" />
+                        </div>`
+                  }
+                </div>
+
+                <div class="calc-summary-strip" style="margin-bottom:8px;">
+                  <span>Total Amount (<strong id="invSaleQtyPreview">${clampedQty}</strong> pcs &times; ${formatPeso(
+          selItem.unitPrice || 0,
+          true
+        )})</span>
+                  <strong id="invSaleTotalPreview" style="color:var(--green-text);font-size:1rem;">${formatPeso(
+                    saleTotal,
+                    true
+                  )}</strong>
+                </div>
+
+                <div class="jm-modal-actions">
+                  <button type="button" id="invCancelSaleModalBtn" class="btn btn-light">Cancel</button>
+                  <button type="submit" class="btn btn-red" ${isSubmittingSale ? "disabled" : ""}>${
+          isSubmittingSale ? "Recording..." : "Confirm Finished Goods Sale"
+        }</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        `;
+      })()}
     `;
+  }
+
+  function openSaleModal(itemId = ""): void {
+    const stockWithQty = ctx.state.inventory.filter(
+      (i) => i.category === "Stock Apparel" && i.qty > 0
+    );
+    if (stockWithQty.length === 0) {
+      ctx.showToast("No in-stock finished goods available to sell. Restock products first.");
+      return;
+    }
+    saleItemId = itemId || stockWithQty[0].id;
+    saleQty = 1;
+    saleBuyerName = "";
+    saleMethod = "Cash";
+    saleRefNumber = "";
+    saleRemarks = "";
+    saleModalOpen = true;
+    render();
+  }
+
+  function closeSaleModal(): void {
+    saleModalOpen = false;
+    render();
   }
 
   function openModal(mode: ModalMode, itemId = ""): void {
@@ -511,6 +658,22 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
       searchQuery = target.value;
       render();
       restoreInputFocus("invSearchInput");
+    } else if (target.id === "invSaleBuyerInput") {
+      saleBuyerName = target.value;
+    } else if (target.id === "invSaleRefInput") {
+      saleRefNumber = target.value;
+    } else if (target.id === "invSaleRemarksInput") {
+      saleRemarks = target.value;
+    } else if (target.id === "invSaleQtyInput") {
+      const sel = ctx.state.inventory.find((i) => i.id === saleItemId);
+      const maxQ = sel ? sel.qty : 1;
+      saleQty = Math.min(maxQ, Math.max(1, Math.floor(Number(target.value) || 1)));
+      const qtyEl = document.getElementById("invSaleQtyPreview");
+      const totEl = document.getElementById("invSaleTotalPreview");
+      if (qtyEl) qtyEl.textContent = String(saleQty);
+      if (totEl && sel) {
+        totEl.textContent = formatPeso(roundCurrency(saleQty * (sel.unitPrice || 0)), true);
+      }
     }
   });
 
@@ -521,6 +684,20 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
       targetItemId = target.value;
       stagedImage = undefined;
       stagedImageName = undefined;
+      render();
+      return;
+    }
+
+    if (target.id === "invSaleItemSelect") {
+      saleItemId = target.value;
+      saleQty = 1;
+      render();
+      return;
+    }
+
+    if (target.id === "invSaleMethodSelect") {
+      saleMethod = (target.value || "Cash") as PaymentMethod;
+      if (saleMethod === "Cash") saleRefNumber = "";
       render();
       return;
     }
@@ -564,6 +741,32 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
 
     if (target.closest("#openRestockModalBtn")) {
       openModal("new");
+      return;
+    }
+
+    if (target.closest("#openRecordFgSaleBtn")) {
+      openSaleModal();
+      return;
+    }
+
+    const sellBtn = target.closest("[data-sell-item-id]") as HTMLElement | null;
+    if (sellBtn) {
+      openSaleModal(sellBtn.getAttribute("data-sell-item-id") || "");
+      return;
+    }
+
+    if (
+      target.closest("#invCloseSaleModalBtn") ||
+      target.closest("#invCancelSaleModalBtn") ||
+      target.id === "invRecordSaleModal"
+    ) {
+      closeSaleModal();
+      return;
+    }
+
+    if (target.closest("#invSwitchToCustomOrderBtn")) {
+      closeSaleModal();
+      ctx.navigateTo("pos-specs");
       return;
     }
 
@@ -722,6 +925,112 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
 
   container?.addEventListener("submit", async (e) => {
     const form = e.target as HTMLFormElement;
+
+    if (form.id === "invRecordSaleForm") {
+      e.preventDefault();
+      if (isSubmittingSale) return;
+      const item = ctx.state.inventory.find(
+        (i) => i.id === saleItemId && i.category === "Stock Apparel"
+      );
+      if (!item) {
+        ctx.showToast("Please select a valid Finished Goods product.");
+        return;
+      }
+
+      const qtyVal = Math.floor(
+        Number(
+          (document.getElementById("invSaleQtyInput") as HTMLInputElement | null)
+            ?.value || saleQty
+        ) || 0
+      );
+      if (qtyVal < 1 || qtyVal > item.qty) {
+        ctx.showToast(
+          `Enter a quantity between 1 and ${item.qty} pcs available.`
+        );
+        return;
+      }
+
+      const buyer =
+        (
+          document.getElementById("invSaleBuyerInput") as HTMLInputElement | null
+        )?.value.trim() || "Walk-In Customer";
+      const method = (
+        (
+          document.getElementById("invSaleMethodSelect") as HTMLSelectElement | null
+        )?.value || saleMethod
+      ) as PaymentMethod;
+      const refNum =
+        method === "Cash"
+          ? ""
+          : (
+              document.getElementById("invSaleRefInput") as HTMLInputElement | null
+            )?.value.trim() || "";
+      const notes =
+        (
+          document.getElementById("invSaleRemarksInput") as HTMLInputElement | null
+        )?.value.trim() || "";
+      const totalAmt = roundCurrency(qtyVal * (item.unitPrice || 0));
+
+      isSubmittingSale = true;
+      try {
+        const confirmed = await ctx.confirmAction({
+          title: "Confirm Finished Goods Sale",
+          message: `Record Finished Goods sale of ${qtyVal} pcs "${item.itemName}" to ${buyer} for ${formatPeso(
+            totalAmt,
+            true
+          )} via ${method}?`,
+          confirmLabel: "Confirm Sale",
+        });
+        if (!confirmed) return;
+
+        let rpcLogNo: string | undefined;
+        let rpcOrNumber: string | undefined;
+        if (isSupabaseConfigured() && isUuid(item.dbId)) {
+          const rpcRes = await recordWalkInStockSaleInSupabase({
+            inventoryItemId: item.dbId,
+            clientName: buyer,
+            qty: qtyVal,
+            paymentMethod: method,
+            referenceNumber: refNum || null,
+          });
+          if (!rpcRes.success) {
+            ctx.showToast(rpcRes.error || "Unable to record finished goods sale.");
+            return;
+          }
+          rpcLogNo = rpcRes.data?.logNo;
+          rpcOrNumber = rpcRes.data?.orNumber;
+        }
+
+        const localRes = recordFinishedGoodsSale(ctx.state, {
+          inventoryItemId: item.id,
+          clientName: buyer,
+          qty: qtyVal,
+          paymentMethod: method,
+          referenceNumber: refNum || undefined,
+          remarks: notes || undefined,
+          logNo: rpcLogNo,
+          orNumber: rpcOrNumber,
+        });
+
+        if (!localRes.success) {
+          ctx.showToast(localRes.error || "Unable to record finished goods sale.");
+          return;
+        }
+
+        closeSaleModal();
+        ctx.refreshAll();
+        ctx.showToast(
+          `Finished Goods sale recorded (${qtyVal} pcs, ${formatPeso(
+            totalAmt,
+            true
+          )}). Inventory & Sales Reports updated!`
+        );
+      } finally {
+        isSubmittingSale = false;
+      }
+      return;
+    }
+
     if (form.id !== "invRestockForm") return;
     e.preventDefault();
     if (isSubmittingRestock) return;

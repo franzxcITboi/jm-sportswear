@@ -16,6 +16,7 @@ import type {
   OrderFulfillmentChecklistRow,
   OrderSizeItemRow,
   OwnerProfileRow,
+  OwnerVerificationMethodRow,
   PaymentProofSubmissionRow,
   PaymentVerificationLinkRow,
   SalesLogbookRow,
@@ -28,6 +29,7 @@ import type {
 } from "../types/database.types";
 import type {
   OwnerAvatarConfig,
+  OwnerVerificationMethod,
   PaymentProofSubmission,
   PaymentVerificationLink,
   StockCondition,
@@ -56,6 +58,7 @@ import {
   mapStaffSalaryPaymentRowToDomain,
   mapStaffSalaryRecordRowToDomain,
   mapStaffTaskRowToDomain,
+  mapVerificationMethodRowToDomain,
 } from "./supabaseMappers";
 
 export interface HydratedOwnerBundle {
@@ -1179,6 +1182,16 @@ async function syncSystemStateToSupabase(
         unit_price: Math.max(0, Number(entry.unitPrice) || 0),
         payment_type: entry.paymentType,
         payment_method: entry.paymentMethod || "Cash",
+        sales_category:
+          entry.salesCategory ||
+          (entry.paymentType === "Walk-In Stock Sale" ||
+          entry.orderId === "STOCK" ||
+          Boolean(entry.productId)
+            ? "finished_goods"
+            : "custom_orders"),
+        is_verified: entry.isVerified !== false,
+        verified_at:
+          parseDisplayDateToIso(entry.verifiedAt) || new Date().toISOString(),
         reference_number: entry.referenceNumber || null,
         payment_proof_image_url: entry.paymentProofImage || null,
         amount_paid: Math.max(0, Number(entry.amountPaid) || 0),
@@ -1187,9 +1200,26 @@ async function syncSystemStateToSupabase(
       };
     });
 
-    const { error: logErr } = await supabase
+    let { error: logErr } = await supabase
       .from("sales_logbook")
       .upsert(logPayloads, { onConflict: "owner_id,log_no" });
+    if (
+      logErr &&
+      /sales_category|is_verified|verified_at|column/i.test(logErr.message || "")
+    ) {
+      const legacyLogs = logPayloads.map(
+        ({
+          sales_category: _sc,
+          is_verified: _iv,
+          verified_at: _va,
+          ...rest
+        }) => rest
+      );
+      const retry = await supabase
+        .from("sales_logbook")
+        .upsert(legacyLogs, { onConflict: "owner_id,log_no" });
+      logErr = retry.error;
+    }
     if (logErr) logWarn("SupabaseSync", "Failed syncing sales_logbook.", logErr);
   }
 
@@ -1484,7 +1514,20 @@ export async function submitTokenizedProofToSupabase(
 
 export async function approvePaymentProofInSupabase(
   submissionId: string
-): Promise<ServiceResult<{ submissionId: string; submissionCode: string; amount: number }>> {
+): Promise<
+  ServiceResult<{
+    submissionId: string;
+    submissionCode: string;
+    orderId?: string;
+    orderCode?: string;
+    amount: number;
+    newAmountPaid?: number;
+    remainingBalance?: number;
+    paymentStatus?: string;
+    logNo?: string;
+    orNumber?: string;
+  }>
+> {
   if (!supabase) {
     return { success: false, error: "Supabase client is not configured." };
   }
@@ -1499,7 +1542,14 @@ export async function approvePaymentProofInSupabase(
     success: boolean;
     submissionId?: string;
     submissionCode?: string;
+    orderId?: string;
+    orderCode?: string;
     amount?: number;
+    newAmountPaid?: number;
+    remainingBalance?: number;
+    paymentStatus?: string;
+    logNo?: string;
+    orNumber?: string;
     error?: string;
   };
   return res.success && res.submissionId && res.submissionCode
@@ -1508,10 +1558,87 @@ export async function approvePaymentProofInSupabase(
         data: {
           submissionId: res.submissionId,
           submissionCode: res.submissionCode,
+          orderId: res.orderId,
+          orderCode: res.orderCode,
           amount: Number(res.amount) || 0,
+          newAmountPaid:
+            typeof res.newAmountPaid === "number"
+              ? res.newAmountPaid
+              : undefined,
+          remainingBalance:
+            typeof res.remainingBalance === "number"
+              ? res.remainingBalance
+              : undefined,
+          paymentStatus: res.paymentStatus,
+          logNo: res.logNo,
+          orNumber: res.orNumber,
         },
       }
     : { success: false, error: res.error || "Unable to approve payment proof." };
+}
+
+export async function recordOrderPaymentInSupabase(params: {
+  orderId: string;
+  amount: number;
+  paymentMethod: string;
+  referenceNumber?: string | null;
+  paymentDate?: string;
+  remarks?: string;
+}): Promise<
+  ServiceResult<{
+    orderId: string;
+    orderCode: string;
+    amountPaid: number;
+    remainingBalance: number;
+    paymentStatus: string;
+    logNo: string;
+    orNumber?: string;
+  }>
+> {
+  if (!supabase) {
+    return { success: false, error: "Supabase client is not configured." };
+  }
+  const { data, error } = await supabase.rpc("record_order_payment", {
+    p_order_id: params.orderId,
+    p_amount: params.amount,
+    p_payment_method: params.paymentMethod || "Cash",
+    p_reference_number: params.referenceNumber || null,
+    p_payment_date: params.paymentDate || new Date().toISOString().slice(0, 10),
+    p_remarks: params.remarks || "",
+  });
+  if (error || !data || typeof data !== "object") {
+    logError("OwnerRPC", "Failed recording custom order payment.", error);
+    return {
+      success: false,
+      error: error?.message || "Unable to record payment.",
+    };
+  }
+  const res = data as unknown as {
+    success: boolean;
+    orderId?: string;
+    orderCode?: string;
+    newAmountPaid?: number;
+    amountPaid?: number;
+    remainingBalance?: number;
+    paymentStatus?: string;
+    logNo?: string;
+    orNumber?: string;
+    error?: string;
+  };
+  return res.success && res.logNo
+    ? {
+        success: true,
+        data: {
+          orderId: res.orderId || params.orderId,
+          orderCode: res.orderCode || "",
+          amountPaid: Number(res.newAmountPaid ?? res.amountPaid) || 0,
+          remainingBalance: Number(res.remainingBalance) || 0,
+          paymentStatus: res.paymentStatus || "Partially Paid",
+          logNo: res.logNo,
+          orNumber: res.orNumber,
+        },
+      }
+    : { success: false, error: res.error || "Unable to record payment." };
 }
 
 export async function rejectPaymentProofInSupabase(
@@ -1553,7 +1680,14 @@ export async function recordWalkInStockSaleInSupabase(params: {
   paymentMethod?: string;
   referenceNumber?: string | null;
   paymentProofImageUrl?: string | null;
-}): Promise<ServiceResult<{ entryId: string; logNo: string; totalAmount: number }>> {
+}): Promise<
+  ServiceResult<{
+    entryId: string;
+    logNo: string;
+    orNumber?: string;
+    totalAmount: number;
+  }>
+> {
   if (!supabase) {
     return { success: false, error: "Supabase client is not configured." };
   }
@@ -1573,6 +1707,7 @@ export async function recordWalkInStockSaleInSupabase(params: {
     success: boolean;
     entryId?: string;
     logNo?: string;
+    orNumber?: string;
     totalAmount?: number;
     error?: string;
   };
@@ -1582,6 +1717,7 @@ export async function recordWalkInStockSaleInSupabase(params: {
         data: {
           entryId: res.entryId,
           logNo: res.logNo,
+          orNumber: res.orNumber,
           totalAmount: Number(res.totalAmount) || 0,
         },
       }
@@ -1777,9 +1913,264 @@ export async function recordStaffSalaryPaymentInSupabase(params: {
       };
 }
 
+// ============================================================================
+// OWNER MULTI-CONTACT VERIFICATION METHODS (MAX 3 EMAILS + MAX 3 PHONES)
+// ============================================================================
+
+export async function fetchOwnerVerificationMethodsFromSupabase(
+  ownerId: string
+): Promise<ServiceResult<OwnerVerificationMethod[]>> {
+  if (!supabase || !ownerId) {
+    return { success: false, error: "Supabase client is not configured." };
+  }
+  const { data, error } = await supabase
+    .from("owner_verification_methods")
+    .select("*")
+    .eq("owner_id", ownerId)
+    .order("is_primary", { ascending: false })
+    .order("created_at", { ascending: true });
+
+  if (error) {
+    logWarn("VerificationMethods", "Failed fetching verification methods.", error);
+    return { success: false, error: error.message };
+  }
+
+  return {
+    success: true,
+    data: ((data || []) as OwnerVerificationMethodRow[]).map(
+      mapVerificationMethodRowToDomain
+    ),
+  };
+}
+
+export async function addOwnerVerificationMethodInSupabase(params: {
+  methodType: "email" | "phone";
+  contactValue: string;
+  label?: string;
+}): Promise<ServiceResult<{ id: string; contactValue: string; isVerified: boolean }>> {
+  if (!supabase) {
+    return { success: false, error: "Supabase client is not configured." };
+  }
+  const { data, error } = await supabase.rpc("add_owner_verification_method", {
+    p_method_type: params.methodType,
+    p_contact_value: params.contactValue,
+    p_label: params.label || "",
+  });
+  if (error || !data || typeof data !== "object") {
+    logError("VerificationMethods", "Failed adding verification method.", error);
+    return {
+      success: false,
+      error: error?.message || "Unable to add verification method.",
+    };
+  }
+  const res = data as unknown as {
+    success: boolean;
+    id?: string;
+    contactValue?: string;
+    isVerified?: boolean;
+    method?: {
+      id?: string;
+      contactValue?: string;
+      isVerified?: boolean;
+    };
+    error?: string;
+  };
+  const resolvedId = res.method?.id || res.id;
+  return res.success && resolvedId
+    ? {
+        success: true,
+        data: {
+          id: resolvedId,
+          contactValue:
+            res.method?.contactValue || res.contactValue || params.contactValue,
+          isVerified: Boolean(res.method?.isVerified ?? res.isVerified),
+        },
+      }
+    : {
+        success: false,
+        error: res.error || "Unable to add verification method.",
+      };
+}
+
+export async function updateOwnerVerificationMethodInSupabase(params: {
+  methodId: string;
+  contactValue: string;
+  label?: string;
+}): Promise<ServiceResult<{ id: string; contactValue: string; isVerified: boolean }>> {
+  if (!supabase) {
+    return { success: false, error: "Supabase client is not configured." };
+  }
+  const { data, error } = await supabase.rpc("update_owner_verification_method", {
+    p_method_id: params.methodId,
+    p_contact_value: params.contactValue,
+    p_label: params.label || "",
+  });
+  if (error || !data || typeof data !== "object") {
+    logError("VerificationMethods", "Failed updating verification method.", error);
+    return {
+      success: false,
+      error: error?.message || "Unable to update verification method.",
+    };
+  }
+  const res = data as unknown as {
+    success: boolean;
+    id?: string;
+    contactValue?: string;
+    isVerified?: boolean;
+    method?: {
+      id?: string;
+      contactValue?: string;
+      isVerified?: boolean;
+    };
+    error?: string;
+  };
+  const resolvedId = res.method?.id || res.id;
+  return res.success && resolvedId
+    ? {
+        success: true,
+        data: {
+          id: resolvedId,
+          contactValue:
+            res.method?.contactValue || res.contactValue || params.contactValue,
+          isVerified: Boolean(res.method?.isVerified ?? res.isVerified),
+        },
+      }
+    : {
+        success: false,
+        error: res.error || "Unable to update verification method.",
+      };
+}
+
+export async function removeOwnerVerificationMethodInSupabase(
+  ownerId: string,
+  methodId: string
+): Promise<ServiceResult<boolean>> {
+  if (!supabase || !ownerId) {
+    return { success: false, error: "Supabase client is not configured." };
+  }
+  const { error } = await supabase
+    .from("owner_verification_methods")
+    .delete()
+    .eq("id", methodId)
+    .eq("owner_id", ownerId);
+  if (error) {
+    return {
+      success: false,
+      error: error.message || "Unable to remove verification method.",
+    };
+  }
+  return { success: true, data: true };
+}
+
+export async function initiateVerificationMethodChallengeInSupabase(
+  methodId: string
+): Promise<
+  ServiceResult<{
+    methodId: string;
+    methodType: "email" | "phone";
+    contactValue: string;
+    expiresAt: string;
+    cooldownSeconds: number;
+  }>
+> {
+  if (!supabase) {
+    return { success: false, error: "Supabase client is not configured." };
+  }
+  const { data, error } = await supabase.rpc(
+    "initiate_verification_method_challenge",
+    { p_method_id: methodId }
+  );
+  if (error || !data || typeof data !== "object") {
+    logError("VerificationMethods", "Failed initiating verification challenge.", error);
+    return {
+      success: false,
+      error: error?.message || "Unable to start verification challenge.",
+    };
+  }
+  const res = data as unknown as {
+    success: boolean;
+    methodId?: string;
+    methodType?: "email" | "phone";
+    contactValue?: string;
+    expiresAt?: string;
+    cooldownSeconds?: number;
+    error?: string;
+  };
+  return res.success && res.methodId
+    ? {
+        success: true,
+        data: {
+          methodId: res.methodId,
+          methodType: res.methodType || "email",
+          contactValue: res.contactValue || "",
+          expiresAt: res.expiresAt || "",
+          cooldownSeconds: Number(res.cooldownSeconds) || 30,
+        },
+      }
+    : {
+        success: false,
+        error: res.error || "Unable to start verification challenge.",
+      };
+}
+
+export async function confirmVerificationMethodChallengeInSupabase(
+  methodId: string,
+  code: string
+): Promise<ServiceResult<{ methodId: string; isVerified: boolean }>> {
+  if (!supabase) {
+    return { success: false, error: "Supabase client is not configured." };
+  }
+  const { data, error } = await supabase.rpc(
+    "confirm_verification_method_challenge",
+    { p_method_id: methodId, p_code: code.trim() }
+  );
+  if (error || !data || typeof data !== "object") {
+    logError("VerificationMethods", "Failed confirming verification code.", error);
+    return {
+      success: false,
+      error: error?.message || "Unable to confirm verification code.",
+    };
+  }
+  const res = data as unknown as {
+    success: boolean;
+    methodId?: string;
+    verifiedAt?: string;
+    alreadyVerified?: boolean;
+    error?: string;
+  };
+  return res.success
+    ? {
+        success: true,
+        data: { methodId: res.methodId || methodId, isVerified: true },
+      }
+    : {
+        success: false,
+        error: res.error || "Invalid or expired verification code.",
+      };
+}
+
+export async function markOwnerAuthEmailVerifiedInSupabase(
+  methodId: string
+): Promise<ServiceResult<boolean>> {
+  if (!supabase) {
+    return { success: false, error: "Supabase client is not configured." };
+  }
+  const { data, error } = await supabase.rpc("mark_owner_auth_email_verified", {
+    p_method_id: methodId,
+  });
+  if (error || !data || typeof data !== "object") {
+    return { success: false, error: error?.message || "Sync failed." };
+  }
+  const res = data as unknown as { success: boolean; error?: string };
+  return res.success
+    ? { success: true, data: true }
+    : { success: false, error: res.error || "Unable to mark email verified." };
+}
+
 /**
- * Subscribes to live PostgreSQL changes (debounced) so buyer proof submissions
- * and multi-device updates appear promptly without flooding database reads.
+ * Subscribes to live PostgreSQL changes (debounced) so buyer proof submissions,
+ * order payment status changes, logbook updates, and multi-device edits appear
+ * immediately across all modules without flooding database reads.
  */
 export function subscribeToRealtimeStoreChanges(
   ownerId: string,
@@ -1810,6 +2201,36 @@ export function subscribeToRealtimeStoreChanges(
         event: "*",
         schema: "public",
         table: "payment_proof_submissions",
+        filter: `owner_id=eq.${ownerId}`,
+      },
+      triggerDebounced
+    )
+    .on(
+      "postgres_changes",
+      {
+        event: "*",
+        schema: "public",
+        table: "custom_orders",
+        filter: `owner_id=eq.${ownerId}`,
+      },
+      triggerDebounced
+    )
+    .on(
+      "postgres_changes",
+      {
+        event: "*",
+        schema: "public",
+        table: "sales_logbook",
+        filter: `owner_id=eq.${ownerId}`,
+      },
+      triggerDebounced
+    )
+    .on(
+      "postgres_changes",
+      {
+        event: "*",
+        schema: "public",
+        table: "payment_verification_links",
         filter: `owner_id=eq.${ownerId}`,
       },
       triggerDebounced

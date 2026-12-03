@@ -74,6 +74,8 @@ export type CustomOrderRow = {
   discount_amount: number;
   total_amount: number;
   amount_paid: number;
+  remaining_balance?: number;
+  payment_status?: "Unpaid" | "Partially Paid" | "Fully Paid";
   stage:
     | "Order Received"
     | "Production"
@@ -228,12 +230,35 @@ export type SalesLogbookRow = {
     | "Full Payment"
     | "Walk-In Stock Sale";
   payment_method: "Cash" | "GCash" | "Bank Transfer" | "Maya";
+  sales_category?: "custom_orders" | "finished_goods";
+  is_verified?: boolean;
+  verified_at?: string | null;
   reference_number: string | null;
   payment_proof_image_url: string | null;
   amount_paid: number;
   balance_remaining: number;
   remarks: string;
   created_at: string;
+};
+
+export type OwnerVerificationMethodRow = {
+  id: string;
+  owner_id: string;
+  method_type: "email" | "phone";
+  contact_value: string;
+  normalized_value: string;
+  label: string;
+  is_verified: boolean;
+  is_primary: boolean;
+  verified_at: string | null;
+  verification_code_hash: string | null;
+  verification_expires_at: string | null;
+  verification_attempts: number;
+  last_sent_at: string | null;
+  send_window_started_at: string | null;
+  send_window_count: number;
+  created_at: string;
+  updated_at: string;
 };
 
 export type NotificationRow = {
@@ -621,6 +646,17 @@ export type Database = {
         Update: Partial<StaffTaskRow>;
         Relationships: [];
       };
+      owner_verification_methods: {
+        Row: OwnerVerificationMethodRow;
+        Insert: Omit<
+          OwnerVerificationMethodRow,
+          "id" | "created_at" | "updated_at"
+        > & {
+          id?: string;
+        };
+        Update: Partial<OwnerVerificationMethodRow>;
+        Relationships: [];
+      };
     };
     Views: {
       v_monthly_sales_summary: {
@@ -727,6 +763,38 @@ export type Database = {
       reset_owner_store_data: {
         Args: Record<string, never>;
         Returns: undefined;
+      };
+      recalculate_order_payment_status: {
+        Args: { p_order_id: string };
+        Returns: Json;
+      };
+      add_owner_verification_method: {
+        Args: {
+          p_method_type: string;
+          p_contact_value: string;
+          p_label?: string;
+        };
+        Returns: Json;
+      };
+      update_owner_verification_method: {
+        Args: {
+          p_method_id: string;
+          p_contact_value: string;
+          p_label?: string;
+        };
+        Returns: Json;
+      };
+      initiate_verification_method_challenge: {
+        Args: { p_method_id: string };
+        Returns: Json;
+      };
+      confirm_verification_method_challenge: {
+        Args: { p_method_id: string; p_code: string };
+        Returns: Json;
+      };
+      mark_owner_auth_email_verified: {
+        Args: { p_method_id: string };
+        Returns: Json;
       };
     };
     Enums: Record<string, never>;

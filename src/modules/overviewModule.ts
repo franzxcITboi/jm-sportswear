@@ -7,9 +7,9 @@
 // ============================================================================
 
 import {
-  computeOrderPaymentStatus,
   computeSalesRevenueBreakdown,
   computeStockStatus,
+  getOrderFinancialSummary,
 } from "../utils/calculations";
 import { renderTrendLineChartSvg } from "../utils/charts";
 import { escapeHtml } from "../utils/dom";
@@ -37,7 +37,9 @@ export function initOverviewModule(ctx: ModuleContext): { render: () => void } {
   let graphRange: "7D" | "6M" = "7D";
 
   function buildRevenueSeries(): Array<{ label: string; value: number }> {
-    const entries = ctx.state.salesLogbook || [];
+    const entries = (ctx.state.salesLogbook || []).filter(
+      (e) => e.isVerified !== false
+    );
     const today = new Date();
 
     if (graphRange === "7D") {
@@ -108,21 +110,26 @@ export function initOverviewModule(ctx: ModuleContext): { render: () => void } {
       recentOrders.length > 0
         ? recentOrders
             .map((order) => {
-              const bal = Math.max(0, order.totalAmount - order.amountPaid);
-              const payState = computeOrderPaymentStatus(
-                order.totalAmount,
-                order.amountPaid
-              );
-              const isPaid = payState === "Fully Paid";
-              const pillCls = isPaid ? "status-available" : "status-pending";
+              const fin = getOrderFinancialSummary(order);
+              const bal = fin.remainingBalance;
+              const isPaid = fin.isFullyPaid;
+              const isPartial = fin.isPartiallyPaid;
+              const pillCls = isPaid
+                ? "status-available"
+                : isPartial
+                ? "status-processing"
+                : "status-pending";
+              const statusText = isPaid
+                ? "PAID"
+                : isPartial
+                ? `PARTIALLY PAID (Bal: ${formatPeso(bal)})`
+                : `TO PAY (${formatPeso(bal)})`;
               return `
                 <div class="dash-order-row" data-dash-order-id="${escapeHtml(order.id)}">
                   <div class="dash-order-main">
                     <div class="dash-order-head">
                       <strong>#${escapeHtml(order.id)} &mdash; ${escapeHtml(order.clientName)}</strong>
-                      <span class="status-pill ${pillCls}">${
-                isPaid ? "PAID" : `TO PAY (${formatPeso(bal)})`
-              }</span>
+                      <span class="status-pill ${pillCls}">${statusText}</span>
                     </div>
                     <div class="dash-order-sub">
                       <span>${escapeHtml(order.sublimationType)} &bull; ${order.totalQty} pcs (${formatSizeSummary(

@@ -8,7 +8,8 @@
   .control-grid,
   .control-grid-2,
   .control-grid-inventory,
-  .dash-diagram-top {
+  .dash-diagram-top,
+  .staff-diagram-grid {
     grid-template-columns: 1fr;
   }
 

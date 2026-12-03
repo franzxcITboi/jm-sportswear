@@ -21,6 +21,7 @@ import type {
   OrderPaymentStatus,
   OwnerNotification,
   PaymentMethod,
+  SalesCategory,
   SalesLogbookEntry,
   StaffAttendanceRecord,
   StaffMember,
@@ -35,10 +36,12 @@ import type {
 import {
   computeOrderPaymentStatus,
   computeOvertimePay,
+  computeRemainingBalance,
   computeRemainingSalary,
   computeSalaryStatus,
   computeStockStatus,
   getSalaryRecordAttributionMonth,
+  inferSalesCategory,
   OVERTIME_HOURLY_RATE,
   roundCurrency,
 } from "../utils/calculations";
@@ -141,11 +144,19 @@ export function loadSystemState(): SystemState {
       : [];
 
     const orders: CustomOrder[] = Array.isArray(parsed.orders)
-      ? parsed.orders.map((o) => ({
-          ...o,
-          fulfillmentChecklist:
-            o.fulfillmentChecklist || createEmptyFulfillmentChecklist(),
-        }))
+      ? parsed.orders.map((o) => {
+          const safeTotal = Math.max(0, roundCurrency(o.totalAmount));
+          const safePaid = Math.min(safeTotal, Math.max(0, roundCurrency(o.amountPaid)));
+          return {
+            ...o,
+            totalAmount: safeTotal,
+            amountPaid: safePaid,
+            remainingBalance: computeRemainingBalance(safeTotal, safePaid),
+            paymentStatus: computeOrderPaymentStatus(safeTotal, safePaid),
+            fulfillmentChecklist:
+              o.fulfillmentChecklist || createEmptyFulfillmentChecklist(),
+          };
+        })
       : [];
 
     const salesLogbook: SalesLogbookEntry[] = Array.isArray(parsed.salesLogbook)
@@ -156,13 +167,16 @@ export function loadSystemState(): SystemState {
             typeof e.unitPrice === "number" && e.unitPrice > 0
               ? e.unitPrice
               : Math.round((Number(e.amountPaid) || 0) / qty);
-          return {
+          const normalizedEntry: SalesLogbookEntry = {
             ...e,
             qty,
             isoDate,
             unitPrice,
             paymentMethod: e.paymentMethod || "Cash",
+            isVerified: e.isVerified !== false,
           };
+          normalizedEntry.salesCategory = inferSalesCategory(normalizedEntry);
+          return normalizedEntry;
         })
       : [];
 
@@ -525,20 +539,42 @@ export function appendLogbookEntry(
   state: SystemState,
   entry: Omit<SalesLogbookEntry, "logNo" | "dateTime" | "orNumber" | "isoDate"> & {
     isoDate?: string;
+    logNo?: string;
+    orNumber?: string;
   }
 ): SalesLogbookEntry {
   const nextNum = state.salesLogbook.length + 1;
   const padded = String(nextNum).padStart(3, "0");
   const year = new Date().getFullYear();
+  const inferredCategory: SalesCategory =
+    entry.salesCategory ||
+    (entry.paymentType === "Walk-In Stock Sale" ||
+    entry.orderId === "STOCK" ||
+    Boolean(entry.productId)
+      ? "finished_goods"
+      : "custom_orders");
   const fullEntry: SalesLogbookEntry = {
-    logNo: `TXN-${year}-${padded}`,
+    ...entry,
+    logNo: entry.logNo || `TXN-${year}-${padded}`,
     dateTime: formatLogbookDateNow(),
     isoDate: entry.isoDate || getTodayIsoDate(),
-    orNumber: `INV-${entry.orderId.replace("#", "")}-${padded}`,
-    ...entry,
+    orNumber: entry.orNumber || `INV-${entry.orderId.replace("#", "")}-${padded}`,
+    salesCategory: inferredCategory,
+    isVerified: entry.isVerified !== false,
+    verifiedAt: entry.verifiedAt || formatLogbookDateNow(),
   };
   state.salesLogbook.unshift(fullEntry);
   return fullEntry;
+}
+
+/** Keeps an order's cached remainingBalance and paymentStatus fields synchronized. */
+export function syncOrderFinancialState(order: CustomOrder): void {
+  const safeTotal = Math.max(0, roundCurrency(order.totalAmount));
+  const safePaid = Math.min(safeTotal, Math.max(0, roundCurrency(order.amountPaid)));
+  order.totalAmount = safeTotal;
+  order.amountPaid = safePaid;
+  order.remainingBalance = computeRemainingBalance(safeTotal, safePaid);
+  order.paymentStatus = computeOrderPaymentStatus(safeTotal, safePaid);
 }
 
 /**
@@ -713,6 +749,8 @@ export function recordManualOrderPayment(
     referenceNumber?: string;
     paymentDate?: string;
     remarks?: string;
+    logNo?: string;
+    orNumber?: string;
   }
 ): {
   success: boolean;
@@ -788,8 +826,11 @@ export function recordManualOrderPayment(
 
   const paymentStatus = computeOrderPaymentStatus(order.totalAmount, newPaid);
   order.amountPaid = newPaid;
+  syncOrderFinancialState(order);
 
   const entry = appendLogbookEntry(state, {
+    logNo: input.logNo,
+    orNumber: input.orNumber,
     orderId: `#${order.id}`,
     customerId: order.customerId,
     clientName: order.clientName,
@@ -798,6 +839,8 @@ export function recordManualOrderPayment(
     unitPrice: order.unitPrice,
     paymentType,
     paymentMethod: input.paymentMethod,
+    salesCategory: "custom_orders",
+    isVerified: true,
     referenceNumber: normRef || undefined,
     amountPaid: amount,
     balanceRemaining: newBalance,
@@ -846,6 +889,149 @@ export function recordManualOrderPayment(
   });
 
   return { success: true, entry, paymentStatus };
+}
+
+/**
+ * Records a verified Finished Goods stock sale (salesCategory = 'finished_goods'):
+ * - Validates category selection, stock availability, payment method & duplicate ref
+ * - Deducts Finished Goods inventory and recalculates stock condition
+ * - Appends verified Sales Logbook row, Inventory Movement, Notification & Audit Log
+ */
+export function recordFinishedGoodsSale(
+  state: SystemState,
+  input: {
+    inventoryItemId: string;
+    clientName?: string;
+    qty: number;
+    paymentMethod: PaymentMethod;
+    referenceNumber?: string;
+    paymentDate?: string;
+    remarks?: string;
+    logNo?: string;
+    orNumber?: string;
+  }
+): {
+  success: boolean;
+  error?: string;
+  entry?: SalesLogbookEntry;
+  remainingQty?: number;
+} {
+  const item = (state.inventory || []).find(
+    (i) => i.id === input.inventoryItemId && i.category === "Stock Apparel"
+  );
+  if (!item) {
+    return { success: false, error: "Selected Finished Goods product not found." };
+  }
+
+  const qty = Math.floor(Number(input.qty) || 0);
+  if (qty < 1) {
+    return { success: false, error: "Quantity sold must be at least 1 pc." };
+  }
+  if (qty > item.qty) {
+    return {
+      success: false,
+      error: `Insufficient stock for "${item.itemName}": only ${item.qty} pcs available.`,
+    };
+  }
+
+  const method = input.paymentMethod || "Cash";
+  const normRef =
+    method === "Cash" ? "" : normalizePaymentRef(input.referenceNumber);
+  if (method === "GCash" && normRef.length < 4) {
+    return {
+      success: false,
+      error: "GCash reference number is required (at least 4 characters).",
+    };
+  }
+  if (normRef && normRef.length < 4) {
+    return {
+      success: false,
+      error: "Payment reference number must be at least 4 characters.",
+    };
+  }
+  if (normRef && hasDuplicatePaymentReference(state, normRef)) {
+    return {
+      success: false,
+      error: `Duplicate payment reference number "${normRef}" has already been recorded.`,
+    };
+  }
+
+  const prevQty = item.qty;
+  const newQty = prevQty - qty;
+  const threshold = item.lowStockThreshold ?? DEFAULT_LOW_STOCK_THRESHOLD;
+  const newStatus = computeStockStatus(newQty, threshold);
+  const unitPrice = Math.max(0, roundCurrency(item.unitPrice || 0));
+  const totalAmount = roundCurrency(qty * unitPrice);
+  const buyerName = (input.clientName || "").trim() || "Walk-In Customer";
+
+  item.qty = newQty;
+  item.status = newStatus;
+
+  const entry = appendLogbookEntry(state, {
+    logNo: input.logNo,
+    orNumber: input.orNumber,
+    orderId: "STOCK",
+    productId: item.id,
+    clientName: buyerName,
+    particulars: `${item.itemName} (${item.sizeInfo || "Assorted"})`,
+    qty,
+    unitPrice,
+    paymentType: "Walk-In Stock Sale",
+    paymentMethod: method,
+    salesCategory: "finished_goods",
+    isVerified: true,
+    referenceNumber: normRef || undefined,
+    amountPaid: totalAmount,
+    balanceRemaining: 0,
+    isoDate: input.paymentDate || getTodayIsoDate(),
+    remarks:
+      (input.remarks || "").trim() ||
+      `Finished Goods Sale via ${method} (${qty} pcs)`,
+  });
+
+  recordInventoryMovement(state, {
+    inventoryItemId: item.id,
+    itemName: item.itemName,
+    movementType: "Walk-In Sale",
+    qtyChange: -qty,
+    previousQty: prevQty,
+    newQty,
+    referenceCode: entry.logNo,
+    reason: `Finished goods sale to ${buyerName} (${method})`,
+  });
+
+  if (newStatus === "Out of Stock" || newStatus === "Low Stock") {
+    pushNotification(state, {
+      title:
+        newStatus === "Out of Stock"
+          ? `Out of Stock — ${item.itemName}`
+          : `Low Stock Alert — ${item.itemName}`,
+      message: `${item.itemName} now has ${newQty} pcs left after finished goods sale (${entry.logNo}).`,
+      category: "Inventory",
+      severity: newStatus === "Out of Stock" ? "urgent" : "warning",
+      targetPage: "inventory",
+    });
+  }
+
+  appendAuditLog(
+    state,
+    "Finished Goods Sales",
+    `Recorded Finished Goods sale ${entry.logNo}: ${item.itemName} × ${qty} pcs (${formatPeso(
+      totalAmount,
+      true
+    )} via ${method}).`,
+    {
+      actionType: "payment",
+      recordAffected: item.itemName,
+      previousValue: `Stock: ${prevQty} pcs`,
+      updatedValue: `Stock: ${newQty} pcs | Sold: ${qty} pcs (${formatPeso(
+        totalAmount,
+        true
+      )})`,
+    }
+  );
+
+  return { success: true, entry, remainingQty: newQty };
 }
 
 /**

@@ -22,7 +22,10 @@ import {
   resolvePaymentVerificationLink,
   revokePaymentVerificationLink,
 } from "./paymentLinkService";
-import type { ServiceResult } from "./paymentProofService";
+import type {
+  ApprovedProofRpcMeta,
+  ServiceResult,
+} from "./paymentProofService";
 import {
   saveStorePaymentLinkSetting,
   submitTokenizedPaymentProof,
@@ -145,16 +148,37 @@ export const paymentAdapter: IPaymentDataAdapter = {
     decision,
     rejectionReason = ""
   ) {
+    let rpcMeta: ApprovedProofRpcMeta | undefined;
     if (isSupabaseConfigured() && isUuid(submissionId)) {
-      const rpcRes =
-        decision === "Approved"
-          ? await approvePaymentProofInSupabase(submissionId)
-          : await rejectPaymentProofInSupabase(submissionId, rejectionReason);
-      if (!rpcRes.success) {
-        return {
-          success: false,
-          error: rpcRes.error || "Backend verification safeguard rejected this transaction.",
+      if (decision === "Approved") {
+        const rpcRes = await approvePaymentProofInSupabase(submissionId);
+        if (!rpcRes.success) {
+          return {
+            success: false,
+            error:
+              rpcRes.error ||
+              "Backend verification safeguard rejected this transaction.",
+          };
+        }
+        rpcMeta = {
+          logNo: rpcRes.data?.logNo,
+          orNumber: rpcRes.data?.orNumber,
+          newAmountPaid: rpcRes.data?.newAmountPaid,
+          remainingBalance: rpcRes.data?.remainingBalance,
         };
+      } else {
+        const rpcRes = await rejectPaymentProofInSupabase(
+          submissionId,
+          rejectionReason
+        );
+        if (!rpcRes.success) {
+          return {
+            success: false,
+            error:
+              rpcRes.error ||
+              "Backend verification safeguard rejected this action.",
+          };
+        }
       }
     }
     return verifyPaymentProofSubmission(
@@ -162,7 +186,8 @@ export const paymentAdapter: IPaymentDataAdapter = {
       ownerSession,
       submissionId,
       decision,
-      rejectionReason
+      rejectionReason,
+      rpcMeta
     );
   },
 

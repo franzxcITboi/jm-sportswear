@@ -7,7 +7,9 @@
 
 import { DEFAULT_LOW_STOCK_THRESHOLD } from "../config/constants";
 import type {
+  CustomOrder,
   OrderPaymentStatus,
+  SalesCategory,
   SalesLogbookEntry,
   SalesRevenueBreakdown,
   SizeBreakdown,
@@ -44,6 +46,65 @@ export function computeRemainingBalance(
   const total = Math.max(0, roundCurrency(totalAmount));
   const paid = Math.max(0, roundCurrency(amountPaid));
   return roundCurrency(Math.max(0, total - paid));
+}
+
+export interface OrderFinancialSummary {
+  totalAmount: number;
+  verifiedPaid: number;
+  remainingBalance: number;
+  paymentStatus: OrderPaymentStatus;
+  displayLabel: "PAID" | "PARTIALLY PAID" | "TO PAY";
+  isFullyPaid: boolean;
+  isPartiallyPaid: boolean;
+}
+
+/**
+ * Single Source of Truth for an order's live financial status across
+ * Custom Order POS, Order Fulfillment, Payment Proofs, Receipts & Reports.
+ * Remaining Balance = MAX(0, Total Order Amount − Total Verified Payments).
+ */
+export function getOrderFinancialSummary(
+  order: Pick<CustomOrder, "totalAmount" | "amountPaid">
+): OrderFinancialSummary {
+  const totalAmount = Math.max(0, roundCurrency(order.totalAmount));
+  const verifiedPaid = Math.min(
+    totalAmount,
+    Math.max(0, roundCurrency(order.amountPaid))
+  );
+  const remainingBalance = computeRemainingBalance(totalAmount, verifiedPaid);
+  const paymentStatus = computeOrderPaymentStatus(totalAmount, verifiedPaid);
+  const isFullyPaid = paymentStatus === "Fully Paid";
+  const isPartiallyPaid = paymentStatus === "Partially Paid";
+  const displayLabel: "PAID" | "PARTIALLY PAID" | "TO PAY" = isFullyPaid
+    ? "PAID"
+    : isPartiallyPaid
+    ? "PARTIALLY PAID"
+    : "TO PAY";
+  return {
+    totalAmount,
+    verifiedPaid,
+    remainingBalance,
+    paymentStatus,
+    displayLabel,
+    isFullyPaid,
+    isPartiallyPaid,
+  };
+}
+
+/**
+ * Resolves the canonical sales category (`finished_goods` vs `custom_orders`)
+ * for any verified sales ledger entry.
+ */
+export function inferSalesCategory(entry: SalesLogbookEntry): SalesCategory {
+  if (
+    entry.salesCategory === "finished_goods" ||
+    entry.paymentType === "Walk-In Stock Sale" ||
+    String(entry.orderId || "").toUpperCase() === "STOCK" ||
+    Boolean(entry.productId)
+  ) {
+    return "finished_goods";
+  }
+  return "custom_orders";
 }
 
 /**
@@ -600,12 +661,15 @@ export function computeOrderTotals(
 /**
  * Aggregates verified Sales Logbook entries into transparent source and
  * payment method totals using cent-safe currency arithmetic.
+ * - Excludes any entry explicitly marked unverified (`isVerified === false`).
+ * - Separates Finished Goods vs Custom Orders cleanly.
+ * - Deduplicates custom order piece counts per order so multi-installment
+ *   payments (Downpayment + Balance Settlement) never double-count units sold.
  */
 export function computeSalesRevenueBreakdown(
   entries: SalesLogbookEntry[]
 ): SalesRevenueBreakdown {
   let totalRevenue = 0;
-  let totalUnitsSold = 0;
   let customOrdersRevenue = 0;
   let customOrdersTxns = 0;
   let customOrdersUnits = 0;
@@ -617,29 +681,35 @@ export function computeSalesRevenueBreakdown(
   let mayaTotal = 0;
   let bankTotal = 0;
 
-  // Deduplicate by logNo to prevent double counting
+  // Deduplicate by logNo to prevent double counting transactions
   const seenLogNos = new Set<string>();
+  // Track custom order IDs so installment payments for the same order count pieces ONCE
+  const seenCustomOrderIds = new Set<string>();
+  let verifiedCount = 0;
 
   entries.forEach((entry) => {
+    if (entry.isVerified === false) return;
     if (entry.logNo && seenLogNos.has(entry.logNo)) return;
     if (entry.logNo) seenLogNos.add(entry.logNo);
+    verifiedCount += 1;
 
     const amount = Math.max(0, roundCurrency(entry.amountPaid));
     const qty = Math.max(0, Number(entry.qty) || 0);
     totalRevenue = roundCurrency(totalRevenue + amount);
-    totalUnitsSold += qty;
 
-    if (
-      entry.paymentType === "Walk-In Stock Sale" ||
-      entry.orderId === "STOCK"
-    ) {
+    const category = inferSalesCategory(entry);
+    if (category === "finished_goods") {
       stockSalesRevenue = roundCurrency(stockSalesRevenue + amount);
       stockSalesTxns += 1;
       stockSalesUnits += qty;
     } else {
       customOrdersRevenue = roundCurrency(customOrdersRevenue + amount);
       customOrdersTxns += 1;
-      customOrdersUnits += qty;
+      const orderKey = String(entry.orderId || "").trim().toUpperCase();
+      if (!orderKey || !seenCustomOrderIds.has(orderKey)) {
+        if (orderKey) seenCustomOrderIds.add(orderKey);
+        customOrdersUnits += qty;
+      }
     }
 
     const method = entry.paymentMethod || "Cash";
@@ -650,10 +720,12 @@ export function computeSalesRevenueBreakdown(
     else cashTotal = roundCurrency(cashTotal + amount);
   });
 
+  const totalUnitsSold = customOrdersUnits + stockSalesUnits;
+
   return {
     totalRevenue,
     totalUnitsSold,
-    totalTransactions: seenLogNos.size || entries.length,
+    totalTransactions: verifiedCount,
     customOrdersRevenue,
     customOrdersTxns,
     customOrdersUnits,

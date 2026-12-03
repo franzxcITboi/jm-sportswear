@@ -16,6 +16,7 @@ import type {
   OrderFulfillmentChecklistRow,
   OrderSizeItemRow,
   OwnerProfileRow,
+  OwnerVerificationMethodRow,
   PaymentProofSubmissionRow,
   PaymentVerificationLinkRow,
   SalesLogbookRow,
@@ -37,9 +38,11 @@ import type {
   NotificationCategory,
   OwnerAvatarConfig,
   OwnerNotification,
+  OwnerVerificationMethod,
   PaymentProofSubmission,
   PaymentVerificationLink,
   PayrollChangeLogEntry,
+  SalesCategory,
   SalesLogbookEntry,
   SizeBreakdown,
   StaffAttendanceRecord,
@@ -172,6 +175,17 @@ export function mapOrderRowToDomain(
     discountAmount: Number(row.discount_amount) || 0,
     totalAmount: Number(row.total_amount),
     amountPaid: Number(row.amount_paid),
+    remainingBalance:
+      typeof row.remaining_balance === "number"
+        ? Number(row.remaining_balance)
+        : Math.max(0, Number(row.total_amount) - Number(row.amount_paid)),
+    paymentStatus:
+      row.payment_status ||
+      (Number(row.amount_paid) <= 0
+        ? "Unpaid"
+        : Number(row.total_amount) > 0 && Number(row.amount_paid) >= Number(row.total_amount)
+        ? "Fully Paid"
+        : "Partially Paid"),
     stage: row.stage,
     specsVerified: Boolean(row.specs_verified),
     fulfillmentChecklist: mapChecklistRowToDomain(checklistRow),
@@ -317,6 +331,14 @@ export function mapSalesLogbookRowToDomain(
     unitPrice: Number(row.unit_price),
     paymentType: row.payment_type,
     paymentMethod: row.payment_method,
+    salesCategory: (row.sales_category ||
+      (row.payment_type === "Walk-In Stock Sale" ||
+      row.inventory_item_id ||
+      String(row.order_reference || "").toUpperCase() === "STOCK"
+        ? "finished_goods"
+        : "custom_orders")) as SalesCategory,
+    isVerified: row.is_verified !== false,
+    verifiedAt: row.verified_at ? formatDbTimestamp(row.verified_at) : undefined,
     referenceNumber: row.reference_number || undefined,
     paymentProofImage: row.payment_proof_image_url || undefined,
     amountPaid: Number(row.amount_paid),
@@ -591,5 +613,23 @@ export function mapOwnerProfileToAvatarConfig(
     hairColor: row.avatar_hair_color,
     jerseyColor: row.avatar_jersey_color,
     accessory: row.avatar_accessory,
+  };
+}
+
+export function mapVerificationMethodRowToDomain(
+  row: OwnerVerificationMethodRow
+): OwnerVerificationMethod {
+  return {
+    id: row.id,
+    methodType: row.method_type,
+    contactValue: row.contact_value,
+    normalizedValue: row.normalized_value,
+    label:
+      row.label ||
+      (row.method_type === "email" ? "Email Verification" : "Phone Verification"),
+    isVerified: Boolean(row.is_verified),
+    isPrimary: Boolean(row.is_primary),
+    verifiedAt: row.verified_at ? formatDbTimestamp(row.verified_at) : undefined,
+    createdAt: formatDbTimestamp(row.created_at),
   };
 }

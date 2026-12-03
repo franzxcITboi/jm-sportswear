@@ -6,6 +6,11 @@
 // ============================================================================
 
 import {
+  computeSalesRevenueBreakdown,
+  getOrderFinancialSummary,
+  inferSalesCategory,
+} from "../utils/calculations";
+import {
   escapeHtml,
   handleImagePreviewClick,
   restoreInputFocus,
@@ -22,11 +27,14 @@ type DateFilterMode =
   | "THIS_YEAR"
   | "CUSTOM";
 
+type CategoryFilterMode = "ALL" | "custom_orders" | "finished_goods";
+
 export function initSalesLogbookModule(ctx: ModuleContext): {
   render: () => void;
 } {
   const container = document.getElementById("salesLogbookPageContent");
   let filterType = "ALL";
+  let categoryFilter: CategoryFilterMode = "ALL";
   let dateFilter: DateFilterMode = "ALL";
   let customDateFrom = "";
   let customDateTo = "";
@@ -56,7 +64,10 @@ export function initSalesLogbookModule(ctx: ModuleContext): {
   }
 
   function getFilteredEntries() {
-    return ctx.state.salesLogbook.filter((entry) => {
+    return (ctx.state.salesLogbook || []).filter((entry) => {
+      if (entry.isVerified === false) return false;
+      const cat = inferSalesCategory(entry);
+      const matchesCat = categoryFilter === "ALL" || cat === categoryFilter;
       const matchesType =
         filterType === "ALL" || entry.paymentType === filterType;
       const matchesDate = matchesDateFilter(entry.isoDate);
@@ -69,7 +80,7 @@ export function initSalesLogbookModule(ctx: ModuleContext): {
         entry.orNumber.toLowerCase().includes(q) ||
         entry.orderId.toLowerCase().includes(q) ||
         (entry.referenceNumber || "").toLowerCase().includes(q);
-      return matchesType && matchesDate && matchesSearch;
+      return matchesCat && matchesType && matchesDate && matchesSearch;
     });
   }
 
@@ -77,25 +88,43 @@ export function initSalesLogbookModule(ctx: ModuleContext): {
     if (!container) return;
 
     const filteredEntries = getFilteredEntries();
+    const rev = computeSalesRevenueBreakdown(filteredEntries);
+    const filteredCollected = rev.totalRevenue;
+    const filteredUnits = rev.totalUnitsSold;
+    const totalPendingBal = (ctx.state.orders || []).reduce((sum, o) => {
+      if (o.stage === "Cancelled") return sum;
+      return sum + getOrderFinancialSummary(o).remainingBalance;
+    }, 0);
 
-    const filteredCollected = filteredEntries.reduce(
-      (sum, e) => sum + e.amountPaid,
-      0
-    );
-    const filteredUnits = filteredEntries.reduce((sum, e) => sum + e.qty, 0);
-    const totalPendingBal = ctx.state.orders.reduce(
-      (sum, o) => sum + Math.max(0, o.totalAmount - o.amountPaid),
-      0
+    const orderByCode = new Map(
+      (ctx.state.orders || []).map((o) => [`#${o.id}`, o])
     );
 
     const logRows =
       filteredEntries.length > 0
         ? filteredEntries
             .map((entry) => {
-              const badgeCls =
-                entry.balanceRemaining === 0
-                  ? "status-available"
-                  : "status-pending";
+              const cat = inferSalesCategory(entry);
+              const isFinishedGoods = cat === "finished_goods";
+              const linkedOrder = !isFinishedGoods
+                ? orderByCode.get(entry.orderId)
+                : undefined;
+              const liveSummary = linkedOrder
+                ? getOrderFinancialSummary(linkedOrder)
+                : null;
+              const isOrderSettled = isFinishedGoods
+                ? true
+                : liveSummary
+                ? liveSummary.isFullyPaid
+                : entry.balanceRemaining === 0;
+              const liveBalance = isFinishedGoods
+                ? 0
+                : liveSummary
+                ? liveSummary.remainingBalance
+                : entry.balanceRemaining;
+              const badgeCls = isOrderSettled
+                ? "status-available"
+                : "status-pending";
               const method = entry.paymentMethod || "Cash";
               const refText = entry.referenceNumber
                 ? `<br/><small style="color:var(--text-muted);">Ref: ${escapeHtml(entry.referenceNumber)}</small>`
@@ -114,7 +143,14 @@ export function initSalesLogbookModule(ctx: ModuleContext): {
               return `<tr>
                 <td style="white-space:nowrap;"><strong>${escapeHtml(entry.logNo)}</strong><br/><small style="color:var(--text-muted);">${escapeHtml(entry.orNumber)}</small></td>
                 <td style="white-space:nowrap;">${escapeHtml(entry.dateTime)}<br/><small style="color:var(--text-muted);">${escapeHtml(entry.isoDate)}</small></td>
-                <td><strong>${escapeHtml(entry.particulars)}</strong><br/><small style="color:var(--text-muted);">Order: ${escapeHtml(entry.orderId)}</small></td>
+                <td>
+                  <span class="module-tag ${isFinishedGoods ? "tag-green" : "tag-blue"}">${
+                isFinishedGoods ? "Finished Goods" : "Custom Orders"
+              }</span>
+                </td>
+                <td><strong>${escapeHtml(entry.particulars)}</strong><br/><small style="color:var(--text-muted);">${
+                isFinishedGoods ? "Stock Sale" : `Order: ${escapeHtml(entry.orderId)}`
+              }</small></td>
                 <td><strong>${escapeHtml(entry.clientName)}</strong></td>
                 <td>${entry.qty} pcs</td>
                 <td>${formatPeso(unitP, true)}</td>
@@ -126,17 +162,17 @@ export function initSalesLogbookModule(ctx: ModuleContext): {
                 <td><strong>${escapeHtml(method)}</strong>${refText}</td>
                 <td>${proofCell}</td>
                 <td>${
-                  entry.balanceRemaining === 0
+                  isOrderSettled
                     ? `<span style="color:var(--green-text);font-weight:700;">PAID</span>`
                     : `<strong style="color:var(--brand-red);">TO PAY ${formatPeso(
-                        entry.balanceRemaining,
+                        liveBalance,
                         true
                       )}</strong>`
                 }</td>
               </tr>`;
             })
             .join("")
-        : `<tr><td colspan="11" style="text-align:center;color:var(--text-muted);padding:20px;">No sales transactions recorded yet.</td></tr>`;
+        : `<tr><td colspan="12" style="text-align:center;color:var(--text-muted);padding:20px;">No verified sales transactions recorded yet.</td></tr>`;
 
     container.innerHTML = `
       <div class="kpi-strip compact-kpi-strip">
@@ -175,12 +211,18 @@ export function initSalesLogbookModule(ctx: ModuleContext): {
               placeholder="Search txn, customer, ref..."
               value="${escapeHtml(searchQuery)}"
             />
+            <select id="logCategoryFilter" class="toolbar-input" style="width:auto;">
+              <option value="ALL" ${categoryFilter === "ALL" ? "selected" : ""}>All Categories</option>
+              <option value="custom_orders" ${categoryFilter === "custom_orders" ? "selected" : ""}>Custom Orders</option>
+              <option value="finished_goods" ${categoryFilter === "finished_goods" ? "selected" : ""}>Finished Goods</option>
+            </select>
             <select id="logTypeFilter" class="toolbar-input" style="width:auto;">
               <option value="ALL" ${filterType === "ALL" ? "selected" : ""}>All Types</option>
               <option value="Downpayment" ${filterType === "Downpayment" ? "selected" : ""}>Downpayment</option>
               <option value="Partial Payment" ${filterType === "Partial Payment" ? "selected" : ""}>Partial Payment</option>
               <option value="Balance Settlement" ${filterType === "Balance Settlement" ? "selected" : ""}>Balance Settlement</option>
               <option value="Full Payment" ${filterType === "Full Payment" ? "selected" : ""}>Full Payment</option>
+              <option value="Walk-In Stock Sale" ${filterType === "Walk-In Stock Sale" ? "selected" : ""}>Finished Goods Sale</option>
             </select>
             <button type="button" id="logPrintBtn" class="btn btn-light btn-sm">Print</button>
           </div>
@@ -207,6 +249,7 @@ export function initSalesLogbookModule(ctx: ModuleContext): {
               <tr>
                 <th>Txn ID</th>
                 <th>Date</th>
+                <th>Category</th>
                 <th>Order / Item</th>
                 <th>Customer</th>
                 <th>Qty</th>
@@ -236,7 +279,10 @@ export function initSalesLogbookModule(ctx: ModuleContext): {
 
   container?.addEventListener("change", (e) => {
     const target = e.target as HTMLInputElement | HTMLSelectElement;
-    if (target.id === "logTypeFilter") {
+    if (target.id === "logCategoryFilter") {
+      categoryFilter = target.value as CategoryFilterMode;
+      render();
+    } else if (target.id === "logTypeFilter") {
       filterType = target.value;
       render();
     } else if (target.id === "logDateFrom") {

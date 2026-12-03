@@ -21,13 +21,17 @@ import {
   loadSystemState,
   resetSystemState,
 } from "../../store/systemStore";
-import { computeSalesRevenueBreakdown } from "../../utils/calculations";
+import {
+  computeSalesRevenueBreakdown,
+  inferSalesCategory,
+} from "../../utils/calculations";
 import {
   renderBarChartSvg,
   renderTrendLineChartSvg,
   type ChartDatum,
 } from "../../utils/charts";
 import { escapeHtml } from "../../utils/dom";
+import { buildSalesReportXlsxBytes } from "../../utils/excelExport";
 import {
   formatPeso,
   formatTimeNow,
@@ -57,6 +61,7 @@ const SHORT_MONTHS = [
 ];
 
 type ReportViewMode = "DAILY" | "WEEKLY" | "MONTHLY" | "TRENDS" | "CUSTOM";
+type SalesCategoryFilter = "ALL" | "custom_orders" | "finished_goods";
 
 function shiftIsoDate(iso: string, deltaDays: number): string {
   const d = new Date(`${iso}T00:00:00`);
@@ -80,19 +85,35 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
   const container = document.getElementById("analyticsPageContent");
 
   let viewMode: ReportViewMode = "WEEKLY";
+  let categoryFilter: SalesCategoryFilter = "ALL";
   let selectedDay = getTodayIsoDate();
   let selectedWeekEnd = getTodayIsoDate();
   let selectedMonthKey = getTodayIsoDate().slice(0, 7);
   let customFrom = shiftIsoDate(getTodayIsoDate(), -13);
   let customTo = getTodayIsoDate();
 
+  function getCategoryLabel(cat: SalesCategoryFilter): string {
+    if (cat === "finished_goods") return "Finished Goods";
+    if (cat === "custom_orders") return "Custom Orders";
+    return "All Categories (Custom Orders + Finished Goods)";
+  }
+
   function getFilteredData(): {
     periodLabel: string;
+    allPeriodEntries: typeof ctx.state.salesLogbook;
     entries: typeof ctx.state.salesLogbook;
     barData: ChartDatum[];
     trendData: ChartDatum[];
   } {
-    const all = ctx.state.salesLogbook || [];
+    const allVerified = (ctx.state.salesLogbook || []).filter(
+      (e) => e.isVerified !== false
+    );
+    const applyCat = (list: typeof allVerified) =>
+      categoryFilter === "ALL"
+        ? list
+        : list.filter((e) => inferSalesCategory(e) === categoryFilter);
+
+    const all = applyCat(allVerified);
     const currentYear = Number(getTodayIsoDate().slice(0, 4));
     const months = buildYearMonths(currentYear);
 
@@ -104,8 +125,10 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
     });
 
     if (viewMode === "DAILY") {
-      const dayEntries = all.filter((e) => e.isoDate === selectedDay);
-      // Group daily sales by payment method / transaction for clear visual
+      const allPeriodEntries = allVerified.filter(
+        (e) => e.isoDate === selectedDay
+      );
+      const dayEntries = applyCat(allPeriodEntries);
       const byTxn: ChartDatum[] = dayEntries.map((e) => ({
         label: e.orderId.replace(/^#/, "#"),
         value: Number(e.amountPaid) || 0,
@@ -113,6 +136,7 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
       }));
       return {
         periodLabel: `Daily Sales (${shortDateLabel(selectedDay)})`,
+        allPeriodEntries,
         entries: dayEntries,
         barData: byTxn,
         trendData: annualTrend,
@@ -121,9 +145,10 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
 
     if (viewMode === "WEEKLY") {
       const start = shiftIsoDate(selectedWeekEnd, -6);
-      const weekEntries = all.filter(
+      const allPeriodEntries = allVerified.filter(
         (e) => e.isoDate >= start && e.isoDate <= selectedWeekEnd
       );
+      const weekEntries = applyCat(allPeriodEntries);
       const barData: ChartDatum[] = [];
       for (let i = 6; i >= 0; i -= 1) {
         const iso = shiftIsoDate(selectedWeekEnd, -i);
@@ -136,6 +161,7 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
         periodLabel: `Weekly Sales (${shortDateLabel(start)} – ${shortDateLabel(
           selectedWeekEnd
         )})`,
+        allPeriodEntries,
         entries: weekEntries,
         barData,
         trendData: annualTrend,
@@ -143,11 +169,11 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
     }
 
     if (viewMode === "MONTHLY") {
-      const monthEntries = all.filter((e) =>
+      const allPeriodEntries = allVerified.filter((e) =>
         (e.isoDate || "").startsWith(selectedMonthKey)
       );
+      const monthEntries = applyCat(allPeriodEntries);
       const mObj = months.find((m) => m.key === selectedMonthKey);
-      // Group into 4 weekly buckets inside the month for clean readability
       const buckets: ChartDatum[] = [
         { label: "Week 1 (1-7)", value: 0 },
         { label: "Week 2 (8-14)", value: 0 },
@@ -161,6 +187,7 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
       });
       return {
         periodLabel: `Monthly Sales (${mObj ? mObj.full : selectedMonthKey})`,
+        allPeriodEntries,
         entries: monthEntries,
         barData: buckets,
         trendData: annualTrend,
@@ -172,11 +199,12 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
         customFrom && customTo && customFrom > customTo ? customTo : customFrom;
       const effectiveTo =
         customFrom && customTo && customFrom > customTo ? customFrom : customTo;
-      const rangeEntries = all.filter((e) => {
+      const allPeriodEntries = allVerified.filter((e) => {
         if (effectiveFrom && e.isoDate < effectiveFrom) return false;
         if (effectiveTo && e.isoDate > effectiveTo) return false;
         return true;
       });
+      const rangeEntries = applyCat(allPeriodEntries);
       const byDay = new Map<string, number>();
       rangeEntries.forEach((e) => {
         byDay.set(e.isoDate, (byDay.get(e.isoDate) || 0) + (Number(e.amountPaid) || 0));
@@ -186,18 +214,20 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
         .map(([iso, value]) => ({ label: shortDateLabel(iso), value }));
       return {
         periodLabel: `Custom Range (${effectiveFrom} to ${effectiveTo})`,
+        allPeriodEntries,
         entries: rangeEntries,
         barData,
         trendData: annualTrend,
       };
     }
 
-    // TRENDS (Overall Sales Trends)
-    const yearEntries = all.filter((e) =>
+    const allPeriodEntries = allVerified.filter((e) =>
       (e.isoDate || "").startsWith(String(currentYear))
     );
+    const yearEntries = applyCat(allPeriodEntries);
     return {
       periodLabel: `Overall Sales Trends (${currentYear})`,
+      allPeriodEntries,
       entries: yearEntries,
       barData: annualTrend,
       trendData: annualTrend,
@@ -209,16 +239,22 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
 
     const currentYear = Number(getTodayIsoDate().slice(0, 4));
     const months = buildYearMonths(currentYear);
-    const { periodLabel, entries, barData, trendData } = getFilteredData();
+    const { periodLabel, allPeriodEntries, entries, barData, trendData } =
+      getFilteredData();
     const rev = computeSalesRevenueBreakdown(entries);
+    const periodTotals = computeSalesRevenueBreakdown(allPeriodEntries);
 
     const txnRows =
       entries.length > 0
         ? entries
-            .slice(0, 20)
-            .map(
-              (e) => `<tr>
+            .slice(0, 25)
+            .map((e) => {
+              const isFg = inferSalesCategory(e) === "finished_goods";
+              return `<tr>
                 <td><strong>${escapeHtml(e.logNo)}</strong><br/><small style="color:var(--text-muted);">${escapeHtml(e.isoDate)}</small></td>
+                <td><span class="module-tag ${isFg ? "tag-green" : "tag-blue"}">${
+                isFg ? "Finished Goods" : "Custom Orders"
+              }</span></td>
                 <td><strong>${escapeHtml(e.clientName)}</strong> (${escapeHtml(e.orderId)})</td>
                 <td>${escapeHtml(e.particulars)}</td>
                 <td>${escapeHtml(e.paymentMethod || "Cash")}${
@@ -228,10 +264,10 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
                   e.amountPaid,
                   true
                 )}</strong></td>
-              </tr>`
-            )
+              </tr>`;
+            })
             .join("")
-        : `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:14px;">No verified transactions in this period.</td></tr>`;
+        : `<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:14px;">No verified transactions in this period and category.</td></tr>`;
 
     const periodFilterHtml =
       viewMode === "DAILY"
@@ -269,6 +305,7 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
 
         <div class="toolbar-group">
           ${periodFilterHtml}
+          <button type="button" id="anExportXlsxBtn" class="btn btn-light btn-sm" title="Download editable Microsoft Excel (.xlsx) sales report">Export to Excel (.xlsx)</button>
           <button type="button" id="anExportCsvBtn" class="btn btn-light btn-sm">Export CSV</button>
           <button type="button" id="anExportPdfBtn" class="btn btn-red btn-sm">Print / PDF</button>
         </div>
@@ -279,14 +316,30 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
         <div class="kpi-box">
           <span class="kpi-label">Verified Revenue</span>
           <strong class="kpi-val kpi-green">${formatPeso(rev.totalRevenue, true)}</strong>
+          <span class="kpi-meta">Custom: ${formatPeso(periodTotals.customOrdersRevenue)} &bull; FG: ${formatPeso(periodTotals.stockSalesRevenue)}</span>
         </div>
         <div class="kpi-box">
           <span class="kpi-label">Transactions</span>
           <strong class="kpi-val">${rev.totalTransactions}</strong>
+          <span class="kpi-meta">${escapeHtml(
+            categoryFilter === "ALL"
+              ? "All Verified"
+              : categoryFilter === "finished_goods"
+              ? "Finished Goods"
+              : "Custom Orders"
+          )}</span>
         </div>
-        <div class="kpi-box">
-          <span class="kpi-label">Units Sold</span>
+        <div class="kpi-box kpi-box-interactive">
+          <div class="kpi-head-with-select">
+            <span class="kpi-label">Units Sold</span>
+            <select id="repUnitsCategorySelect" class="kpi-inline-select" aria-label="Select sales unit category">
+              <option value="ALL" ${categoryFilter === "ALL" ? "selected" : ""}>All Units</option>
+              <option value="custom_orders" ${categoryFilter === "custom_orders" ? "selected" : ""}>Custom Orders</option>
+              <option value="finished_goods" ${categoryFilter === "finished_goods" ? "selected" : ""}>Finished Goods</option>
+            </select>
+          </div>
           <strong class="kpi-val">${rev.totalUnitsSold} pcs</strong>
+          <span class="kpi-meta">Custom: ${periodTotals.customOrdersUnits} pcs &bull; Finished Goods: ${periodTotals.stockSalesUnits} pcs</span>
         </div>
         <div class="kpi-box">
           <span class="kpi-label">Payment Split</span>
@@ -338,7 +391,7 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
           <table class="clean-table">
             <thead>
               <tr>
-                <th>Txn &amp; Date</th><th>Customer / Order</th><th>Particulars</th><th>Payment Method</th><th>Amount</th>
+                <th>Txn &amp; Date</th><th>Category</th><th>Customer / Order</th><th>Particulars</th><th>Payment Method</th><th>Amount</th>
               </tr>
             </thead>
             <tbody>${txnRows}</tbody>
@@ -366,7 +419,10 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
 
   container?.addEventListener("change", async (e) => {
     const target = e.target as HTMLInputElement | HTMLSelectElement;
-    if (target.id === "repDayInput") {
+    if (target.id === "repUnitsCategorySelect") {
+      categoryFilter = (target.value || "ALL") as SalesCategoryFilter;
+      render();
+    } else if (target.id === "repDayInput") {
       selectedDay = target.value || getTodayIsoDate();
       render();
     } else if (target.id === "repWeekEndInput") {
@@ -388,7 +444,7 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
 
       const verified = await ctx.requireOwnerVerification(
         "Verify Restore Backup",
-        "Click the Magic Verification Link sent to your Gmail before restoring a database snapshot."
+        "Click the Verification Link sent to your Gmail before restoring a database snapshot."
       );
       if (!verified) return;
 
@@ -433,6 +489,35 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
       return;
     }
 
+    if (target.closest("#anExportXlsxBtn")) {
+      const { periodLabel, allPeriodEntries, entries } = getFilteredData();
+      const exportEntries = categoryFilter === "ALL" ? allPeriodEntries : entries;
+      const bytes = buildSalesReportXlsxBytes({
+        periodLabel,
+        categoryFilterLabel: getCategoryLabel(categoryFilter),
+        entries: exportEntries,
+      });
+      const blob = new Blob([bytes.buffer as ArrayBuffer], {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      const catSlug =
+        categoryFilter === "ALL"
+          ? "all"
+          : categoryFilter === "finished_goods"
+          ? "finished-goods"
+          : "custom-orders";
+      a.download = `JM-Maker-Sales-Report-${viewMode.toLowerCase()}-${catSlug}-${getTodayIsoDate()}.xlsx`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      ctx.showToast("Editable Excel sales report (.xlsx) exported!");
+      return;
+    }
+
     if (target.closest("#anExportCsvBtn")) {
       const { entries } = getFilteredData();
       const csv = buildSalesCsvContent(entries);
@@ -450,8 +535,8 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
     }
 
     if (target.closest("#anExportPdfBtn")) {
-      const { entries } = getFilteredData();
-      ctx.printHtml(buildPrintableSalesReportHtml(entries));
+      const { periodLabel, entries } = getFilteredData();
+      ctx.printHtml(buildPrintableSalesReportHtml(entries, periodLabel));
       return;
     }
 
@@ -494,7 +579,7 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
     if (target.closest("#anClearDataBtn")) {
       const verified = await ctx.requireOwnerVerification(
         "Verify Reset Store Data",
-        "Click the Magic Verification Link sent to your Gmail before clearing store records."
+        "Click the Verification Link sent to your Gmail before clearing store records."
       );
       if (!verified) return;
 

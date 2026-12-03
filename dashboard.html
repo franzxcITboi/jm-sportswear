@@ -377,10 +377,10 @@
           </div>
         </div>
 
-        <!-- TAB 2: Owner Email Verification Security & Contact Settings -->
+        <!-- TAB 2: Owner Email & Phone Verification Methods (Photo 9 / Section 8) -->
         <div id="profileTab2faPane" class="avatar-modal-body" hidden>
           <div class="otp-notice-banner" style="margin-bottom:8px;">
-            Owner access is secured by <strong>Gmail Email Verification</strong> &mdash; click the secure verification link emailed to your registered Gmail to verify login and sensitive actions.
+            Owner access is secured by <strong>Email &amp; Phone Verification</strong>. Register up to <strong>3 email addresses</strong> and <strong>3 Philippine phone numbers</strong> for account security and recovery.
           </div>
 
           <div class="field">
@@ -393,6 +393,9 @@
             <input type="tel" id="settings2faMobileInput" maxlength="13" placeholder="09171234567 or 639171234567" />
             <span id="settings2faMobileError" class="field-error-text"></span>
           </div>
+
+          <!-- Multi-Contact Verification Methods Manager (Max 3 Emails + Max 3 Phones) -->
+          <div id="verifMethodsManagerRoot" class="verif-methods-shell"></div>
 
           <div class="module-footer-actions" style="border-top:1px solid var(--border-color);padding-top:10px;">
             <button type="button" id="cancel2faModalBtn" class="btn btn-light">Cancel</button>

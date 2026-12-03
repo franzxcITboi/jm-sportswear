@@ -12,6 +12,7 @@ import type {
 import {
   computeSalesRevenueBreakdown,
   computeStockStatus,
+  inferSalesCategory,
 } from "../../utils/calculations";
 import { escapeHtml } from "../../utils/dom";
 import { formatPeso } from "../../utils/formatters";
@@ -72,22 +73,34 @@ export function aggregateProductSales(
   entries: SalesLogbookEntry[]
 ): ProductSalesAgg[] {
   const map = new Map<string, ProductSalesAgg>();
-  entries.forEach((e) => {
-    const name = normalizeProductName(e.particulars || "Custom Sportswear");
-    const isStock =
-      e.paymentType === "Walk-In Stock Sale" || e.orderId === "STOCK";
-    const cur = map.get(name) || {
-      productName: name,
-      categoryLabel: isStock ? "Finished Goods Stock" : "Custom Team Order",
-      qtySold: 0,
-      revenue: 0,
-      transactions: 0,
-    };
-    cur.qtySold += Number(e.qty) || 0;
-    cur.revenue += Number(e.amountPaid) || 0;
-    cur.transactions += 1;
-    map.set(name, cur);
-  });
+  const seenOrderPerProduct = new Set<string>();
+
+  entries
+    .filter((e) => e.isVerified !== false)
+    .forEach((e) => {
+      const name = normalizeProductName(e.particulars || "Custom Sportswear");
+      const cat = inferSalesCategory(e);
+      const isStock = cat === "finished_goods";
+      const cur = map.get(`${cat}:${name}`) || {
+        productName: name,
+        categoryLabel: isStock ? "Finished Goods" : "Custom Orders",
+        qtySold: 0,
+        revenue: 0,
+        transactions: 0,
+      };
+      if (isStock) {
+        cur.qtySold += Number(e.qty) || 0;
+      } else {
+        const orderKey = `${name}::${String(e.orderId || "").toUpperCase()}`;
+        if (!e.orderId || !seenOrderPerProduct.has(orderKey)) {
+          if (e.orderId) seenOrderPerProduct.add(orderKey);
+          cur.qtySold += Number(e.qty) || 0;
+        }
+      }
+      cur.revenue += Number(e.amountPaid) || 0;
+      cur.transactions += 1;
+      map.set(`${cat}:${name}`, cur);
+    });
   return Array.from(map.values()).sort((a, b) => b.revenue - a.revenue);
 }
 
@@ -97,23 +110,16 @@ export function buildMonthlySeries(
 ): MonthlySeriesPoint[] {
   return buildYearMonths(year).map((m) => {
     const monthEntries = entries.filter(
-      (e) => (e.isoDate || "").slice(0, 7) === m.key
+      (e) => e.isVerified !== false && (e.isoDate || "").slice(0, 7) === m.key
     );
-    const revenue = monthEntries.reduce(
-      (sum, e) => sum + (Number(e.amountPaid) || 0),
-      0
-    );
-    const unitsSold = monthEntries.reduce(
-      (sum, e) => sum + (Number(e.qty) || 0),
-      0
-    );
+    const rev = computeSalesRevenueBreakdown(monthEntries);
     return {
       monthKey: m.key,
       monthShort: m.short,
       monthFull: m.full,
-      revenue,
-      unitsSold,
-      transactions: monthEntries.length,
+      revenue: rev.totalRevenue,
+      unitsSold: rev.totalUnitsSold,
+      transactions: rev.totalTransactions,
     };
   });
 }
@@ -131,6 +137,7 @@ export function buildSalesCsvContent(entries: SalesLogbookEntry[]): string {
     "Log No",
     "OR Number",
     "Date",
+    "Sales Category",
     "Order Ref",
     "Customer / Team",
     "Particulars",
@@ -144,11 +151,17 @@ export function buildSalesCsvContent(entries: SalesLogbookEntry[]): string {
     "Remarks",
   ].join(",");
 
-  const rows = entries.map((e) =>
-    [
+  const verified = entries.filter((e) => e.isVerified !== false);
+  const rows = verified.map((e) => {
+    const catLabel =
+      inferSalesCategory(e) === "finished_goods"
+        ? "Finished Goods"
+        : "Custom Orders";
+    return [
       e.logNo,
       e.orNumber,
       e.isoDate,
+      catLabel,
       e.orderId,
       e.clientName,
       e.particulars,
@@ -162,8 +175,8 @@ export function buildSalesCsvContent(entries: SalesLogbookEntry[]): string {
       e.remarks,
     ]
       .map(esc)
-      .join(",")
-  );
+      .join(",");
+  });
   return [header, ...rows].join("\n");
 }
 
@@ -257,10 +270,12 @@ export function buildInventoryCsvContent(
 }
 
 export function buildPrintableSalesReportHtml(
-  entries: SalesLogbookEntry[]
+  entries: SalesLogbookEntry[],
+  periodLabel = "Verified Sales Report"
 ): string {
-  const revBreakdown = computeSalesRevenueBreakdown(entries);
-  const productBreakdown = aggregateProductSales(entries);
+  const verified = entries.filter((e) => e.isVerified !== false);
+  const revBreakdown = computeSalesRevenueBreakdown(verified);
+  const productBreakdown = aggregateProductSales(verified);
 
   const prodRows = productBreakdown
     .map(
@@ -274,11 +289,16 @@ export function buildPrintableSalesReportHtml(
     )
     .join("");
 
-  const logRows = entries
+  const logRows = verified
     .map(
       (e) => `<tr>
         <td>${escapeHtml(e.logNo)} (${escapeHtml(e.orNumber)})</td>
         <td>${escapeHtml(e.isoDate)}</td>
+        <td>${
+          inferSalesCategory(e) === "finished_goods"
+            ? "Finished Goods"
+            : "Custom Orders"
+        }</td>
         <td>${escapeHtml(e.clientName)}</td>
         <td>${escapeHtml(e.particulars)}</td>
         <td>${e.qty} pcs</td>
@@ -292,27 +312,28 @@ export function buildPrintableSalesReportHtml(
     <div class="print-box">
       <div class="print-header">
         <h2>JM MAKER SPORTSWEAR — SALES REVENUE &amp; LOGBOOK REPORT</h2>
-        <p>Generated: ${new Date().toLocaleString()}</p>
+        <p>${escapeHtml(periodLabel)} &bull; Generated: ${new Date().toLocaleString()}</p>
       </div>
       <p>
-        <strong>Total Recorded Sales Revenue:</strong> ${formatPeso(
+        <strong>Total Verified Sales Revenue:</strong> ${formatPeso(
           revBreakdown.totalRevenue,
           true
         )}
         (Custom Orders: ${formatPeso(
           revBreakdown.customOrdersRevenue,
           true
-        )} | Finished Goods Stock: ${formatPeso(
+        )} / ${revBreakdown.customOrdersUnits} pcs | Finished Goods: ${formatPeso(
     revBreakdown.stockSalesRevenue,
     true
-  )})
+  )} / ${revBreakdown.stockSalesUnits} pcs)
       </p>
-      <h3 style="margin-top:14px;">Itemized Sales Logbook</h3>
+      <h3 style="margin-top:14px;">Itemized Verified Sales Logbook</h3>
       <table class="print-table">
         <thead>
           <tr>
             <th>Log / OR No.</th>
             <th>Date</th>
+            <th>Category</th>
             <th>Customer</th>
             <th>Particulars</th>
             <th>Qty</th>

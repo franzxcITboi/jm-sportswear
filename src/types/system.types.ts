@@ -16,6 +16,19 @@ export type PageId =
   | "notifications";
 
 export type OrderPaymentStatus = "Unpaid" | "Partially Paid" | "Fully Paid";
+export type SalesCategory = "custom_orders" | "finished_goods";
+
+export interface OwnerVerificationMethod {
+  id: string;
+  methodType: "email" | "phone";
+  contactValue: string;
+  normalizedValue: string;
+  label: string;
+  isVerified: boolean;
+  isPrimary: boolean;
+  verifiedAt?: string;
+  createdAt?: string;
+}
 
 export interface FulfillmentEditLog {
   id: string;
@@ -211,6 +224,9 @@ export interface CustomOrder {
   discountAmount?: number;
   totalAmount: number;
   amountPaid: number;
+  /** Centralized computed balance & payment status (mirrors Supabase custom_orders) */
+  remainingBalance?: number;
+  paymentStatus?: OrderPaymentStatus;
   stage: WorkflowStage;
   specsVerified: boolean;
   fulfillmentChecklist?: FulfillmentChecklist;
@@ -327,6 +343,11 @@ export interface SalesLogbookEntry {
   unitPrice?: number;
   paymentType: LogbookPaymentType;
   paymentMethod?: PaymentMethod;
+  /** Explicit sales unit category: custom_orders vs finished_goods */
+  salesCategory?: SalesCategory;
+  /** Confirmed verified payment flag (unverified/rejected proofs never enter confirmed sales) */
+  isVerified?: boolean;
+  verifiedAt?: string;
   referenceNumber?: string;
   paymentProofImage?: string;
   amountPaid: number;

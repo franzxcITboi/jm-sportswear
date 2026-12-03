@@ -637,131 +637,138 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
     <div id="staffPanel1View" ${
       activePanel !== "staff-attendance" ? "hidden" : ""
     } style="display:${activePanel === "staff-attendance" ? "flex" : "none"};flex-direction:column;gap:12px;">
-      <!-- 1A. Staff Overview & Inline Profile -->
-      <section class="module-card">
-        <div class="module-top">
-          <div class="title-with-tip">
-            <h2>Staff Overview &amp; Profiles (${staffList.length})</h2>
-            ${renderInfoTip(
-              "Select any staff member to inspect their complete profile (age, Philippine address, contact, pay basis), attendance, overtime, and monthly salary."
-            )}
-          </div>
-          <div class="toolbar-group">
-            <button type="button" id="openAddStaffBtn" class="btn btn-red btn-sm">+ Add Staff</button>
-          </div>
+      <!-- SUPPLIED DIAGRAM LAYOUT: Left [Staff Overview + Overtime] | Right [Daily Staff Attendance] -->
+      <div class="staff-diagram-grid">
+        <div class="staff-diagram-left">
+          <!-- 1A. Staff Overview & Inline Profile -->
+          <section class="module-card staff-overview-card">
+            <div class="module-top">
+              <div class="title-with-tip">
+                <h2>Staff Overview &amp; Profiles (${staffList.length})</h2>
+                ${renderInfoTip(
+                  "Select any staff member to inspect their complete profile (age, Philippine address, contact, pay basis), attendance, overtime, and monthly salary."
+                )}
+              </div>
+              <div class="toolbar-group">
+                <button type="button" id="openAddStaffBtn" class="btn btn-red btn-sm">+ Add Staff</button>
+              </div>
+            </div>
+
+            <div class="table-scroll">
+              <table class="clean-table">
+                <thead>
+                  <tr>
+                    <th>Staff Member</th>
+                    <th>Pay Arrangement</th>
+                    <th>Attendance (${escapeHtml(monthLabel)})</th>
+                    <th>Approved OT</th>
+                    <th>Latest Payroll</th>
+                    <th>Monthly Earned</th>
+                    <th>Status</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>${staffOverviewRows}</tbody>
+              </table>
+            </div>
+
+            ${selectedProfileHtml}
+          </section>
+
+          <!-- 1C. Overtime Recording & Owner Approval (₱100/hour) -->
+          <section class="module-card staff-overtime-card" id="staffOvertimeSection">
+            <div class="module-top">
+              <div class="title-with-tip">
+                <h2>Overtime Recording &amp; Approval</h2>
+                <span class="ot-rate-badge">\u20B1${OVERTIME_HOURLY_RATE}.00 / hr</span>
+                ${renderInfoTip(
+                  "Overtime is fixed at ₱100 per approved hour. Overtime is never assumed automatically — only owner-approved overtime is added to weekly and monthly salary."
+                )}
+              </div>
+              <div class="toolbar-group">
+                <select id="otFilterStaffSel" class="toolbar-input" style="width:auto;">
+                  <option value="ALL">All Staff</option>
+                  ${staffList
+                    .map(
+                      (s) =>
+                        `<option value="${escapeHtml(s.id)}" ${
+                          otStaffFilter === s.id ? "selected" : ""
+                        }>${escapeHtml(s.fullName)}</option>`
+                    )
+                    .join("")}
+                </select>
+                <select id="otFilterStatusSel" class="toolbar-input" style="width:auto;">
+                  <option value="ALL" ${otStatusFilter === "ALL" ? "selected" : ""}>All Status</option>
+                  <option value="Pending" ${otStatusFilter === "Pending" ? "selected" : ""}>Pending</option>
+                  <option value="Approved" ${otStatusFilter === "Approved" ? "selected" : ""}>Approved</option>
+                  <option value="Rejected" ${otStatusFilter === "Rejected" ? "selected" : ""}>Rejected</option>
+                </select>
+                <button type="button" id="openAddOvertimeBtn" class="btn btn-red btn-sm" ${
+                  staffList.length === 0 ? "disabled" : ""
+                }>+ Record Overtime</button>
+              </div>
+            </div>
+
+            <div class="table-scroll">
+              <table class="clean-table">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Staff Member</th>
+                    <th>OT Hours</th>
+                    <th>OT Pay (\u20B1100/hr)</th>
+                    <th>Reason / Payroll Ref</th>
+                    <th>Status</th>
+                    <th>Owner Actions</th>
+                  </tr>
+                </thead>
+                <tbody>${overtimeRowsHtml}</tbody>
+              </table>
+            </div>
+          </section>
         </div>
 
-        <div class="table-scroll">
-          <table class="clean-table">
-            <thead>
-              <tr>
-                <th>Staff Member</th>
-                <th>Pay Arrangement</th>
-                <th>Attendance (${escapeHtml(monthLabel)})</th>
-                <th>Approved OT</th>
-                <th>Latest Payroll</th>
-                <th>Monthly Earned</th>
-                <th>Status</th>
-                <th>Actions</th>
-              </tr>
-            </thead>
-            <tbody>${staffOverviewRows}</tbody>
-          </table>
+        <div class="staff-diagram-right">
+          <!-- 1B. Daily Staff Attendance (Right Column Panel matching Diagram) -->
+          <section class="module-card staff-attendance-card">
+            <div class="module-top">
+              <div class="title-with-tip">
+                <h2>Daily Staff Attendance</h2>
+                ${renderInfoTip(
+                  "Record daily attendance status, time in/out, and remarks. Attendance feeds directly into weekly payroll calculations (absences are unpaid by default)."
+                )}
+              </div>
+              <div class="toolbar-group">
+                <input type="date" id="attDatePicker" class="toolbar-input" value="${escapeHtml(
+                  selectedDate
+                )}" />
+                <button type="button" id="attSaveAllBtn" class="btn btn-light btn-sm" ${
+                  activeStaff.length === 0 ? "disabled" : ""
+                }>Save All (${escapeHtml(selectedDate)})</button>
+              </div>
+            </div>
+
+            <div class="table-scroll">
+              <table class="clean-table">
+                <thead>
+                  <tr>
+                    <th>Staff Member</th>
+                    <th>Attendance Status</th>
+                    <th>Time In</th>
+                    <th>Time Out</th>
+                    <th>Remarks</th>
+                    <th>Save</th>
+                  </tr>
+                </thead>
+                <tbody>${dailyAttRowsHtml}</tbody>
+              </table>
+            </div>
+          </section>
         </div>
+      </div>
 
-        ${selectedProfileHtml}
-      </section>
-
-      <!-- 1B. Daily Staff Attendance -->
-      <section class="module-card">
-        <div class="module-top">
-          <div class="title-with-tip">
-            <h2>Daily Staff Attendance</h2>
-            ${renderInfoTip(
-              "Record daily attendance status, time in/out, and remarks. Attendance feeds directly into weekly payroll calculations (absences are unpaid by default)."
-            )}
-          </div>
-          <div class="toolbar-group">
-            <input type="date" id="attDatePicker" class="toolbar-input" value="${escapeHtml(
-              selectedDate
-            )}" />
-            <button type="button" id="attSaveAllBtn" class="btn btn-light btn-sm" ${
-              activeStaff.length === 0 ? "disabled" : ""
-            }>Save All (${escapeHtml(selectedDate)})</button>
-          </div>
-        </div>
-
-        <div class="table-scroll">
-          <table class="clean-table">
-            <thead>
-              <tr>
-                <th>Staff Member</th>
-                <th>Attendance Status</th>
-                <th>Time In</th>
-                <th>Time Out</th>
-                <th>Remarks</th>
-                <th>Save</th>
-              </tr>
-            </thead>
-            <tbody>${dailyAttRowsHtml}</tbody>
-          </table>
-        </div>
-      </section>
-
-      <!-- 1C. Overtime Recording & Owner Approval (₱100/hour) -->
-      <section class="module-card" id="staffOvertimeSection">
-        <div class="module-top">
-          <div class="title-with-tip">
-            <h2>Overtime Recording &amp; Approval</h2>
-            <span class="ot-rate-badge">\u20B1${OVERTIME_HOURLY_RATE}.00 / hr</span>
-            ${renderInfoTip(
-              "Overtime is fixed at ₱100 per approved hour. Overtime is never assumed automatically — only owner-approved overtime is added to weekly and monthly salary."
-            )}
-          </div>
-          <div class="toolbar-group">
-            <select id="otFilterStaffSel" class="toolbar-input" style="width:auto;">
-              <option value="ALL">All Staff</option>
-              ${staffList
-                .map(
-                  (s) =>
-                    `<option value="${escapeHtml(s.id)}" ${
-                      otStaffFilter === s.id ? "selected" : ""
-                    }>${escapeHtml(s.fullName)}</option>`
-                )
-                .join("")}
-            </select>
-            <select id="otFilterStatusSel" class="toolbar-input" style="width:auto;">
-              <option value="ALL" ${otStatusFilter === "ALL" ? "selected" : ""}>All Status</option>
-              <option value="Pending" ${otStatusFilter === "Pending" ? "selected" : ""}>Pending</option>
-              <option value="Approved" ${otStatusFilter === "Approved" ? "selected" : ""}>Approved</option>
-              <option value="Rejected" ${otStatusFilter === "Rejected" ? "selected" : ""}>Rejected</option>
-            </select>
-            <button type="button" id="openAddOvertimeBtn" class="btn btn-red btn-sm" ${
-              staffList.length === 0 ? "disabled" : ""
-            }>+ Record Overtime</button>
-          </div>
-        </div>
-
-        <div class="table-scroll">
-          <table class="clean-table">
-            <thead>
-              <tr>
-                <th>Date</th>
-                <th>Staff Member</th>
-                <th>OT Hours</th>
-                <th>OT Pay (\u20B1100/hr)</th>
-                <th>Reason / Payroll Ref</th>
-                <th>Status</th>
-                <th>Owner Actions</th>
-              </tr>
-            </thead>
-            <tbody>${overtimeRowsHtml}</tbody>
-          </table>
-        </div>
-      </section>
-
-      <!-- 1D. Attendance Records History (Collapsible) -->
-      <section class="module-card">
+      <!-- 1D. Attendance Records History (Full-Width Bottom Panel matching Diagram) -->
+      <section class="module-card staff-records-card">
         <div class="module-top">
           <button type="button" id="toggleAttHistoryBtn" class="collapsible-section-toggle">
             <div class="title-with-tip">

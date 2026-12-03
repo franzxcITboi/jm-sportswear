@@ -14,6 +14,7 @@ import type { CustomOrder, WorkflowStage } from "../../types/system.types";
 import {
   computeOrderPaymentStatus,
   computeRemainingBalance,
+  getOrderFinancialSummary,
 } from "../../utils/calculations";
 import { escapeHtml } from "../../utils/dom";
 import {
@@ -84,10 +85,20 @@ export function renderActiveFulfillmentWorkspace(
 ): string {
   const chk = getOrderChecklist(order);
   const progress = computeFulfillmentProgress(order);
-  const balance = computeRemainingBalance(order.totalAmount, order.amountPaid);
-  const isPaid =
-    computeOrderPaymentStatus(order.totalAmount, order.amountPaid) ===
-    "Fully Paid";
+  const fin = getOrderFinancialSummary(order);
+  const balance = fin.remainingBalance;
+  const isPaid = fin.isFullyPaid;
+  const isPartiallyPaid = fin.isPartiallyPaid;
+  const payBadgeCls = isPaid
+    ? "tag-green"
+    : isPartiallyPaid
+    ? "tag-blue"
+    : "tag-amber";
+  const payBadgeText = isPaid
+    ? "PAID"
+    : isPartiallyPaid
+    ? `PARTIALLY PAID • TO PAY ${formatPeso(balance, true)}`
+    : `TO PAY ${formatPeso(balance, true)}`;
 
   const flowDiagramHtml = STEP_META.map((step, idx) => {
     const stepStatus = progress.stepStates[idx];
@@ -189,6 +200,8 @@ export function renderActiveFulfillmentWorkspace(
             <strong style="color:${isPaid ? "var(--green-text)" : "var(--brand-red)"};">${
       isPaid
         ? `PAID (${formatPeso(order.totalAmount, true)})`
+        : isPartiallyPaid
+        ? `PARTIALLY PAID — TO PAY ${formatPeso(balance, true)}`
         : `TO PAY (${formatPeso(balance, true)})`
     }</strong>
             ${
@@ -291,6 +304,7 @@ export function renderActiveFulfillmentWorkspace(
           ${renderInfoTip("Track step-by-step fulfillment progress. Click any step box or Edit Steps to correct a status or note.")}
         </div>
         <div class="toolbar-group">
+          <span class="module-tag ${payBadgeCls}" title="Connected live payment status (independent of fulfillment progress)">${payBadgeText}</span>
           <span class="module-tag ${
             progress.percent === 100
               ? "tag-green"

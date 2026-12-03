@@ -15,10 +15,16 @@ import {
   ORDER_PACKAGE_OPTIONS,
   SUBLIMATION_PRICES,
 } from "../config/constants";
+import { isSupabaseConfigured } from "../lib/supabaseClient";
 import { getOwnerSession } from "../services/authService";
 import { paymentAdapter } from "../services/paymentAdapter";
 import { generateNextFourDigitOrderId } from "../services/paymentLinkService";
 import { isPaymentLinkExpired } from "../services/paymentValidation";
+import { isUuid } from "../services/supabaseMappers";
+import {
+  recordOrderPaymentInSupabase,
+  recordWalkInStockSaleInSupabase,
+} from "../services/supabaseRepository";
 import {
   appendAuditLog,
   appendLogbookEntry,
@@ -27,18 +33,21 @@ import {
   hasDuplicatePaymentReference,
   normalizePaymentRef,
   pushNotification,
+  recordFinishedGoodsSale,
   recordManualOrderPayment,
+  syncOrderFinancialState,
 } from "../store/systemStore";
 import type {
   CustomOrder,
   LogbookPaymentType,
   PaymentMethod,
+  SalesCategory,
   SizeBreakdown,
 } from "../types/system.types";
 import {
-  computeOrderPaymentStatus,
   computeOrderTotals,
   computeRemainingBalance,
+  getOrderFinancialSummary,
   roundCurrency,
 } from "../utils/calculations";
 import {
@@ -132,14 +141,26 @@ function buildOfficialReceiptHtml(
   }>,
   isStandaloneDocument = false
 ): string {
-  const balance = computeRemainingBalance(order.totalAmount, order.amountPaid);
-  const isVerifiedPaid =
-    order.totalAmount > 0 && balance <= 0;
-  const receiptStatusLabel = isVerifiedPaid ? "PAID" : "TO PAY";
+  const fin = getOrderFinancialSummary(order);
+  const balance = fin.remainingBalance;
+  const isVerifiedPaid = fin.isFullyPaid;
+  const receiptStatusLabel = fin.isFullyPaid
+    ? "PAID"
+    : fin.isPartiallyPaid
+    ? "PARTIALLY PAID"
+    : "TO PAY";
+  const receiptStatusCls = fin.isFullyPaid
+    ? "stamp-paid"
+    : fin.isPartiallyPaid
+    ? "stamp-partial"
+    : "stamp-topay";
   const receiptNo =
     orderPayments[0]?.orNumber ||
     `RCPT-${new Date().getFullYear()}-${order.id}`;
   const txnDate = orderPayments[0]?.isoDate || order.createdAt || getTodayIsoDate();
+  const grossSubtotal = roundCurrency(
+    order.totalAmount + (order.discountAmount || 0)
+  );
 
   const chronologicalPayments = [...orderPayments].reverse();
   const initialPayEntry = chronologicalPayments[0];
@@ -148,133 +169,140 @@ function buildOfficialReceiptHtml(
       .slice(1)
       .reduce((sum, p) => sum + (Number(p.amountPaid) || 0), 0)
   );
+
   const paymentRows =
     orderPayments.length > 0
       ? orderPayments
           .map(
             (p) => `<tr>
-              <td>${escapeHtml(p.isoDate)}</td>
-              <td>${escapeHtml(p.paymentType)}</td>
-              <td>${escapeHtml(p.paymentMethod || "Cash")}${
-              p.referenceNumber ? ` (${escapeHtml(p.referenceNumber)})` : ""
-            }</td>
-              <td style="text-align:right;"><strong>${formatPeso(
-                p.amountPaid,
-                true
-              )}</strong></td>
+              <td class="rcpt-col-date">${escapeHtml(p.isoDate)}</td>
+              <td class="rcpt-col-desc">
+                <div class="rcpt-pay-type">${escapeHtml(p.paymentType)}</div>
+                <div class="rcpt-pay-meta">${escapeHtml(p.paymentMethod || "Cash")}${
+              p.referenceNumber ? ` &bull; Ref: ${escapeHtml(p.referenceNumber)}` : ""
+            }</div>
+              </td>
+              <td class="rcpt-col-amt">${formatPeso(p.amountPaid, true)}</td>
             </tr>`
           )
           .join("")
-      : `<tr><td colspan="4" style="text-align:center;color:#64748b;">No payments recorded yet.</td></tr>`;
+      : `<tr><td colspan="3" class="rcpt-empty-cell">No verified payments recorded yet.</td></tr>`;
 
   const bodyContent = `
-    <div class="print-box receipt-doc-box">
-      <div class="receipt-brand-header">
+    <div class="print-box receipt-doc-box receipt-portrait-sheet">
+      <div class="rcpt-header-vertical">
         <img src="${DEFAULT_LOGO_PATH}" alt="JM Maker Sportswear" class="receipt-brand-logo" />
-        <div>
-          <h2 style="margin:0;font-size:1.15rem;letter-spacing:0.04em;">JM MAKER SPORTSWEAR</h2>
-          <div style="font-size:0.78rem;color:#475569;">Customized Jersey Manufacturing &amp; Sublimation Printing</div>
-          <div style="font-size:0.75rem;color:#64748b;">Official Customer Order Receipt</div>
-        </div>
-        <div class="receipt-status-stamp ${
-          isVerifiedPaid ? "stamp-paid" : "stamp-topay"
-        }">${receiptStatusLabel}</div>
+        <h2 class="rcpt-brand-name">JM MAKER SPORTSWEAR</h2>
+        <div class="rcpt-brand-sub">Customized Jersey Manufacturing &amp; Sublimation Printing</div>
+        <div class="rcpt-brand-sub">Cabuyao, Laguna, Philippines</div>
+        <div class="rcpt-doc-title">OFFICIAL CUSTOMER RECEIPT</div>
+        <div class="receipt-status-stamp ${receiptStatusCls}">${receiptStatusLabel}</div>
       </div>
 
-      <div class="receipt-meta-grid">
-        <div><span>Receipt / Txn No:</span> <strong>${escapeHtml(receiptNo)}</strong></div>
-        <div><span>Date:</span> <strong>${escapeHtml(txnDate)}</strong></div>
-        <div><span>Order ID:</span> <strong>#${escapeHtml(order.id)}</strong></div>
-        <div><span>Customer:</span> <strong>${escapeHtml(order.clientName)}</strong>${
-    order.clientContact ? ` (${escapeHtml(order.clientContact)})` : ""
-  }</div>
-      </div>
-
-      <table class="print-table" style="margin-top:10px;">
-        <thead>
-          <tr>
-            <th>Order Description</th>
-            <th>Size Breakdown</th>
-            <th>Qty</th>
-            <th style="text-align:right;">Unit Price</th>
-            <th style="text-align:right;">Total</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td>
-              <strong>${escapeHtml(order.sublimationType)}</strong><br/>
-              <small>${escapeHtml(order.colorway)} &bull; ${escapeHtml(order.printingOption)}</small>
-              ${
-                order.designDetails
-                  ? `<br/><small>Design: ${escapeHtml(order.designDetails)}</small>`
-                  : ""
-              }
-            </td>
-            <td>${formatSizeSummary(order.sizes)}</td>
-            <td>${order.totalQty} pcs</td>
-            <td style="text-align:right;">${formatPeso(order.unitPrice, true)}</td>
-            <td style="text-align:right;"><strong>${formatPeso(
-              order.totalAmount + (order.discountAmount || 0),
-              true
-            )}</strong></td>
-          </tr>
-        </tbody>
-      </table>
-
-      <div class="receipt-totals-box">
+      <div class="rcpt-section-block">
+        <div class="rcpt-kv-row"><span class="rcpt-k">Receipt / Txn No.</span><strong class="rcpt-v">${escapeHtml(receiptNo)}</strong></div>
+        <div class="rcpt-kv-row"><span class="rcpt-k">Order Number</span><strong class="rcpt-v">#${escapeHtml(order.id)}</strong></div>
+        <div class="rcpt-kv-row"><span class="rcpt-k">Transaction Date</span><strong class="rcpt-v">${escapeHtml(txnDate)}</strong></div>
+        <div class="rcpt-kv-row"><span class="rcpt-k">Sales Category</span><strong class="rcpt-v">Custom Order</strong></div>
+        <div class="rcpt-kv-row"><span class="rcpt-k">Customer / Team</span><strong class="rcpt-v">${escapeHtml(order.clientName)}</strong></div>
         ${
-          (order.discountAmount || 0) > 0
-            ? `<div class="receipt-total-row"><span>Discount</span><span>&minus;${formatPeso(
-                order.discountAmount || 0,
-                true
-              )}</span></div>`
+          order.clientContact
+            ? `<div class="rcpt-kv-row"><span class="rcpt-k">Contact Number</span><strong class="rcpt-v">${escapeHtml(order.clientContact)}</strong></div>`
             : ""
         }
-        <div class="receipt-total-row"><span>Total Order Amount</span><strong>${formatPeso(
-          order.totalAmount,
-          true
-        )}</strong></div>
+      </div>
+
+      <div class="rcpt-divider"></div>
+
+      <div class="rcpt-section-label">Order Details</div>
+      <div class="rcpt-item-card">
+        <div class="rcpt-item-title">${escapeHtml(order.sublimationType)}</div>
+        <div class="rcpt-item-meta">${escapeHtml(order.colorway)} &bull; ${escapeHtml(order.printingOption)}</div>
+        ${
+          order.designDetails
+            ? `<div class="rcpt-item-meta">Design: ${escapeHtml(order.designDetails)}</div>`
+            : ""
+        }
+        ${
+          order.orderNotes
+            ? `<div class="rcpt-item-meta">Notes: ${escapeHtml(order.orderNotes)}</div>`
+            : ""
+        }
+        <div class="rcpt-item-meta"><strong>Sizes:</strong> ${escapeHtml(formatSizeSummary(order.sizes))}</div>
+        <div class="rcpt-item-pricing">
+          <span>${order.totalQty} pcs &times; ${formatPeso(order.unitPrice, true)}</span>
+          <strong>${formatPeso(grossSubtotal, true)}</strong>
+        </div>
+      </div>
+
+      <div class="rcpt-divider"></div>
+
+      <div class="rcpt-section-label">Payment Summary</div>
+      <div class="receipt-totals-box rcpt-portrait-totals">
+        <div class="receipt-total-row">
+          <span>Subtotal</span>
+          <span class="rcpt-num">${formatPeso(grossSubtotal, true)}</span>
+        </div>
+        ${
+          (order.discountAmount || 0) > 0
+            ? `<div class="receipt-total-row">
+                <span>Discount</span>
+                <span class="rcpt-num">&minus;${formatPeso(order.discountAmount || 0, true)}</span>
+              </div>`
+            : ""
+        }
+        <div class="receipt-total-row rcpt-strong-row">
+          <span>Total Order Amount</span>
+          <strong class="rcpt-num">${formatPeso(fin.totalAmount, true)}</strong>
+        </div>
         ${
           initialPayEntry
-            ? `<div class="receipt-total-row"><span>Initial Payment (${initialPayEntry.paymentMethod || "Cash"})</span><span>${formatPeso(
-                initialPayEntry.amountPaid,
-                true
-              )}</span></div>`
+            ? `<div class="receipt-total-row">
+                <span>Initial Payment (${escapeHtml(initialPayEntry.paymentMethod || "Cash")})</span>
+                <span class="rcpt-num">${formatPeso(initialPayEntry.amountPaid, true)}</span>
+              </div>`
             : ""
         }
         ${
           additionalVerifiedPaid > 0
-            ? `<div class="receipt-total-row"><span>Additional Verified Payments</span><span>${formatPeso(
-                additionalVerifiedPaid,
-                true
-              )}</span></div>`
+            ? `<div class="receipt-total-row">
+                <span>Additional Verified Payments</span>
+                <span class="rcpt-num">${formatPeso(additionalVerifiedPaid, true)}</span>
+              </div>`
             : ""
         }
-        <div class="receipt-total-row"><span>Total Verified Paid</span><strong style="color:#15803d;">${formatPeso(
-          order.amountPaid,
-          true
-        )}</strong></div>
-        <div class="receipt-total-row receipt-balance-line">
-          <span>${isVerifiedPaid ? "Remaining Balance" : "Amount Due (TO PAY)"}</span>
-          <strong style="color:${isVerifiedPaid ? "#15803d" : "#b91c1c"};">${formatPeso(
-    balance,
-    true
-  )}</strong>
+        <div class="receipt-total-row rcpt-strong-row">
+          <span>Total Verified Payments</span>
+          <strong class="rcpt-num" style="color:#15803d;">${formatPeso(fin.verifiedPaid, true)}</strong>
         </div>
-        <div class="receipt-total-row">
+        <div class="receipt-total-row receipt-balance-line">
+          <span>${isVerifiedPaid ? "Remaining Balance" : "Remaining Balance (Due)"}</span>
+          <strong class="rcpt-num" style="color:${isVerifiedPaid ? "#15803d" : "#b91c1c"};">${formatPeso(balance, true)}</strong>
+        </div>
+        <div class="receipt-total-row rcpt-status-line">
           <span>Payment Status</span>
           <strong style="color:${isVerifiedPaid ? "#15803d" : "#b45309"};">${receiptStatusLabel}</strong>
         </div>
       </div>
 
-      <h4 style="margin:12px 0 6px;font-size:0.8rem;text-transform:uppercase;color:#475569;">Verified Payment History</h4>
-      <table class="print-table">
+      <div class="rcpt-divider"></div>
+
+      <div class="rcpt-section-label">Verified Payment History (${orderPayments.length})</div>
+      <table class="rcpt-history-table">
         <thead>
-          <tr><th>Date</th><th>Type</th><th>Method / Ref</th><th style="text-align:right;">Amount</th></tr>
+          <tr>
+            <th class="rcpt-col-date">Date</th>
+            <th class="rcpt-col-desc">Payment Details</th>
+            <th class="rcpt-col-amt">Amount</th>
+          </tr>
         </thead>
         <tbody>${paymentRows}</tbody>
       </table>
+
+      <div class="rcpt-footer-note">
+        <div>Thank you for trusting JM Maker Sportswear!</div>
+        <div>Status reflects owner-verified payments only.</div>
+      </div>
     </div>
   `;
 
@@ -284,22 +312,52 @@ function buildOfficialReceiptHtml(
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>Receipt ${receiptNo} — JM Maker Sportswear</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Receipt ${escapeHtml(receiptNo)} — JM Maker Sportswear</title>
   <style>
-    body { font-family: Inter, Arial, sans-serif; background: #f8fafc; color: #111827; padding: 24px; }
-    .print-box { max-width: 720px; margin: 0 auto; background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px; }
-    .receipt-brand-header { display: flex; align-items: center; gap: 14px; border-bottom: 2px solid #c62828; padding-bottom: 12px; margin-bottom: 12px; }
-    .receipt-brand-logo { width: 52px; height: 52px; border-radius: 50%; object-fit: cover; border: 2px solid #c62828; }
-    .receipt-status-stamp { margin-left: auto; padding: 6px 14px; border-radius: 999px; font-weight: 800; font-size: 0.9rem; letter-spacing: 0.06em; }
+    @page { size: portrait; margin: 8mm; }
+    * { box-sizing: border-box; }
+    body { font-family: Inter, "Segoe UI", Arial, sans-serif; background: #f1f5f9; color: #111827; margin: 0; padding: 16px; }
+    .receipt-portrait-sheet { width: 100%; max-width: 440px; margin: 0 auto; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 10px; padding: 14px 18px; }
+    .rcpt-header-vertical { text-align: center; padding-bottom: 9px; border-bottom: 2px solid #b71c1c; margin-bottom: 9px; }
+    .receipt-brand-logo { width: 46px; height: 46px; border-radius: 50%; object-fit: cover; border: 2px solid #b71c1c; margin: 0 auto 5px; display: block; }
+    .rcpt-brand-name { margin: 0; font-size: 1.02rem; font-weight: 800; letter-spacing: 0.05em; color: #111827; }
+    .rcpt-brand-sub { font-size: 0.72rem; color: #475569; line-height: 1.3; }
+    .rcpt-doc-title { margin-top: 6px; font-size: 0.74rem; font-weight: 800; letter-spacing: 0.1em; color: #b71c1c; }
+    .receipt-status-stamp { display: inline-block; margin-top: 6px; padding: 3px 13px; border-radius: 999px; font-weight: 800; font-size: 0.75rem; letter-spacing: 0.06em; }
     .stamp-paid { background: #dcfce7; color: #15803d; border: 1.5px solid #86efac; }
+    .stamp-partial { background: #dbeafe; color: #1d4ed8; border: 1.5px solid #93c5fd; }
     .stamp-topay { background: #fef3c7; color: #b45309; border: 1.5px solid #fcd34d; }
-    .receipt-meta-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; font-size: 0.85rem; }
-    .print-table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
-    .print-table th, .print-table td { border: 1px solid #e2e8f0; padding: 8px; text-align: left; }
-    .print-table th { background: #f8fafc; font-size: 0.76rem; text-transform: uppercase; }
-    .receipt-totals-box { margin-top: 12px; margin-left: auto; max-width: 340px; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 12px; background: #f8fafc; }
-    .receipt-total-row { display: flex; justify-content: space-between; padding: 3px 0; font-size: 0.86rem; }
-    .receipt-balance-line { border-top: 1px solid #cbd5e1; margin-top: 4px; padding-top: 6px; font-size: 0.94rem; }
+    .rcpt-section-block { display: flex; flex-direction: column; gap: 4px; font-size: 0.79rem; }
+    .rcpt-kv-row { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+    .rcpt-k { color: #64748b; flex-shrink: 0; }
+    .rcpt-v { color: #111827; text-align: right; word-break: break-word; }
+    .rcpt-divider { border-top: 1px dashed #cbd5e1; margin: 8px 0; }
+    .rcpt-section-label { font-size: 0.7rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: #475569; margin-bottom: 5px; }
+    .rcpt-item-card { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 10px; }
+    .rcpt-item-title { font-weight: 800; font-size: 0.86rem; color: #111827; margin-bottom: 2px; word-break: break-word; }
+    .rcpt-item-meta { font-size: 0.74rem; color: #475569; line-height: 1.35; word-break: break-word; }
+    .rcpt-item-pricing { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-top: 6px; padding-top: 5px; border-top: 1px solid #e2e8f0; font-size: 0.82rem; font-variant-numeric: tabular-nums; }
+    .rcpt-portrait-totals { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 10px; max-width: 100%; margin: 0; }
+    .receipt-total-row { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding: 2px 0; font-size: 0.8rem; }
+    .rcpt-num { font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
+    .rcpt-strong-row { font-weight: 700; }
+    .receipt-balance-line { border-top: 1.5px solid #cbd5e1; margin-top: 4px; padding-top: 5px; font-size: 0.88rem; font-weight: 800; }
+    .rcpt-status-line { margin-top: 2px; font-size: 0.82rem; }
+    .rcpt-history-table { width: 100%; border-collapse: collapse; font-size: 0.76rem; table-layout: fixed; }
+    .rcpt-history-table th { text-align: left; font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.04em; color: #475569; padding: 5px 5px; border-bottom: 1.5px solid #cbd5e1; background: #f8fafc; }
+    .rcpt-history-table td { padding: 5px 5px; border-bottom: 1px solid #e2e8f0; vertical-align: top; word-break: break-word; }
+    .rcpt-col-date { width: 26%; white-space: nowrap; }
+    .rcpt-col-desc { width: 47%; }
+    .rcpt-col-amt { width: 27%; text-align: right !important; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .rcpt-pay-type { font-weight: 700; color: #111827; }
+    .rcpt-pay-meta { font-size: 0.71rem; color: #64748b; margin-top: 1px; }
+    .rcpt-empty-cell { text-align: center; color: #64748b; padding: 8px; }
+    .rcpt-footer-note { margin-top: 9px; padding-top: 7px; border-top: 1px dashed #cbd5e1; text-align: center; font-size: 0.7rem; color: #64748b; line-height: 1.4; }
+    @media print {
+      body { background: #ffffff; padding: 0; }
+      .receipt-portrait-sheet { border: none; border-radius: 0; max-width: 100%; padding: 3mm; }
+    }
   </style>
 </head>
 <body>${bodyContent}</body>
@@ -308,6 +366,7 @@ function buildOfficialReceiptHtml(
 
 export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
   const container = document.getElementById("posSpecsPageContent");
+  let posSalesCategory: SalesCategory = "custom_orders";
   let formMode: "create" | "edit" = "create";
   let draft: OrderFormDraft = createBlankDraft();
   let contactErrorMsg = "";
@@ -315,6 +374,14 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
   let manualPayMethod: PaymentMethod = "Cash";
   let isSubmittingOrder = false;
   let isSubmittingPayment = false;
+  // Finished Goods Quick Sale state inside POS
+  let fgItemId = "";
+  let fgQty = 1;
+  let fgClientName = "";
+  let fgPayMethod: PaymentMethod = "Cash";
+  let fgPayRef = "";
+  let fgRemarks = "";
+  let isSubmittingFgSale = false;
 
   function ensureAutoLinkForOrder(order: CustomOrder): string | null {
     if (order.stage === "Cancelled") return null;
@@ -414,17 +481,15 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
         }>${pkg.label} — ${formatPeso(pkg.price)}/pc</option>`
     ).join("");
 
-    const balance = activeOrder
-      ? computeRemainingBalance(activeOrder.totalAmount, activeOrder.amountPaid)
-      : 0;
-    const orderPaymentStatus = activeOrder
-      ? computeOrderPaymentStatus(activeOrder.totalAmount, activeOrder.amountPaid)
-      : "Unpaid";
-    const isVerifiedPaid = orderPaymentStatus === "Fully Paid";
+    const orderFin = activeOrder ? getOrderFinancialSummary(activeOrder) : null;
+    const balance = orderFin ? orderFin.remainingBalance : 0;
+    const orderPaymentStatus = orderFin ? orderFin.paymentStatus : "Unpaid";
+    const isVerifiedPaid = Boolean(orderFin?.isFullyPaid);
+    const isPartiallyPaid = Boolean(orderFin?.isPartiallyPaid);
 
     const orderPayments = activeOrder
       ? (ctx.state.salesLogbook || []).filter(
-          (entry) => entry.orderId === `#${activeOrder.id}`
+          (entry) => entry.isVerified !== false && entry.orderId === `#${activeOrder.id}`
         )
       : [];
 
@@ -449,6 +514,8 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
       ? paymentAdapter.buildVerificationUrl(activeOrderLink.token)
       : "";
 
+    // Photo 7 Fix: Reflect live authoritative order settlement status so settled
+    // orders NEVER display stale red "TO PAY" badges on older downpayment rows.
     const paymentHistoryRows =
       orderPayments.length > 0
         ? orderPayments
@@ -466,17 +533,17 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
                   true
                 )}</strong></td>
                 <td>${
-                  p.balanceRemaining === 0
+                  isVerifiedPaid
                     ? `<span style="color:var(--green-text);font-weight:700;">PAID</span>`
-                    : `<strong style="color:var(--brand-red);">TO PAY ${formatPeso(
-                        p.balanceRemaining,
+                    : `<span style="color:var(--green-text);font-weight:700;">VERIFIED</span><br/><small style="color:var(--text-muted);">Order Bal: ${formatPeso(
+                        balance,
                         true
-                      )}</strong>`
+                      )}</small>`
                 }</td>
               </tr>`
             )
             .join("")
-        : `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:10px;">No payments recorded yet.</td></tr>`;
+        : `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:10px;">No verified payments recorded yet.</td></tr>`;
 
     // Cash payment hides Initial Payment Reference # field completely (Requirement 7)
     const showInitialRefField =
@@ -490,8 +557,10 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
               <h2>Order Checkout &amp; Receipt</h2>
               ${renderInfoTip("Record payments, copy the auto-generated payment link, or generate an official PAID / TO PAY receipt.")}
             </div>
-            <span class="module-tag ${isVerifiedPaid ? "tag-green" : "tag-amber"}">${
-          isVerifiedPaid ? "PAID" : "TO PAY"
+            <span class="module-tag ${
+              isVerifiedPaid ? "tag-green" : isPartiallyPaid ? "tag-blue" : "tag-amber"
+            }">${
+          isVerifiedPaid ? "PAID" : isPartiallyPaid ? "PARTIALLY PAID" : "TO PAY"
         }</span>
           </div>
 
@@ -551,6 +620,8 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
                     ${
                       isVerifiedPaid
                         ? "PAID"
+                        : isPartiallyPaid
+                        ? `PARTIALLY PAID &bull; TO PAY: ${formatPeso(balance, true)}`
                         : `TO PAY: ${formatPeso(balance, true)}`
                     }
                   </span>
@@ -718,30 +789,189 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
     `
       : "";
 
+    const stockedFgItems = (ctx.state.inventory || []).filter(
+      (i) => i.category === "Stock Apparel" && i.qty > 0
+    );
+    const activeFgItem =
+      stockedFgItems.find((i) => i.id === fgItemId) || stockedFgItems[0] || null;
+    if (activeFgItem) fgItemId = activeFgItem.id;
+    const clampedFgQty = activeFgItem
+      ? Math.min(activeFgItem.qty, Math.max(1, fgQty))
+      : 1;
+    const fgTotalAmt = activeFgItem
+      ? roundCurrency(clampedFgQty * (activeFgItem.unitPrice || 0))
+      : 0;
+    const recentFgSales = (ctx.state.salesLogbook || [])
+      .filter(
+        (e) =>
+          e.salesCategory === "finished_goods" ||
+          e.paymentType === "Walk-In Stock Sale" ||
+          e.orderId === "STOCK"
+      )
+      .slice(0, 8);
+
+    const finishedGoodsPosHtml = `
+      <div class="control-grid-2">
+        <section class="module-card">
+          <div class="module-top">
+            <div class="title-with-tip">
+              <h2>Record Finished Goods Sale</h2>
+              ${renderInfoTip("Record ready-to-sell Finished Goods stock sales. Stock is deducted immediately and attributed strictly to the Finished Goods category in Sales Reports.")}
+            </div>
+            <span class="module-tag tag-green">Finished Goods</span>
+          </div>
+          ${
+            activeFgItem
+              ? `<form id="posFinishedGoodsSaleForm" novalidate>
+                  <div class="field">
+                    <label for="posFgItemSelect">Finished Goods Product *</label>
+                    <select id="posFgItemSelect" required>
+                      ${stockedFgItems
+                        .map(
+                          (item) =>
+                            `<option value="${escapeHtml(item.id)}" ${
+                              item.id === activeFgItem.id ? "selected" : ""
+                            }>${escapeHtml(item.itemName)} (${escapeHtml(
+                              item.sizeInfo || "Assorted"
+                            )}) — ${item.qty} pcs @ ${formatPeso(
+                              item.unitPrice || 0,
+                              true
+                            )}</option>`
+                        )
+                        .join("")}
+                    </select>
+                  </div>
+                  <div class="form-grid-2">
+                    <div class="field">
+                      <label for="posFgBuyerInput">Customer Name</label>
+                      <input type="text" id="posFgBuyerInput" value="${escapeHtml(
+                        fgClientName
+                      )}" placeholder="Walk-In Customer" />
+                    </div>
+                    <div class="field">
+                      <label for="posFgQtyInput">Units Sold (Max ${activeFgItem.qty}) *</label>
+                      <input type="number" id="posFgQtyInput" min="1" max="${activeFgItem.qty}" step="1" value="${clampedFgQty}" required />
+                    </div>
+                  </div>
+                  <div class="form-grid-2">
+                    <div class="field">
+                      <label for="posFgMethodSelect">Payment Method</label>
+                      <select id="posFgMethodSelect">
+                        <option value="Cash" ${fgPayMethod === "Cash" ? "selected" : ""}>Cash</option>
+                        <option value="GCash" ${fgPayMethod === "GCash" ? "selected" : ""}>GCash</option>
+                        <option value="Bank Transfer" ${fgPayMethod === "Bank Transfer" ? "selected" : ""}>Bank Transfer</option>
+                        <option value="Maya" ${fgPayMethod === "Maya" ? "selected" : ""}>Maya</option>
+                      </select>
+                    </div>
+                    ${
+                      fgPayMethod !== "Cash"
+                        ? `<div class="field">
+                            <label for="posFgRefInput">Reference # ${
+                              fgPayMethod === "GCash" ? "*" : "(Optional)"
+                            }</label>
+                            <input type="text" id="posFgRefInput" value="${escapeHtml(fgPayRef)}" placeholder="e.g., 902184756123" />
+                          </div>`
+                        : `<div class="field">
+                            <label for="posFgRemarksInput">Remarks</label>
+                            <input type="text" id="posFgRemarksInput" value="${escapeHtml(fgRemarks)}" placeholder="Optional walk-in sale note" />
+                          </div>`
+                    }
+                  </div>
+                  <div class="calc-summary-strip">
+                    <strong id="posFgTotalLabel">${clampedFgQty} pcs &times; ${formatPeso(
+                  activeFgItem.unitPrice || 0,
+                  true
+                )} = ${formatPeso(fgTotalAmt, true)}</strong>
+                    <button type="submit" class="btn btn-red" ${isSubmittingFgSale ? "disabled" : ""}>${
+                  isSubmittingFgSale ? "Saving..." : "Record Finished Goods Sale"
+                }</button>
+                  </div>
+                </form>`
+              : `<div class="empty-state-panel">
+                  <p class="empty-state-title">No Finished Goods in stock</p>
+                  <p class="empty-state-desc">Add or restock ready-to-sell products in <strong>Finished Goods Inventory</strong> first.</p>
+                  <button type="button" id="posGoInventoryBtn" class="btn btn-red btn-sm">Open Finished Goods &rarr;</button>
+                </div>`
+          }
+        </section>
+
+        <section class="module-card">
+          <div class="module-top">
+            <h2>Recent Finished Goods Sales (${recentFgSales.length})</h2>
+            <button type="button" id="posGoInventoryBtn2" class="btn btn-light btn-sm">Manage Stock &rarr;</button>
+          </div>
+          <div class="table-scroll">
+            <table class="clean-table">
+              <thead>
+                <tr><th>Date</th><th>Product</th><th>Qty</th><th>Method</th><th>Amount</th></tr>
+              </thead>
+              <tbody>
+                ${
+                  recentFgSales.length > 0
+                    ? recentFgSales
+                        .map(
+                          (e) => `<tr>
+                            <td style="white-space:nowrap;"><strong>${escapeHtml(e.isoDate)}</strong><br/><small style="color:var(--text-muted);">${escapeHtml(e.logNo)}</small></td>
+                            <td><strong>${escapeHtml(e.particulars)}</strong><br/><small style="color:var(--text-muted);">${escapeHtml(e.clientName)}</small></td>
+                            <td>${e.qty} pcs</td>
+                            <td>${escapeHtml(e.paymentMethod || "Cash")}</td>
+                            <td><strong style="color:var(--green-text);">${formatPeso(e.amountPaid, true)}</strong></td>
+                          </tr>`
+                        )
+                        .join("")
+                    : `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:14px;">No Finished Goods sales recorded yet.</td></tr>`
+                }
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    `;
+
     container.innerHTML = `
       <div class="order-bar-strip">
-        <div class="toolbar-group" style="flex:1;">
-          <label for="posOrderSelect" style="font-size:0.78rem;font-weight:700;color:var(--text-secondary);">Order:</label>
-          <select id="posOrderSelect" class="toolbar-input" style="max-width:300px;" ${
-            orders.length === 0 ? "disabled" : ""
-          }>${orderOptions}</select>
+        <div class="toolbar-group" style="gap:6px;">
+          <span style="font-size:0.74rem;font-weight:700;text-transform:uppercase;color:var(--text-muted);">Sale Category:</span>
+          <div class="pos-category-pills" role="tablist" aria-label="Sales Category">
+            <button type="button" role="tab" aria-selected="${
+              posSalesCategory === "custom_orders" ? "true" : "false"
+            }" class="btn ${
+              posSalesCategory === "custom_orders" ? "btn-red" : "btn-light"
+            } btn-sm" data-pos-sales-cat="custom_orders">Custom Orders</button>
+            <button type="button" role="tab" aria-selected="${
+              posSalesCategory === "finished_goods" ? "true" : "false"
+            }" class="btn ${
+              posSalesCategory === "finished_goods" ? "btn-red" : "btn-light"
+            } btn-sm" data-pos-sales-cat="finished_goods">Finished Goods</button>
+          </div>
         </div>
-        <div class="toolbar-group">
-          ${
-            activeOrder
-              ? `<button type="button" id="posEditCurrentBtn" class="btn ${
-                  formMode === "edit" ? "btn-red" : "btn-light"
-                } btn-sm">Edit #${activeOrder.id}</button>`
-              : ""
-          }
-          <button type="button" id="posNewOrderBtn" class="btn ${
-            formMode === "create" ? "btn-red" : "btn-light"
-          } btn-sm">+ New Order</button>
-        </div>
+        ${
+          posSalesCategory === "custom_orders"
+            ? `<div class="toolbar-group" style="flex:1;justify-content:flex-end;">
+                <label for="posOrderSelect" style="font-size:0.78rem;font-weight:700;color:var(--text-secondary);">Order:</label>
+                <select id="posOrderSelect" class="toolbar-input" style="max-width:280px;" ${
+                  orders.length === 0 ? "disabled" : ""
+                }>${orderOptions}</select>
+                ${
+                  activeOrder
+                    ? `<button type="button" id="posEditCurrentBtn" class="btn ${
+                        formMode === "edit" ? "btn-red" : "btn-light"
+                      } btn-sm">Edit #${activeOrder.id}</button>`
+                    : ""
+                }
+                <button type="button" id="posNewOrderBtn" class="btn ${
+                  formMode === "create" ? "btn-red" : "btn-light"
+                } btn-sm">+ New Order</button>
+              </div>`
+            : `<span class="module-tag tag-green">Inventory Auto-Deduction Active</span>`
+        }
       </div>
 
-      <div class="control-grid-2">
-        <!-- LEFT: CREATE / EDIT CUSTOM ORDER -->
+      ${
+        posSalesCategory === "finished_goods"
+          ? finishedGoodsPosHtml
+          : `<div class="control-grid-2">
+        <!-- LEFT: CREATE / EDIT CUSTOM ORDER (Photo 8 Rearranged Layout: Template UP, Order Notes DOWN) -->
         <section class="module-card">
           <div class="module-top">
             <div class="title-with-tip">
@@ -750,7 +980,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
                   ? `Edit Order #${activeOrder.id}`
                   : "Create Custom Order"
               }</h2>
-              ${renderInfoTip("Enter customer details, jersey specs, sizes, discount, and initial payment. Placing an order automatically generates a payment link.")}
+              ${renderInfoTip("Enter jersey design template, customer details, specs, sizes, discount, initial payment, and notes. Placing an order automatically generates a payment link.")}
             </div>
             <span class="module-tag tag-red">${
               formMode === "edit" ? "Editing" : "New Order"
@@ -758,6 +988,34 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
           </div>
 
           <form id="posCreateOrderForm" novalidate>
+            <!-- PHOTO 8: Jersey Design Template moved UP to top of Create Custom Order -->
+            <div class="upload-box" style="margin-bottom:8px;">
+              <input type="file" id="posTemplateInput" accept="image/jpeg,image/png,image/webp,image/*" hidden />
+              <div class="upload-left">
+                ${
+                  draft.jerseyTemplateImage
+                    ? `<img src="${escapeHtml(draft.jerseyTemplateImage)}" alt="Template" class="upload-thumb" data-preview-src="${escapeHtml(draft.jerseyTemplateImage)}" data-preview-title="Jersey Template" />`
+                    : `<div class="upload-placeholder-icon">+</div>`
+                }
+                <div class="upload-meta">
+                  <span class="upload-title">Jersey Design Template</span>
+                  <span class="upload-sub">${escapeHtml(
+                    draft.jerseyTemplateName || "Optional mockup (JPG, PNG, WEBP)"
+                  )}</span>
+                </div>
+              </div>
+              <div class="upload-actions">
+                <button type="button" class="btn btn-light btn-sm" id="posTriggerTemplateBtn">${
+                  draft.jerseyTemplateImage ? "Replace" : "Upload"
+                }</button>
+                ${
+                  draft.jerseyTemplateImage
+                    ? `<button type="button" class="btn btn-danger-outline btn-sm" id="posRemoveTemplateBtn">Remove</button>`
+                    : ""
+                }
+              </div>
+            </div>
+
             <div class="form-grid-2">
               <div class="field">
                 <label for="posClientInput">Customer / Team Name *</label>
@@ -805,40 +1063,6 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
                 <input type="text" id="posDesignDetailsInput" value="${escapeHtml(
                   draft.designDetails
                 )}" placeholder="e.g., V-neck, chest crest" />
-              </div>
-            </div>
-
-            <div class="field">
-              <label for="posOrderNotesInput">Order Notes</label>
-              <input type="text" id="posOrderNotesInput" value="${escapeHtml(
-                draft.orderNotes
-              )}" placeholder="Optional pickup date or jersey notes" />
-            </div>
-
-            <div class="upload-box">
-              <input type="file" id="posTemplateInput" accept="image/jpeg,image/png,image/webp,image/*" hidden />
-              <div class="upload-left">
-                ${
-                  draft.jerseyTemplateImage
-                    ? `<img src="${escapeHtml(draft.jerseyTemplateImage)}" alt="Template" class="upload-thumb" data-preview-src="${escapeHtml(draft.jerseyTemplateImage)}" data-preview-title="Jersey Template" />`
-                    : `<div class="upload-placeholder-icon">+</div>`
-                }
-                <div class="upload-meta">
-                  <span class="upload-title">Jersey Design Template</span>
-                  <span class="upload-sub">${escapeHtml(
-                    draft.jerseyTemplateName || "Optional mockup (JPG, PNG, WEBP)"
-                  )}</span>
-                </div>
-              </div>
-              <div class="upload-actions">
-                <button type="button" class="btn btn-light btn-sm" id="posTriggerTemplateBtn">${
-                  draft.jerseyTemplateImage ? "Replace" : "Upload"
-                }</button>
-                ${
-                  draft.jerseyTemplateImage
-                    ? `<button type="button" class="btn btn-danger-outline btn-sm" id="posRemoveTemplateBtn">Remove</button>`
-                    : ""
-                }
               </div>
             </div>
 
@@ -907,10 +1131,18 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
                 : ""
             }
 
+            <!-- PHOTO 8: Order Notes moved DOWN to bottom of Create Custom Order -->
+            <div class="field" style="margin-top:4px;">
+              <label for="posOrderNotesInput">Order Notes</label>
+              <input type="text" id="posOrderNotesInput" value="${escapeHtml(
+                draft.orderNotes
+              )}" placeholder="Optional pickup date or jersey notes" />
+            </div>
+
             <div class="calc-summary-strip">
               <strong id="posCalcFormula">${computed.totalQty} pcs &times; ${formatPeso(
-      currentUnitPrice
-    )} = ${formatPeso(computed.totalAmount, true)}</strong>
+            currentUnitPrice
+          )} = ${formatPeso(computed.totalAmount, true)}</strong>
               <button type="submit" class="btn btn-red">${
                 formMode === "edit" ? "Save Order Changes" : "Place Order"
               }</button>
@@ -919,7 +1151,8 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
         </section>
 
         ${rightPanelHtml}
-      </div>
+      </div>`
+      }
 
       ${receiptModalHtml}
     `;
@@ -955,6 +1188,26 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
     } else if (target.id === "posDiscountInput") {
       draft.discountAmount = Math.max(0, Number(target.value) || 0);
       updateLiveCalculations();
+    } else if (target.id === "posFgBuyerInput") {
+      fgClientName = target.value;
+    } else if (target.id === "posFgRefInput") {
+      fgPayRef = target.value;
+    } else if (target.id === "posFgRemarksInput") {
+      fgRemarks = target.value;
+    } else if (target.id === "posFgQtyInput") {
+      const selectedItem = (ctx.state.inventory || []).find(
+        (i) => i.id === fgItemId && i.category === "Stock Apparel"
+      );
+      const maxQty = selectedItem ? Math.max(1, selectedItem.qty) : 1;
+      const parsed = Math.max(1, Math.min(maxQty, Math.floor(Number(target.value) || 1)));
+      fgQty = parsed;
+      const totalLbl = document.getElementById("posFgTotalLabel");
+      if (totalLbl && selectedItem) {
+        totalLbl.textContent = `${fgQty} pcs \u00D7 ${formatPeso(
+          selectedItem.unitPrice || 0,
+          true
+        )} = ${formatPeso(roundCurrency(fgQty * (selectedItem.unitPrice || 0)), true)}`;
+      }
     } else if (target.id.startsWith("size")) {
       const key = target.id.replace("size", "") as keyof SizeBreakdown;
       if (key in draft.sizes) {
@@ -1034,6 +1287,20 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
       return;
     }
 
+    if (target.id === "posFgItemSelect") {
+      fgItemId = target.value;
+      fgQty = 1;
+      render();
+      return;
+    }
+
+    if (target.id === "posFgMethodSelect") {
+      fgPayMethod = target.value as PaymentMethod;
+      if (fgPayMethod === "Cash") fgPayRef = "";
+      render();
+      return;
+    }
+
     if (target.id === "posTemplateInput") {
       const file = (target as HTMLInputElement).files?.[0];
       if (!file) return;
@@ -1051,6 +1318,21 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
   container?.addEventListener("click", async (e) => {
     const target = e.target as HTMLElement;
     if (handleImagePreviewClick(target, ctx.openImagePreview, "Design Template")) {
+      return;
+    }
+
+    const catBtn = target.closest("[data-pos-sales-cat]") as HTMLElement | null;
+    if (catBtn) {
+      const nextCat = catBtn.getAttribute("data-pos-sales-cat") as SalesCategory | null;
+      if (nextCat === "custom_orders" || nextCat === "finished_goods") {
+        posSalesCategory = nextCat;
+        render();
+      }
+      return;
+    }
+
+    if (target.closest("#posGoInventoryBtn") || target.closest("#posGoInventoryBtn2")) {
+      ctx.navigateTo("inventory");
       return;
     }
 
@@ -1135,17 +1417,18 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
     if (target.closest("#posCopyReceiptSummaryBtn")) {
       const ord = ctx.state.orders.find((o) => o.id === receiptModalOrderId);
       if (!ord) return;
-      const bal = Math.max(0, ord.totalAmount - ord.amountPaid);
-      const status =
-        ord.totalAmount > 0 && ord.amountPaid >= ord.totalAmount
-          ? "PAID"
-          : `TO PAY (${formatPeso(bal, true)})`;
+      const fin = getOrderFinancialSummary(ord);
+      const status = fin.isFullyPaid
+        ? "PAID"
+        : fin.isPartiallyPaid
+        ? `PARTIALLY PAID (Bal: ${formatPeso(fin.remainingBalance, true)})`
+        : `TO PAY (${formatPeso(fin.remainingBalance, true)})`;
       const summary = [
         `JM MAKER SPORTSWEAR — OFFICIAL RECEIPT`,
         `Order #${ord.id} | Customer: ${ord.clientName}`,
         `Item: ${ord.sublimationType} (${ord.totalQty} pcs: ${formatSizeSummary(ord.sizes)})`,
-        `Total: ${formatPeso(ord.totalAmount, true)} | Paid: ${formatPeso(ord.amountPaid, true)}`,
-        `Remaining Balance: ${formatPeso(bal, true)} | Status: ${status}`,
+        `Total: ${formatPeso(fin.totalAmount, true)} | Verified Paid: ${formatPeso(fin.verifiedPaid, true)}`,
+        `Remaining Balance: ${formatPeso(fin.remainingBalance, true)} | Status: ${status}`,
         `Date: ${ord.createdAt}`,
       ].join("\n");
       const ok = await copyToClipboard(summary);
@@ -1192,6 +1475,130 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
   container?.addEventListener("submit", async (e) => {
     const form = e.target as HTMLFormElement;
 
+    // 0. Record Finished Goods Sale (deducts inventory & tags sales_category = 'finished_goods')
+    if (form.id === "posFinishedGoodsSaleForm") {
+      e.preventDefault();
+      if (isSubmittingFgSale) return;
+      const stocked = (ctx.state.inventory || []).filter(
+        (i) => i.category === "Stock Apparel" && i.qty > 0
+      );
+      const item = stocked.find((i) => i.id === fgItemId) || stocked[0];
+      if (!item) {
+        ctx.showToast("Please select a Finished Goods item in stock.");
+        return;
+      }
+
+      const qtySold = Math.floor(
+        Number(
+          (document.getElementById("posFgQtyInput") as HTMLInputElement | null)
+            ?.value || String(fgQty)
+        ) || 0
+      );
+      if (qtySold < 1 || qtySold > item.qty) {
+        ctx.showToast(`Enter a valid quantity between 1 and ${item.qty} pcs.`);
+        return;
+      }
+
+      const buyer =
+        (
+          document.getElementById("posFgBuyerInput") as HTMLInputElement | null
+        )?.value.trim() || "Walk-In Customer";
+      const method = (
+        (
+          document.getElementById(
+            "posFgMethodSelect"
+          ) as HTMLSelectElement | null
+        )?.value || fgPayMethod
+      ) as PaymentMethod;
+      const refNum =
+        method === "Cash"
+          ? ""
+          : (
+              document.getElementById(
+                "posFgRefInput"
+              ) as HTMLInputElement | null
+            )?.value.trim() || fgPayRef.trim();
+      const remarksVal =
+        (
+          document.getElementById(
+            "posFgRemarksInput"
+          ) as HTMLInputElement | null
+        )?.value.trim() || fgRemarks.trim();
+
+      if (method === "GCash" && normalizePaymentRef(refNum).length < 4) {
+        ctx.showToast("Enter the GCash reference number (at least 4 characters).");
+        return;
+      }
+      if (refNum && hasDuplicatePaymentReference(ctx.state, refNum)) {
+        ctx.showToast(`Duplicate reference number "${normalizePaymentRef(refNum)}" already exists.`);
+        return;
+      }
+
+      const totalSale = roundCurrency(qtySold * (item.unitPrice || 0));
+      isSubmittingFgSale = true;
+      render();
+      try {
+        const confirmed = await ctx.confirmAction({
+          title: "Record Finished Goods Sale",
+          message: `Record ${qtySold} pc(s) of "${item.itemName}" to ${buyer} for ${formatPeso(
+            totalSale,
+            true
+          )} via ${method}?`,
+          confirmLabel: "Confirm Sale",
+        });
+        if (!confirmed) return;
+
+        let rpcLogNo: string | undefined;
+        let rpcOrNumber: string | undefined;
+        if (isSupabaseConfigured() && isUuid(item.dbId)) {
+          const rpcRes = await recordWalkInStockSaleInSupabase({
+            inventoryItemId: item.dbId!,
+            clientName: buyer,
+            qty: qtySold,
+            paymentMethod: method,
+            referenceNumber: refNum || null,
+          });
+          if (!rpcRes.success) {
+            ctx.showToast(rpcRes.error || "Unable to save Finished Goods sale.");
+            return;
+          }
+          rpcLogNo = rpcRes.data?.logNo;
+          rpcOrNumber = rpcRes.data?.orNumber;
+        }
+
+        const localRes = recordFinishedGoodsSale(ctx.state, {
+          inventoryItemId: item.id,
+          clientName: buyer,
+          qty: qtySold,
+          paymentMethod: method,
+          referenceNumber: refNum,
+          remarks: remarksVal,
+          logNo: rpcLogNo,
+          orNumber: rpcOrNumber,
+        });
+        if (!localRes.success) {
+          ctx.showToast(localRes.error || "Unable to record Finished Goods sale.");
+          return;
+        }
+
+        fgQty = 1;
+        fgClientName = "";
+        fgPayRef = "";
+        fgRemarks = "";
+        ctx.refreshAll();
+        ctx.showToast(
+          `Finished Goods sale recorded (${qtySold} pcs • ${formatPeso(
+            totalSale,
+            true
+          )}). Remaining stock: ${localRes.remainingQty ?? 0} pcs.`
+        );
+      } finally {
+        isSubmittingFgSale = false;
+        render();
+      }
+      return;
+    }
+
     // 1. Record Manual Order Payment
     if (form.id === "posRecordPaymentForm") {
       e.preventDefault();
@@ -1219,6 +1626,21 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
         (document.getElementById("posPayRemarksInput") as HTMLInputElement | null)
           ?.value || "";
 
+      const activeFin = getOrderFinancialSummary(active);
+      if (activeFin.remainingBalance <= 0) {
+        ctx.showToast(`Order #${active.id} is already Fully Paid (₱0.00 remaining).`);
+        return;
+      }
+      if (amount <= 0 || roundCurrency(amount) > activeFin.remainingBalance) {
+        ctx.showToast(
+          `Enter a valid payment between ₱1.00 and ${formatPeso(
+            activeFin.remainingBalance,
+            true
+          )}.`
+        );
+        return;
+      }
+
       isSubmittingPayment = true;
       try {
         const confirmed = await ctx.confirmAction({
@@ -1231,6 +1653,27 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
         });
         if (!confirmed) return;
 
+        let rpcLogNo: string | undefined;
+        let rpcOrNumber: string | undefined;
+        if (isSupabaseConfigured() && isUuid(active.dbId)) {
+          const rpcRes = await recordOrderPaymentInSupabase({
+            orderId: active.dbId!,
+            amount,
+            paymentMethod: method,
+            referenceNumber: refNum.trim() || null,
+            paymentDate,
+            remarks: remarks.trim(),
+          });
+          if (!rpcRes.success) {
+            ctx.showToast(
+              rpcRes.error || "Unable to record payment in database."
+            );
+            return;
+          }
+          rpcLogNo = rpcRes.data?.logNo;
+          rpcOrNumber = rpcRes.data?.orNumber;
+        }
+
         const result = recordManualOrderPayment(ctx.state, {
           orderId: active.id,
           amount,
@@ -1238,12 +1681,16 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
           referenceNumber: refNum,
           paymentDate,
           remarks,
+          logNo: rpcLogNo,
+          orNumber: rpcOrNumber,
         });
 
         if (!result.success) {
           ctx.showToast(result.error || "Unable to record payment.");
           return;
         }
+
+        syncOrderFinancialState(active);
 
         // Sync or revoke any active payment link to reflect updated balance
         const updatedBal = computeRemainingBalance(
@@ -1261,10 +1708,17 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
         });
 
         ctx.refreshAll();
+        const statusText =
+          result.paymentStatus === "Fully Paid"
+            ? "PAID"
+            : result.paymentStatus === "Partially Paid"
+            ? "PARTIALLY PAID"
+            : "TO PAY";
         ctx.showToast(
-          `Payment recorded (${formatPeso(amount, true)}). Status: ${
-            result.paymentStatus === "Fully Paid" ? "PAID" : "TO PAY"
-          }.`
+          `Payment recorded (${formatPeso(amount, true)}). Status: ${statusText} (Bal: ${formatPeso(
+            updatedBal,
+            true
+          )}).`
         );
       } finally {
         isSubmittingPayment = false;
@@ -1341,6 +1795,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
         existing.totalAmount = computed.totalAmount;
         existing.jerseyTemplateImage = draft.jerseyTemplateImage;
         existing.jerseyTemplateName = draft.jerseyTemplateName;
+        syncOrderFinancialState(existing);
 
         // Keep any active payment link synced with the revised balance
         const revisedBalance = computeRemainingBalance(
@@ -1433,6 +1888,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
         jerseyTemplateImage: draft.jerseyTemplateImage,
         jerseyTemplateName: draft.jerseyTemplateName,
       };
+      syncOrderFinancialState(newOrder);
 
       ctx.state.orders.unshift(newOrder);
       ctx.state.selectedOrderId = newOrder.id;
@@ -1451,6 +1907,8 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
           unitPrice: newOrder.unitPrice,
           paymentType: payType,
           paymentMethod: payMethod,
+          salesCategory: "custom_orders",
+          isVerified: true,
           referenceNumber: normRef || undefined,
           amountPaid: initPay,
           balanceRemaining: remBal,

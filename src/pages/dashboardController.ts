@@ -98,7 +98,27 @@ function showToast(message: string): void {
 function printHtml(htmlContent: string): void {
   const printArea = document.getElementById("printableArea");
   if (!printArea) return;
+  const isPortraitReceipt = htmlContent.includes("receipt-portrait-sheet");
   printArea.innerHTML = htmlContent;
+  printArea.classList.toggle("printable-portrait-receipt", isPortraitReceipt);
+  document.body.classList.toggle("printing-portrait-receipt", isPortraitReceipt);
+
+  const existingPageRule = document.getElementById("jmDynamicPrintPageRule");
+  if (existingPageRule) existingPageRule.remove();
+  if (isPortraitReceipt) {
+    const styleEl = document.createElement("style");
+    styleEl.id = "jmDynamicPrintPageRule";
+    styleEl.textContent = "@media print { @page { size: portrait; margin: 8mm; } }";
+    document.head.appendChild(styleEl);
+  }
+
+  const cleanup = (): void => {
+    document.body.classList.remove("printing-portrait-receipt");
+    printArea.classList.remove("printable-portrait-receipt");
+    document.getElementById("jmDynamicPrintPageRule")?.remove();
+    window.removeEventListener("afterprint", cleanup);
+  };
+  window.addEventListener("afterprint", cleanup);
   window.print();
 }
 
@@ -527,7 +547,7 @@ async function initDashboard(): Promise<void> {
   if (ownerNameEl) ownerNameEl.textContent = ownerNameText.split(" ")[0] || "Owner";
   if (modalOwnerNameEl) modalOwnerNameEl.textContent = ownerNameText;
   if (ddNameEl) ddNameEl.textContent = ownerNameText;
-  if (ddEmailEl) ddEmailEl.textContent = session?.email || "Owner • Email Verified";
+  if (ddEmailEl) ddEmailEl.textContent = session?.email || "Authorized Owner";
 
   const avatarImg = document.getElementById(
     "ownerAvatarImg"

@@ -17,7 +17,7 @@ import {
   syncCustomOrderInventory,
 } from "../../store/systemStore";
 import type { FulfillmentEditLog, WorkflowStage } from "../../types/system.types";
-import { computeOrderPaymentStatus } from "../../utils/calculations";
+import { getOrderFinancialSummary } from "../../utils/calculations";
 import {
   escapeHtml,
   handleImagePreviewClick,
@@ -100,10 +100,9 @@ export function initWorkflowModule(ctx: ModuleContext): { render: () => void } {
         ? filteredOrders
             .map((o) => {
               const isSelected = o.id === order.id;
-              const isPaid =
-                computeOrderPaymentStatus(o.totalAmount, o.amountPaid) ===
-                "Fully Paid";
-              const bal = Math.max(0, o.totalAmount - o.amountPaid);
+              const fin = getOrderFinancialSummary(o);
+              const isPaid = fin.isFullyPaid;
+              const bal = fin.remainingBalance;
               const stageCls =
                 o.stage === "Released"
                   ? "status-available"
@@ -123,7 +122,11 @@ export function initWorkflowModule(ctx: ModuleContext): { render: () => void } {
                   <span class="status-pill ${
                     isPaid ? "status-available" : "status-pending"
                   }" style="font-size:0.69rem;">${
-                isPaid ? "PAID" : `TO PAY ${formatPeso(bal)}`
+                isPaid
+                  ? "PAID"
+                  : fin.isPartiallyPaid
+                  ? `PARTIAL • BAL ${formatPeso(bal)}`
+                  : `TO PAY ${formatPeso(bal)}`
               }</span>
                 </td>
                 <td><span class="status-pill ${stageCls}">${formatStageEcommerce(
