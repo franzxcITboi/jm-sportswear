@@ -470,7 +470,7 @@ export async function requestOtpCode(params: {
         maskedDestination,
         expiresInSeconds: OTP_TTL_SECONDS,
         deliveryMode: "supabase-email",
-        notice: `A 6-digit verification code has been sent to ${maskedDestination}. Please check your Gmail inbox (or spam folder) and enter the code below.`,
+        notice: `Verification email sent to ${maskedDestination}. Check your Gmail inbox (or spam folder) — enter the 6-digit code below, or click the verification link inside the email.`,
       };
     } catch (err) {
       logWarn("OTP", "Supabase Gmail OTP network failure.", err);

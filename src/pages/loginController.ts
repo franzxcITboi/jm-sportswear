@@ -399,22 +399,67 @@ export function initLoginController(
   }
 
   // Verify returning Supabase email verification links strictly against a real Supabase session
-  // (prevents forged ?code= query strings from bypassing Pre-Login 2FA).
+  // (prevents forged ?code= query strings from bypassing Pre-Login 2FA while cleanly supporting
+  // Supabase Free Plan magic links AND Custom SMTP 6-digit email OTPs).
+  const rawHash = typeof window !== "undefined" ? window.location.hash || "" : "";
+  const rawSearch = typeof window !== "undefined" ? window.location.search || "" : "";
+  const hashParams = new URLSearchParams(rawHash.replace(/^#/, ""));
+  const searchParams = new URLSearchParams(rawSearch);
+  const callbackErrorDesc =
+    hashParams.get("error_description") || searchParams.get("error_description") || "";
+
   const hasSupabaseCallback =
     typeof window !== "undefined" &&
-    (/access_token=|type=magiclink|type=signup|type=recovery/i.test(
-      window.location.hash || ""
-    ) ||
-      /[?&]code=/i.test(window.location.search || ""));
+    (Boolean(callbackErrorDesc) ||
+      /access_token=|type=magiclink|type=signup|type=recovery/i.test(rawHash) ||
+      /[?&]code=/i.test(rawSearch));
 
   if (hasSupabaseCallback) {
     openPreLoginOtpGate();
     void (async () => {
+      if (callbackErrorDesc) {
+        try {
+          window.history.replaceState({}, document.title, window.location.pathname);
+        } catch {
+          // ignore
+        }
+        showGateStatus(
+          `${callbackErrorDesc.replace(/\+/g, " ")}. Please request a fresh verification email below.`,
+          "error"
+        );
+        return;
+      }
+
       let verifiedEmail = "";
       if (isSupabaseConfigured() && supabase) {
         const { data } = await supabase.auth.getSession();
         if (data.session?.user?.email) {
           verifiedEmail = data.session.user.email.trim().toLowerCase();
+        } else {
+          // Wait briefly for supabase-js async URL hash/code exchange (detectSessionInUrl)
+          verifiedEmail = await new Promise<string>((resolve) => {
+            let settled = false;
+            const finish = (val: string): void => {
+              if (settled) return;
+              settled = true;
+              sub?.subscription.unsubscribe();
+              resolve(val);
+            };
+            const { data: sub } = supabase!.auth.onAuthStateChange(
+              (_event, sess) => {
+                if (sess?.user?.email) {
+                  finish(sess.user.email.trim().toLowerCase());
+                }
+              }
+            );
+            window.setTimeout(async () => {
+              const retry = await supabase!.auth.getSession();
+              finish(retry.data.session?.user?.email?.trim().toLowerCase() || "");
+            }, 1800);
+          });
+        }
+
+        if (verifiedEmail) {
           // Clear temporary OTP-only session so Step 2 (Gmail + Password) is still enforced
           await supabase.auth.signOut({ scope: "local" });
           clearOwnerSession();
@@ -440,7 +485,7 @@ export function initLoginController(
         );
       } else {
         showGateStatus(
-          "Verification link expired or invalid. Please request a fresh 6-digit code below.",
+          "Verification link expired or invalid. Please request a fresh verification email below.",
           "error"
         );
       }

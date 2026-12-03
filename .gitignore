@@ -11,8 +11,9 @@ dist/
 .env.local
 .env.*.local
 
-# Supabase CLI local runtime cache
+# Supabase CLI & Vercel local runtime cache
 supabase/.temp/
+.vercel/
 
 # Editor / OS files
 .vscode/
