@@ -163,7 +163,7 @@ export function showOwnerMagicLinkModal(
         </div>
 
         <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;">
-          <button type="button" id="jmMagicSendBtn" class="btn btn-red btn-sm">Send Magic Verification Link</button>
+          <button type="button" id="jmMagicSendBtn" class="btn btn-red btn-sm">Send Verification Link</button>
           <span id="jmMagicStatusText" style="font-size:0.76rem;color:var(--text-secondary);"></span>
         </div>
 
@@ -237,7 +237,7 @@ export function showOwnerMagicLinkModal(
           if (cooldownTimerId) window.clearInterval(cooldownTimerId);
           cooldownTimerId = undefined;
           sendBtn.disabled = false;
-          sendBtn.textContent = "Resend Magic Link";
+          sendBtn.textContent = "Resend Verification Link";
         } else {
           sendBtn.textContent = `Resend Link (${left}s)`;
         }

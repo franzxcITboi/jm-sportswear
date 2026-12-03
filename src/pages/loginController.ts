@@ -547,8 +547,8 @@ export function initLoginController(
     setButtonLoading(
       gateSendLinkBtn,
       true,
-      "Sending Magic Link...",
-      "Send Magic Verification Link"
+      "Sending Verification Link...",
+      "Send Verification Link"
     );
 
     const res = await requestMagicLink({
@@ -559,21 +559,21 @@ export function initLoginController(
     setButtonLoading(
       gateSendLinkBtn,
       false,
-      "Sending Magic Link...",
-      "Send Magic Verification Link"
+      "Sending Verification Link...",
+      "Send Verification Link"
     );
 
     if (!res.success) {
       if (gateCooldownText) gateCooldownText.textContent = "";
       if (gateGmailError) {
         gateGmailError.textContent =
-          res.error || "Unable to send Magic Verification Link.";
+          res.error || "Unable to send verification link.";
       }
       if (res.cooldownRemainingSeconds) {
         startResendCooldown(
           gateSendLinkBtn,
           res.cooldownRemainingSeconds,
-          "Resend Magic Verification Link"
+          "Resend Verification Link"
         );
       }
       shakeEl(otpGateCard);
@@ -588,19 +588,19 @@ export function initLoginController(
     });
 
     if (gateCooldownText) {
-      gateCooldownText.textContent = `Magic link sent to ${res.maskedEmail}`;
+      gateCooldownText.textContent = `Verification link sent to ${res.maskedEmail}`;
     }
     if (gateNoticeBox) {
       gateNoticeBox.hidden = false;
       gateNoticeBox.textContent =
         res.notice ||
-        `Magic Verification Link sent to ${res.maskedEmail}. Open your Gmail inbox (or spam folder) and click the Sign In link to continue.`;
+        `Verification link sent to ${res.maskedEmail}. Open your Gmail inbox (or spam folder) and click the Sign In link to continue.`;
     }
 
     startResendCooldown(
       gateSendLinkBtn,
       MAGIC_LINK_RESEND_COOLDOWN_SECONDS,
-      "Resend Magic Verification Link"
+      "Resend Verification Link"
     );
   });
 
