@@ -1,17 +1,17 @@
 // ============================================================================
 // JM MAKER SPORTSWEAR — APPLICATION URL & REDIRECT RESOLVER
 // Centralizes origin resolution for local dev (localhost / LAN Wi-Fi IP) and
-// the deployed Vercel domain (https://jm-maker-sportswear.vercel.app).
+// the deployed Vercel domain (https://jm-maker-sportswear-ph.vercel.app).
 // ============================================================================
 
-export const PRODUCTION_APP_URL = "https://jm-sportswear.vercel.app";
+export const PRODUCTION_APP_URL = "https://jm-maker-sportswear-ph.vercel.app";
 
 /**
  * Resolves the active base URL (no trailing slash).
  * Priority:
  *   1. Explicit `VITE_PUBLIC_APP_URL` environment variable (if configured)
  *   2. Active browser origin (works automatically on Vercel, localhost, and LAN IP)
- *   3. Production Vercel URL (`https://jm-maker-sportswear.vercel.app`)
+ *   3. Production Vercel URL (`https://jm-maker-sportswear-ph.vercel.app`)
  */
 export function getAppBaseUrl(): string {
   const envPublicUrl = (
@@ -37,7 +37,7 @@ export function getAppBaseUrl(): string {
 
 /**
  * Resolves the redirect URL for Supabase Auth emails (signup confirmation,
- * password recovery, and optional email OTP).
+ * password recovery, and Magic Link verification).
  */
 export function getAuthRedirectUrl(): string {
   return `${getAppBaseUrl()}/`;
