@@ -1092,3 +1092,224 @@ body,
   background: var(--bg-subtle);
   border: 1px solid var(--border-color);
 }
+
+/* ================= TWO-PANEL STAFF MONITORING & PAYROLL (PARTS 2, 3, 8) ================= */
+.staff-panel-nav {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 6px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+}
+
+.staff-panel-tab {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 11px 14px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.88rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.16s ease;
+  text-align: center;
+}
+
+.staff-panel-tab:hover {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.staff-panel-tab.active {
+  background: var(--brand-red);
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(198, 40, 40, 0.22);
+}
+
+.staff-panel-tab-sub {
+  font-size: 0.72rem;
+  font-weight: 500;
+  opacity: 0.88;
+}
+
+.staff-profile-drawer {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-color);
+  border-left: 4px solid var(--brand-red);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.staff-profile-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.staff-profile-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.staff-meta-item {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 8px 10px;
+  min-width: 0;
+}
+
+.staff-meta-label {
+  display: block;
+  font-size: 0.69rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  margin-bottom: 2px;
+}
+
+.staff-meta-val {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.staff-row-selected {
+  background: rgba(198, 40, 40, 0.06) !important;
+}
+
+.overall-payroll-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.overall-payroll-card {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.overall-payroll-card.highlight-earned {
+  border-color: var(--brand-red);
+  background: rgba(198, 40, 40, 0.05);
+}
+
+.overall-payroll-card .op-label {
+  font-size: 0.7rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-muted);
+}
+
+.overall-payroll-card .op-val {
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.overall-payroll-card .op-sub {
+  font-size: 0.71rem;
+  color: var(--text-secondary);
+}
+
+.payroll-breakdown-box {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 11px 13px;
+  margin-bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.payroll-breakdown-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.83rem;
+}
+
+.payroll-breakdown-total {
+  border-top: 1px solid var(--border-strong);
+  padding-top: 7px;
+  margin-top: 3px;
+  font-size: 0.94rem;
+  font-weight: 800;
+}
+
+.payroll-rule-note {
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 7px 11px;
+}
+
+.collapsible-section-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  color: inherit;
+  text-align: left;
+}
+
+.ot-rate-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.73rem;
+  font-weight: 700;
+  background: rgba(198, 40, 40, 0.1);
+  color: var(--brand-red);
+}
+
+@media (max-width: 1024px) {
+  .staff-profile-meta-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .overall-payroll-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .staff-panel-nav {
+    grid-template-columns: 1fr;
+  }
+  .staff-profile-meta-grid {
+    grid-template-columns: 1fr;
+  }
+  .overall-payroll-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

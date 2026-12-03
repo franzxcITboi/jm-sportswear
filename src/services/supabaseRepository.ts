@@ -21,6 +21,7 @@ import type {
   SalesLogbookRow,
   StaffAttendanceRow,
   StaffMemberRow,
+  StaffOvertimeRecordRow,
   StaffSalaryPaymentRow,
   StaffSalaryRecordRow,
   StaffTaskRow,
@@ -51,6 +52,7 @@ import {
   mapSalesLogbookRowToDomain,
   mapStaffAttendanceRowToDomain,
   mapStaffMemberRowToDomain,
+  mapStaffOvertimeRowToDomain,
   mapStaffSalaryPaymentRowToDomain,
   mapStaffSalaryRecordRowToDomain,
   mapStaffTaskRowToDomain,
@@ -82,6 +84,7 @@ export async function fetchFullSystemStateFromSupabase(
     movementsRes,
     tasksRes,
     attendanceRes,
+    overtimeRes,
     salaryRecsRes,
     salaryPaysRes,
     linksRes,
@@ -139,6 +142,12 @@ export async function fetchFullSystemStateFromSupabase(
       .select("*")
       .eq("owner_id", ownerId)
       .order("attendance_date", { ascending: false })
+      .limit(500),
+    supabase
+      .from("staff_overtime_records")
+      .select("*")
+      .eq("owner_id", ownerId)
+      .order("overtime_date", { ascending: false })
       .limit(500),
     supabase
       .from("staff_salary_records")
@@ -208,6 +217,9 @@ export async function fetchFullSystemStateFromSupabase(
   if (attendanceRes.error) {
     logWarn("SupabaseRepo", "staff_attendance table not yet migrated; using empty list.", attendanceRes.error);
   }
+  if (overtimeRes.error) {
+    logWarn("SupabaseRepo", "staff_overtime_records table not yet migrated; using empty list.", overtimeRes.error);
+  }
   if (salaryRecsRes.error) {
     logWarn("SupabaseRepo", "staff_salary_records table not yet migrated; using empty list.", salaryRecsRes.error);
   }
@@ -219,6 +231,7 @@ export async function fetchFullSystemStateFromSupabase(
   const customerRows = (customersRes.data || []) as CustomerRow[];
   const staffRows = (staffRes.data || []) as StaffMemberRow[];
   const attendanceRows = (attendanceRes.data || []) as StaffAttendanceRow[];
+  const overtimeRows = (overtimeRes.data || []) as StaffOvertimeRecordRow[];
   const salaryRecordRows = (salaryRecsRes.data || []) as StaffSalaryRecordRow[];
   const salaryPaymentRows = (salaryPaysRes.data || []) as StaffSalaryPaymentRow[];
   const orderRows = (ordersRes.data || []) as CustomOrderRow[];
@@ -329,6 +342,10 @@ export async function fetchFullSystemStateFromSupabase(
     return mapStaffSalaryRecordRowToDomain(row, staffUuidToCode);
   });
 
+  const staffOvertimeRecords = overtimeRows.map((row) =>
+    mapStaffOvertimeRowToDomain(row, staffUuidToCode, salaryUuidToCode)
+  );
+
   const staffSalaryPayments = salaryPaymentRows.map((row) =>
     mapStaffSalaryPaymentRowToDomain(row, staffUuidToCode, salaryUuidToCode)
   );
@@ -343,6 +360,7 @@ export async function fetchFullSystemStateFromSupabase(
     inventoryMovements,
     staffMembers,
     staffAttendance,
+    staffOvertimeRecords,
     staffSalaryRecords,
     staffSalaryPayments,
     staffTasks,
@@ -488,6 +506,15 @@ async function syncSystemStateToSupabase(
       auth_user_id: null,
       staff_code: s.staffCode || s.id,
       full_name: s.fullName,
+      age:
+        typeof s.age === "number" && Number.isFinite(s.age) && s.age >= 15 && s.age <= 100
+          ? Math.floor(s.age)
+          : null,
+      address: s.address || "",
+      registered_date:
+        s.registeredDate && /^\d{4}-\d{2}-\d{2}$/.test(s.registeredDate)
+          ? s.registeredDate
+          : new Date().toISOString().slice(0, 10),
       email: s.email?.trim() ? s.email.trim().toLowerCase() : null,
       contact_number: s.contactNumber || "",
       position_title: s.positionTitle,
@@ -497,6 +524,7 @@ async function syncSystemStateToSupabase(
       shift_schedule: s.shiftSchedule || "Mon–Sat 8:00 AM – 5:00 PM",
       salary_rate: Math.max(0, Number(s.salaryRate) || 0),
       salary_period: s.salaryPeriod || "Daily",
+      pay_basis: s.payBasis || "Daily Rate",
       perm_pos: Boolean(s.permissions.canManagePOS),
       perm_orders: Boolean(s.permissions.canManageOrders),
       perm_inventory: Boolean(s.permissions.canManageInventory),
@@ -510,9 +538,22 @@ async function syncSystemStateToSupabase(
       .upsert(staffPayloads, { onConflict: "owner_id,staff_code" })
       .select("id, staff_code");
 
-    if (staffErr && /salary_rate|salary_period|column/i.test(staffErr.message || "")) {
+    if (
+      staffErr &&
+      /age|address|registered_date|pay_basis|salary_rate|salary_period|column/i.test(
+        staffErr.message || ""
+      )
+    ) {
       const legacyPayloads = staffPayloads.map(
-        ({ salary_rate: _sr, salary_period: _sp, ...rest }) => rest
+        ({
+          age: _age,
+          address: _addr,
+          registered_date: _rd,
+          pay_basis: _pb,
+          salary_rate: _sr,
+          salary_period: _sp,
+          ...rest
+        }) => rest
       );
       const retry = await supabase
         .from("staff_members")
@@ -580,7 +621,7 @@ async function syncSystemStateToSupabase(
     }
   }
 
-  // 0d. Sync staff_salary_records & staff_salary_payments (Migration 007)
+  // 0d. Sync staff_salary_records, staff_overtime_records & staff_salary_payments (Migrations 007 & 010)
   const salaryCodeToUuid = new Map<string, string>();
   if ((state.staffSalaryRecords || []).length > 0) {
     const salPayloads = state.staffSalaryRecords
@@ -593,8 +634,23 @@ async function syncSystemStateToSupabase(
           record_code: rec.id,
           salary_rate: Math.max(0, Number(rec.salaryRate) || 0),
           salary_period: rec.salaryPeriod || "Daily",
+          pay_basis: rec.payBasis || "Daily Rate",
+          period_start: rec.periodStart || null,
+          period_end: rec.periodEnd || null,
+          attribution_month:
+            rec.attributionMonth ||
+            (rec.periodEnd ? rec.periodEnd.slice(0, 7) : new Date().toISOString().slice(0, 7)),
           period_label: rec.periodLabel || "",
           units_worked: Math.max(0.5, Number(rec.unitsWorked) || 1),
+          present_days: Math.max(0, Number(rec.presentDays) || 0),
+          absent_days: Math.max(0, Math.floor(Number(rec.absentDays) || 0)),
+          regular_salary: Math.max(0, Number(rec.regularSalary) || 0),
+          overtime_hours: Math.max(0, Number(rec.overtimeHours) || 0),
+          overtime_pay: Math.max(0, Number(rec.overtimePay) || 0),
+          adjustments: Number(rec.adjustments) || 0,
+          allow_paid_absence: Boolean(rec.allowPaidAbsence),
+          is_finalized: Boolean(rec.isFinalized),
+          edit_history: (rec.editHistory || []) as unknown as import("../types/database.types").Json,
           total_earned: Math.max(0, Number(rec.totalEarned) || 0),
           amount_paid: Math.max(0, Number(rec.amountPaid) || 0),
           remaining_balance: Math.max(0, Number(rec.remainingBalance) || 0),
@@ -614,7 +670,7 @@ async function syncSystemStateToSupabase(
       if (salErr) {
         logWarn(
           "SupabaseSync",
-          "staff_salary_records sync skipped/failed (run Migration 007).",
+          "staff_salary_records sync skipped/failed.",
           salErr
         );
       } else {
@@ -624,6 +680,54 @@ async function syncSystemStateToSupabase(
         state.staffSalaryRecords.forEach((r) => {
           const uid = salaryCodeToUuid.get(r.id);
           if (uid) r.dbId = uid;
+        });
+      }
+    }
+  }
+
+  // 0e. Sync staff_overtime_records (Migration 010)
+  if ((state.staffOvertimeRecords || []).length > 0) {
+    const otPayloads = state.staffOvertimeRecords
+      .map((ot) => {
+        const sUuid = staffCodeToUuid.get(ot.staffMemberId);
+        if (!sUuid) return null;
+        return {
+          owner_id: ownerId,
+          staff_member_id: sUuid,
+          attendance_id: isUuid(ot.attendanceId) ? ot.attendanceId : null,
+          salary_record_id: ot.salaryRecordId
+            ? salaryCodeToUuid.get(ot.salaryRecordId) || null
+            : null,
+          overtime_code: ot.id,
+          overtime_date: ot.overtimeDate,
+          overtime_hours: Math.max(0.25, Math.min(16, Number(ot.overtimeHours) || 1)),
+          hourly_rate: 100,
+          overtime_pay: Math.max(0, Number(ot.overtimePay) || 0),
+          approval_status: ot.approvalStatus || "Pending",
+          approved_by_id: ot.approvalStatus === "Approved" ? ownerId : null,
+          approved_at:
+            ot.approvalStatus === "Approved"
+              ? parseDisplayDateToIso(ot.approvedAt) || new Date().toISOString()
+              : null,
+          reason: ot.reason || "",
+          edit_history: (ot.editHistory || []) as unknown as import("../types/database.types").Json,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    if (otPayloads.length > 0) {
+      const { data: upsertedOt, error: otErr } = await supabase
+        .from("staff_overtime_records")
+        .upsert(otPayloads, { onConflict: "owner_id,overtime_code" })
+        .select("id, overtime_code");
+
+      if (otErr) {
+        logWarn("SupabaseSync", "staff_overtime_records sync skipped/failed.", otErr);
+      } else {
+        const otMap = new Map((upsertedOt || []).map((r) => [r.overtime_code, r.id]));
+        state.staffOvertimeRecords.forEach((o) => {
+          const uid = otMap.get(o.id);
+          if (uid) o.dbId = uid;
         });
       }
     }
@@ -647,6 +751,8 @@ async function syncSystemStateToSupabase(
           payment_date: p.paymentDate || new Date().toISOString().slice(0, 10),
           payment_method: p.paymentMethod || "Cash",
           notes: p.notes || "",
+          reference_note: p.referenceNote || p.notes || "",
+          idempotency_key: p.idempotencyKey || null,
         };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null);
@@ -1482,12 +1588,145 @@ export async function recordWalkInStockSaleInSupabase(params: {
     : { success: false, error: res.error || "Unable to record stock sale." };
 }
 
+export async function approveStaffOvertimeInSupabase(params: {
+  overtimeId: string;
+  approvalStatus: "Pending" | "Approved" | "Rejected";
+  note?: string;
+}): Promise<
+  ServiceResult<{
+    overtimeId: string;
+    overtimeCode: string;
+    approvalStatus: string;
+    overtimePay: number;
+  }>
+> {
+  if (!supabase) {
+    return { success: false, error: "Supabase client is not configured." };
+  }
+  const { data, error } = await supabase.rpc("approve_staff_overtime", {
+    p_overtime_id: params.overtimeId,
+    p_approval_status: params.approvalStatus,
+    p_note: params.note || "",
+  });
+  if (error || !data || typeof data !== "object") {
+    logError("OwnerRPC", "Failed updating staff overtime status.", error);
+    return {
+      success: false,
+      error: error?.message || "Unable to update overtime status.",
+    };
+  }
+  const res = data as unknown as {
+    success: boolean;
+    overtimeId?: string;
+    overtimeCode?: string;
+    approvalStatus?: string;
+    overtimePay?: number;
+    error?: string;
+  };
+  return res.success && res.overtimeId && res.overtimeCode
+    ? {
+        success: true,
+        data: {
+          overtimeId: res.overtimeId,
+          overtimeCode: res.overtimeCode,
+          approvalStatus: res.approvalStatus || params.approvalStatus,
+          overtimePay: Number(res.overtimePay) || 0,
+        },
+      }
+    : {
+        success: false,
+        error: res.error || "Unable to update overtime status.",
+      };
+}
+
+export async function calculateAndSaveWeeklyPayrollInSupabase(params: {
+  staffMemberId: string;
+  periodStart: string;
+  periodEnd: string;
+  adjustments?: number;
+  allowPaidAbsence?: boolean;
+  notes?: string;
+  finalize?: boolean;
+}): Promise<
+  ServiceResult<{
+    recordId: string;
+    recordCode: string;
+    regularSalary: number;
+    overtimeHours: number;
+    overtimePay: number;
+    adjustments: number;
+    totalEarned: number;
+    remainingBalance: number;
+    status: string;
+    attributionMonth: string;
+  }>
+> {
+  if (!supabase) {
+    return { success: false, error: "Supabase client is not configured." };
+  }
+  const { data, error } = await supabase.rpc(
+    "calculate_and_save_weekly_payroll",
+    {
+      p_staff_member_id: params.staffMemberId,
+      p_period_start: params.periodStart,
+      p_period_end: params.periodEnd,
+      p_adjustments: params.adjustments ?? 0,
+      p_allow_paid_absence: Boolean(params.allowPaidAbsence),
+      p_notes: params.notes || "",
+      p_finalize: Boolean(params.finalize),
+    }
+  );
+  if (error || !data || typeof data !== "object") {
+    logError("OwnerRPC", "Failed calculating weekly payroll.", error);
+    return {
+      success: false,
+      error: error?.message || "Unable to calculate weekly payroll.",
+    };
+  }
+  const res = data as unknown as {
+    success: boolean;
+    recordId?: string;
+    recordCode?: string;
+    regularSalary?: number;
+    overtimeHours?: number;
+    overtimePay?: number;
+    adjustments?: number;
+    totalEarned?: number;
+    remainingBalance?: number;
+    status?: string;
+    attributionMonth?: string;
+    error?: string;
+  };
+  return res.success && res.recordId && res.recordCode
+    ? {
+        success: true,
+        data: {
+          recordId: res.recordId,
+          recordCode: res.recordCode,
+          regularSalary: Number(res.regularSalary) || 0,
+          overtimeHours: Number(res.overtimeHours) || 0,
+          overtimePay: Number(res.overtimePay) || 0,
+          adjustments: Number(res.adjustments) || 0,
+          totalEarned: Number(res.totalEarned) || 0,
+          remainingBalance: Number(res.remainingBalance) || 0,
+          status: res.status || "Unpaid",
+          attributionMonth:
+            res.attributionMonth || params.periodEnd.slice(0, 7),
+        },
+      }
+    : {
+        success: false,
+        error: res.error || "Unable to calculate weekly payroll.",
+      };
+}
+
 export async function recordStaffSalaryPaymentInSupabase(params: {
   salaryRecordId: string;
   amount: number;
   paymentDate?: string;
   paymentMethod?: string;
   notes?: string;
+  idempotencyKey?: string;
 }): Promise<
   ServiceResult<{
     paymentCode: string;
@@ -1499,12 +1738,13 @@ export async function recordStaffSalaryPaymentInSupabase(params: {
   if (!supabase) {
     return { success: false, error: "Supabase client is not configured." };
   }
-  const { data, error } = await supabase.rpc("record_staff_salary_payment", {
+  const { data, error } = await supabase.rpc("record_staff_salary_payment_v2", {
     p_salary_record_id: params.salaryRecordId,
     p_amount: params.amount,
     p_payment_date: params.paymentDate || new Date().toISOString().slice(0, 10),
     p_payment_method: params.paymentMethod || "Cash",
     p_notes: params.notes || "",
+    p_idempotency_key: params.idempotencyKey || null,
   });
   if (error || !data || typeof data !== "object") {
     logError("OwnerRPC", "Failed recording staff salary payment.", error);

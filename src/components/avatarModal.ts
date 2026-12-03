@@ -358,7 +358,7 @@ export function initAvatarCustomizationModal(
       }
 
       const confirmed = await showConfirmModal({
-        title: "Save Magic Link Security Settings",
+        title: "Save Security Settings",
         message: "Save updated owner Gmail and contact settings?",
         confirmLabel: "Save",
       });
@@ -389,7 +389,7 @@ export function initAvatarCustomizationModal(
       }
 
       closeModal();
-      showToast("Magic Link security and owner contact settings saved.");
+      showToast("Owner security and contact settings saved.");
     });
 
   return { openTab: openModal };

@@ -432,10 +432,6 @@ export async function signInOwnerAsync(data: LoginFormValues): Promise<{
   return { authenticated: true, session };
 }
 
-function resolveAuthRedirectUrl(): string {
-  return getAuthRedirectUrl();
-}
-
 export async function registerOwnerAsync(
   data: OwnerRegistrationValues
 ): Promise<{
@@ -459,7 +455,7 @@ export async function registerOwnerAsync(
     email: normalizedEmail,
     password: data.password,
     options: {
-      emailRedirectTo: resolveAuthRedirectUrl(),
+      emailRedirectTo: getAuthRedirectUrl("owner_register"),
       data: {
         owner_name: ownerName,
         mobile_number: mobileNumber,
@@ -483,13 +479,13 @@ export async function registerOwnerAsync(
     enabled: true,
   });
 
-  // When Supabase Confirm Email is enabled, wait for the owner to click the confirmation Magic Link
+  // When Supabase Confirm Email is enabled, wait for the owner to click the confirmation email link
   if (!authData.session) {
     return {
       success: true,
       needsEmailConfirmation: true,
       message:
-        "Owner account created! Please check your Gmail inbox (or spam folder) and click the confirmation Magic Link to activate your account.",
+        "Owner account created! Please check your Gmail inbox (or spam folder) and click the verification link to activate your account.",
     };
   }
 
@@ -543,7 +539,7 @@ export async function completePasswordRecoveryAsync(
     return {
       success: false,
       error:
-        "Your password recovery link has expired. Please request a fresh Password Reset Magic Link.",
+        "Your password recovery link has expired or was already used. Please request a fresh password reset link.",
     };
   }
 

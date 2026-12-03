@@ -9,7 +9,8 @@
 
 import { isSupabaseConfigured, supabase } from "../lib/supabaseClient";
 import type { MagicLinkPurpose, Owner2FASettings } from "../types/auth.types";
-import { getAppBaseUrl, getAuthRedirectUrl } from "../utils/appUrl";
+import type { PageId } from "../types/system.types";
+import { buildVerificationRedirectUrl } from "../utils/appUrl";
 import { logWarn } from "../utils/logger";
 import { maskEmailAddress } from "../utils/phoneValidation";
 
@@ -21,6 +22,7 @@ export const MAGIC_LINK_ACTION_VERIFIED_KEY =
   "jm_owner_magiclink_action_verified_v1";
 export const MAGIC_LINK_LOGIN_VERIFIED_KEY =
   "jm_owner_magiclink_login_verified_v1";
+export const VERIFICATION_BROADCAST_CHANNEL = "jm_owner_verification_sync_v1";
 
 export const MAGIC_LINK_RESEND_COOLDOWN_SECONDS = 30;
 const MAGIC_LINK_RESEND_COOLDOWN_MS = MAGIC_LINK_RESEND_COOLDOWN_SECONDS * 1000;
@@ -104,14 +106,14 @@ function mapSupabaseMagicLinkError(rawMessage: string): string {
       msg
     )
   ) {
-    return "Too many Magic Link requests. Please wait a bit before requesting another email.";
+    return "Too many verification link requests. Please wait a bit before requesting another email.";
   }
   if (/invalid\s+email/i.test(msg)) {
     return "Please enter a valid Gmail address (e.g., owner@gmail.com).";
   }
   return (
     msg ||
-    "Unable to send the Magic Verification Link right now. Please try again."
+    "Unable to send the verification link right now. Please try again."
   );
 }
 
@@ -205,7 +207,26 @@ export function clearLogin2FAVerified(): void {
   }
 }
 
-/** Records a verified restricted-action Magic Link click across browser tabs. */
+function broadcastVerificationEvent(
+  type: "login_verified" | "action_verified",
+  email: string
+): void {
+  try {
+    if (typeof BroadcastChannel !== "undefined") {
+      const ch = new BroadcastChannel(VERIFICATION_BROADCAST_CHANNEL);
+      ch.postMessage({
+        type,
+        email: email.trim().toLowerCase(),
+        verifiedAt: Date.now(),
+      });
+      ch.close();
+    }
+  } catch {
+    // Fallback to localStorage storage events
+  }
+}
+
+/** Records a verified restricted-action email link click across browser tabs. */
 export function recordMagicLinkActionVerified(email: string): void {
   try {
     localStorage.setItem(
@@ -218,6 +239,7 @@ export function recordMagicLinkActionVerified(email: string): void {
   } catch {
     // ignore
   }
+  broadcastVerificationEvent("action_verified", email);
 }
 
 /** Checks whether the owner recently clicked a restricted-action Magic Link. */
@@ -248,7 +270,7 @@ export function clearMagicLinkActionVerified(): void {
   }
 }
 
-/** Broadcasts a verified pre-login Magic Link click so an already-open login tab auto-unlocks. */
+/** Broadcasts a verified pre-login email link click so an already-open login tab auto-unlocks. */
 export function recordMagicLinkLoginVerified(email: string): void {
   try {
     localStorage.setItem(
@@ -261,6 +283,7 @@ export function recordMagicLinkLoginVerified(email: string): void {
   } catch {
     // ignore
   }
+  broadcastVerificationEvent("login_verified", email);
 }
 
 /** Reads a recent cross-tab pre-login Magic Link verification (since the given timestamp). */
@@ -281,7 +304,7 @@ export function getRecentMagicLinkLoginVerification(
 }
 
 /**
- * Sends a real Supabase Magic Verification Link to the owner's Gmail address.
+ * Sends a real Supabase Email Verification Link to the owner's Gmail address.
  * Supports:
  *   - `login_gate`: Pre-login email verification before unlocking Login Page
  *   - `restricted_action`: Dashboard owner verification for sensitive actions
@@ -291,6 +314,8 @@ export async function requestMagicLink(params: {
   email: string;
   purpose: MagicLinkPurpose;
   bypassCooldown?: boolean;
+  originPath?: string;
+  returnPage?: PageId;
 }): Promise<RequestMagicLinkResult> {
   const email = String(params.email || "").trim().toLowerCase();
   if (!EMAIL_PATTERN.test(email)) {
@@ -313,7 +338,7 @@ export async function requestMagicLink(params: {
       return {
         success: false,
         cooldownRemainingSeconds: waitSec,
-        error: `Please wait ${waitSec}s before requesting another Magic Link.`,
+        error: `Please wait ${waitSec}s before requesting another verification link.`,
       };
     }
 
@@ -321,7 +346,7 @@ export async function requestMagicLink(params: {
     if (!rateCheck.allowed) {
       return {
         success: false,
-        error: `Too many Magic Link requests. Please try again in ${
+        error: `Too many verification link requests. Please try again in ${
           rateCheck.retryAfterMinutes || 1
         } minute(s).`,
       };
@@ -332,7 +357,7 @@ export async function requestMagicLink(params: {
     return {
       success: false,
       error:
-        "Magic Link delivery requires Supabase Auth configuration (VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY).",
+        "Email verification link delivery requires Supabase Auth configuration (VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY).",
     };
   }
 
@@ -340,12 +365,18 @@ export async function requestMagicLink(params: {
   recordRateLimitHit(rateKey, now);
 
   try {
+    const redirectUrl = buildVerificationRedirectUrl({
+      originPath: params.originPath,
+      returnPage: params.returnPage,
+      purpose: params.purpose,
+    });
+
     if (params.purpose === "password_reset") {
       const { error } = await supabase.auth.resetPasswordForEmail(email, {
-        redirectTo: getAuthRedirectUrl(),
+        redirectTo: redirectUrl,
       });
       if (error) {
-        logWarn("MagicLink", "Password reset link request failed.", error.message);
+        logWarn("EmailVerify", "Password reset link request failed.", error.message);
         return {
           success: false,
           error: mapSupabaseMagicLinkError(error.message),
@@ -355,14 +386,9 @@ export async function requestMagicLink(params: {
       return {
         success: true,
         maskedEmail,
-        notice: `Password reset Magic Link sent to ${maskedEmail}. Open your Gmail inbox (or spam folder) and click the reset link to set a new password.`,
+        notice: `Password reset link sent to ${maskedEmail}. Open your Gmail inbox (or spam folder) and click the reset link to set a new password.`,
       };
     }
-
-    const redirectUrl =
-      params.purpose === "restricted_action"
-        ? `${getAppBaseUrl()}/dashboard.html?verified_action=1`
-        : getAuthRedirectUrl();
 
     const { error } = await supabase.auth.signInWithOtp({
       email,
@@ -373,7 +399,7 @@ export async function requestMagicLink(params: {
     });
 
     if (error) {
-      logWarn("MagicLink", "Supabase Magic Link request failed.", error.message);
+      logWarn("EmailVerify", "Supabase verification link request failed.", error.message);
       return {
         success: false,
         error: mapSupabaseMagicLinkError(error.message),
@@ -386,11 +412,11 @@ export async function requestMagicLink(params: {
       maskedEmail,
       notice:
         params.purpose === "restricted_action"
-          ? `Verification Magic Link sent to ${maskedEmail}. Open Gmail and click the Sign In link — this window will unlock automatically.`
-          : `Magic Verification Link sent to ${maskedEmail}. Open your Gmail inbox (or spam folder) and click the Sign In link to unlock the login page.`,
+          ? `Verification link sent to ${maskedEmail}. Open Gmail and click the verification link — you will return directly to this page and unlock automatically.`
+          : `Verification link sent to ${maskedEmail}. Open your Gmail inbox (or spam folder) and click the verification link to return to the login page.`,
     };
   } catch (err) {
-    logWarn("MagicLink", "Magic Link network request failed.", err);
+    logWarn("EmailVerify", "Verification link network request failed.", err);
     return {
       success: false,
       error:

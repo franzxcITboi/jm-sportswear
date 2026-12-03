@@ -56,6 +56,7 @@ import {
 } from "../store/systemStore";
 import type { MagicLinkPurpose } from "../types/auth.types";
 import type { PageId, SystemState } from "../types/system.types";
+import { sanitizeSafeDashboardPage } from "../utils/appUrl";
 import { escapeHtml } from "../utils/dom";
 import { initGlobalInfoTipListeners } from "../utils/infoTip";
 import {
@@ -448,9 +449,29 @@ function initTopbarMenus(): void {
 // ============================================================================
 
 async function initDashboard(): Promise<void> {
-  // Handle returning from a restricted-action Magic Link (?verified_action=1)
+  // Handle returning from a restricted-action verification email (?verified_action=1&return_page=...)
   const urlParams = new URLSearchParams(window.location.search);
+  const hashParams = new URLSearchParams(
+    (window.location.hash || "").replace(/^#/, "")
+  );
   const isVerifiedActionCallback = urlParams.get("verified_action") === "1";
+  const safeReturnPage = sanitizeSafeDashboardPage(urlParams.get("return_page"));
+  const verifyErrorCode = (
+    hashParams.get("error_code") ||
+    urlParams.get("error_code") ||
+    hashParams.get("error") ||
+    urlParams.get("error") ||
+    ""
+  ).toLowerCase();
+  const verifyErrorDesc =
+    hashParams.get("error_description") ||
+    urlParams.get("error_description") ||
+    "";
+  let verificationToastMessage = "";
+
+  if (safeReturnPage) {
+    currentPage = safeReturnPage;
+  }
 
   // When Supabase Auth is configured, treat the live JWT session as authoritative
   // (never fall back to stale localStorage sessions after expiry or sign-out).
@@ -458,17 +479,26 @@ async function initDashboard(): Promise<void> {
     ? await hydrateOwnerSessionAsync()
     : getOwnerSession();
 
-  if (isVerifiedActionCallback && isSessionAuthenticated(session) && session?.email) {
-    markLogin2FAVerified(session.email);
-    recordMagicLinkActionVerified(session.email);
+  if (isVerifiedActionCallback) {
     try {
       window.history.replaceState({}, document.title, window.location.pathname);
     } catch {
       // ignore
     }
+    if (verifyErrorCode || verifyErrorDesc) {
+      verificationToastMessage =
+        verifyErrorCode.includes("expired") || /expired/i.test(verifyErrorDesc)
+          ? "Your verification link expired. Please request a fresh verification link."
+          : "Verification link is invalid or already used. Please request a new link if needed.";
+    } else if (isSessionAuthenticated(session) && session?.email) {
+      markLogin2FAVerified(session.email);
+      recordMagicLinkActionVerified(session.email);
+      verificationToastMessage =
+        "Owner verification completed! You are back on the page where verification started.";
+    }
   }
 
-  // Require BOTH pre-login Magic Link verification AND authenticated owner session
+  // Require BOTH pre-login email verification AND authenticated owner session
   if (!isSessionAuthenticated(session) || !isLogin2FAVerified()) {
     allowIntentionalNavigation();
     window.location.replace("./index.html");
@@ -497,7 +527,7 @@ async function initDashboard(): Promise<void> {
   if (ownerNameEl) ownerNameEl.textContent = ownerNameText.split(" ")[0] || "Owner";
   if (modalOwnerNameEl) modalOwnerNameEl.textContent = ownerNameText;
   if (ddNameEl) ddNameEl.textContent = ownerNameText;
-  if (ddEmailEl) ddEmailEl.textContent = session?.email || "Owner • Magic Link";
+  if (ddEmailEl) ddEmailEl.textContent = session?.email || "Owner • Email Verified";
 
   const avatarImg = document.getElementById(
     "ownerAvatarImg"
@@ -550,6 +580,7 @@ async function initDashboard(): Promise<void> {
         subtitle,
         purpose,
         ownerEmail: activeSess?.email || s2fa.gmailAddress || "",
+        returnPage: currentPage,
       });
     },
   };
@@ -693,10 +724,8 @@ async function initDashboard(): Promise<void> {
 
   navigateTo(currentPage);
 
-  if (isVerifiedActionCallback) {
-    showToast(
-      "Owner identity verified via Magic Link! You can now return to your previous tab."
-    );
+  if (verificationToastMessage) {
+    showToast(verificationToastMessage);
   }
 }
 

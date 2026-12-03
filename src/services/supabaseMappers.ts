@@ -21,6 +21,7 @@ import type {
   SalesLogbookRow,
   StaffAttendanceRow,
   StaffMemberRow,
+  StaffOvertimeRecordRow,
   StaffSalaryPaymentRow,
   StaffSalaryRecordRow,
   StaffTaskRow,
@@ -38,10 +39,12 @@ import type {
   OwnerNotification,
   PaymentProofSubmission,
   PaymentVerificationLink,
+  PayrollChangeLogEntry,
   SalesLogbookEntry,
   SizeBreakdown,
   StaffAttendanceRecord,
   StaffMember,
+  StaffOvertimeRecord,
   StaffSalaryPayment,
   StaffSalaryRecord,
   StaffTask,
@@ -375,11 +378,20 @@ export function mapAuditLogRowToDomain(
 }
 
 export function mapStaffMemberRowToDomain(row: StaffMemberRow): StaffMember {
+  const registeredDate =
+    row.registered_date ||
+    (row.created_at ? row.created_at.slice(0, 10) : new Date().toISOString().slice(0, 10));
   return {
     id: row.staff_code,
     dbId: row.id,
     staffCode: row.staff_code,
     fullName: row.full_name,
+    age:
+      typeof row.age === "number" && Number.isFinite(row.age)
+        ? Math.floor(row.age)
+        : null,
+    address: row.address || "",
+    registeredDate,
     email: row.email || undefined,
     contactNumber: row.contact_number || "",
     positionTitle: row.position_title,
@@ -392,6 +404,12 @@ export function mapStaffMemberRowToDomain(row: StaffMemberRow): StaffMember {
       row.salary_period === "Weekly" || row.salary_period === "Monthly"
         ? row.salary_period
         : "Daily",
+    payBasis:
+      row.pay_basis === "Fixed Weekly" || row.pay_basis === "Hourly Rate"
+        ? row.pay_basis
+        : row.salary_period === "Weekly"
+          ? "Fixed Weekly"
+          : "Daily Rate",
     permissions: {
       canManagePOS: Boolean(row.perm_pos),
       canManageOrders: Boolean(row.perm_orders),
@@ -403,6 +421,35 @@ export function mapStaffMemberRowToDomain(row: StaffMemberRow): StaffMember {
       ? formatDbTimestamp(row.last_login_at)
       : undefined,
     createdAt: formatDbTimestamp(row.created_at),
+  };
+}
+
+export function mapStaffOvertimeRowToDomain(
+  row: StaffOvertimeRecordRow,
+  staffUuidToCode: Map<string, string>,
+  salaryUuidToCode?: Map<string, string>
+): StaffOvertimeRecord {
+  const staffCode = staffUuidToCode.get(row.staff_member_id) || row.staff_member_id;
+  return {
+    id: row.overtime_code,
+    dbId: row.id,
+    staffMemberId: staffCode,
+    attendanceId: row.attendance_id || undefined,
+    salaryRecordId:
+      row.salary_record_id && salaryUuidToCode
+        ? salaryUuidToCode.get(row.salary_record_id) || undefined
+        : undefined,
+    overtimeDate: row.overtime_date,
+    overtimeHours: Number(row.overtime_hours) || 0,
+    hourlyRate: Number(row.hourly_rate) || 100,
+    overtimePay: Number(row.overtime_pay) || 0,
+    approvalStatus: row.approval_status,
+    approvedAt: row.approved_at ? formatDbLogbookTimestamp(row.approved_at) : undefined,
+    reason: row.reason || "",
+    editHistory: Array.isArray(row.edit_history)
+      ? (row.edit_history as unknown as PayrollChangeLogEntry[])
+      : [],
+    updatedAt: formatDbLogbookTimestamp(row.updated_at || row.created_at),
   };
 }
 
@@ -429,15 +476,45 @@ export function mapStaffSalaryRecordRowToDomain(
   staffUuidToCode: Map<string, string>
 ): StaffSalaryRecord {
   const staffCode = staffUuidToCode.get(row.staff_member_id) || row.staff_member_id;
+  const totalEarned = Number(row.total_earned) || 0;
+  const overtimeHours = Number(row.overtime_hours) || 0;
+  const overtimePay =
+    row.overtime_pay !== undefined ? Number(row.overtime_pay) || 0 : overtimeHours * 100;
+  const adjustments = Number(row.adjustments) || 0;
+  const regularSalary =
+    row.regular_salary !== undefined
+      ? Number(row.regular_salary) || 0
+      : Math.max(0, totalEarned - overtimePay - adjustments);
+
   return {
     id: row.record_code,
     dbId: row.id,
     staffMemberId: staffCode,
     salaryRate: Number(row.salary_rate) || 0,
     salaryPeriod: row.salary_period,
+    payBasis:
+      row.pay_basis === "Fixed Weekly" || row.pay_basis === "Hourly Rate"
+        ? row.pay_basis
+        : "Daily Rate",
+    periodStart: row.period_start || undefined,
+    periodEnd: row.period_end || undefined,
+    attributionMonth:
+      row.attribution_month ||
+      (row.period_end ? row.period_end.slice(0, 7) : undefined),
     periodLabel: row.period_label,
     unitsWorked: Number(row.units_worked) || 1,
-    totalEarned: Number(row.total_earned) || 0,
+    presentDays: Number(row.present_days) || 0,
+    absentDays: Number(row.absent_days) || 0,
+    regularSalary,
+    overtimeHours,
+    overtimePay,
+    adjustments,
+    allowPaidAbsence: Boolean(row.allow_paid_absence),
+    isFinalized: Boolean(row.is_finalized || row.status === "Paid"),
+    editHistory: Array.isArray(row.edit_history)
+      ? (row.edit_history as unknown as PayrollChangeLogEntry[])
+      : [],
+    totalEarned,
     amountPaid: Number(row.amount_paid) || 0,
     remainingBalance: Number(row.remaining_balance) || 0,
     status: row.status,
@@ -466,6 +543,8 @@ export function mapStaffSalaryPaymentRowToDomain(
     paymentDate: row.payment_date,
     paymentMethod: row.payment_method,
     notes: row.notes || "",
+    referenceNote: row.reference_note || row.notes || "",
+    idempotencyKey: row.idempotency_key || undefined,
     recordedAt: formatDbLogbookTimestamp(row.recorded_at || row.created_at),
   };
 }

@@ -13,14 +13,14 @@
     <link rel="stylesheet" href="./src/styles/login.css" />
   </head>
   <body>
-    <!-- PRE-LOGIN MAGIC LINK VERIFICATION POP-UP -->
+    <!-- PRE-LOGIN EMAIL VERIFICATION POP-UP -->
     <div id="siteOtpGate" class="otp-gate-backdrop" role="dialog" aria-modal="true" aria-labelledby="otpGateTitle">
       <div class="otp-gate-card" id="otpGateCard">
         <div class="logo-box" style="margin-bottom:0.95rem;">
           <img src="./images/logo.png" alt="JM Maker Sportswear Logo" class="otp-gate-logo" />
           <h2 id="otpGateTitle">Owner Verification</h2>
-          <p class="verse">Magic Link Verification</p>
-          <p class="motto" style="margin-top:0.35rem;">*Verify your owner Gmail via Magic Link to access the login page.</p>
+          <p class="verse">Email Verification</p>
+          <p class="motto" style="margin-top:0.35rem;">*Verify your owner Gmail via verification link to access the login page.</p>
         </div>
 
         <div id="otpGateStatus" class="status-banner" role="alert" hidden></div>
@@ -132,9 +132,9 @@
           </button>
         </form>
 
-        <!-- Owner Account Creation Form (Verified via Email Confirmation Magic Link) -->
+        <!-- Owner Account Creation Form (Verified via Email Confirmation Link) -->
         <form id="registerOwnerForm" novalidate hidden>
-          <div class="form-section-badge">Owner Account Setup (Magic Link Verified)</div>
+          <div class="form-section-badge">Owner Account Setup (Email Verified)</div>
 
           <div class="input-group">
             <label for="regOwnerName">Owner Full Name</label>
@@ -221,7 +221,7 @@
             <span id="authSwitchPrompt">Setting up your owner login?</span>
             <a href="#" id="toggleAuthModeLink" class="auth-switch-link">Create Account</a>
           </p>
-          <p class="owner-notice">Authorized Owner Access Only &bull; Verified via Magic Link</p>
+          <p class="owner-notice">Authorized Owner Access Only &bull; Email Verified</p>
         </div>
       </div>
 
@@ -230,7 +230,7 @@
       </div>
     </div>
 
-    <!-- Forgot Password Modal (Magic Reset Link + Direct Set New Password Mode) -->
+    <!-- Forgot Password Modal (Reset Link + Direct Set New Password Mode) -->
     <div id="forgotModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="forgotModalTitle" hidden>
       <div class="modal-card">
         <div class="modal-header">
@@ -238,10 +238,10 @@
           <button type="button" id="closeForgotModalBtn" class="modal-close-btn" aria-label="Close modal">&times;</button>
         </div>
 
-        <!-- Mode A: Request Password Reset Magic Link -->
+        <!-- Mode A: Request Password Reset Link -->
         <form id="forgotForm" novalidate>
           <p class="modal-desc">
-            Enter your registered owner Gmail address and we will send you a secure Magic Reset Link to update your password.
+            Enter your registered owner Gmail address and we will send you a secure reset link to update your password.
           </p>
 
           <div class="input-group">
@@ -261,15 +261,15 @@
             <button type="button" id="cancelForgotBtn" class="secondary-btn">Cancel</button>
             <button type="submit" id="sendRecoveryBtn" class="login-btn modal-submit-btn">
               <span class="btn-spinner" aria-hidden="true"></span>
-              <span class="btn-text">Send Reset Magic Link</span>
+              <span class="btn-text">Send Reset Link</span>
             </button>
           </div>
         </form>
 
-        <!-- Mode B: Set New Password (Auto-opened after clicking Recovery Magic Link in Gmail) -->
+        <!-- Mode B: Set New Password (Auto-opened after clicking Recovery Link in Gmail) -->
         <form id="completeRecoveryForm" novalidate hidden>
           <p class="modal-desc">
-            Your recovery Magic Link is verified. Enter your new owner password below.
+            Your recovery link is verified. Enter your new owner password below.
           </p>
 
           <div class="input-group">

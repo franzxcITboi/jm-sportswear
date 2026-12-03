@@ -35,7 +35,18 @@ export type StaffAttendanceStatus =
   | "On Leave";
 
 export type StaffSalaryPeriod = "Daily" | "Weekly" | "Monthly";
+export type StaffPayBasis = "Daily Rate" | "Fixed Weekly" | "Hourly Rate";
 export type StaffSalaryStatus = "Paid" | "Partially Paid" | "Unpaid";
+export type StaffOvertimeStatus = "Pending" | "Approved" | "Rejected";
+
+export interface PayrollChangeLogEntry {
+  timestamp: string;
+  field: string;
+  previousValue: string;
+  updatedValue: string;
+  note?: string;
+  editedBy: string;
+}
 
 export interface StaffAttendanceRecord {
   id: string;
@@ -49,14 +60,44 @@ export interface StaffAttendanceRecord {
   updatedAt: string;
 }
 
+export interface StaffOvertimeRecord {
+  id: string; // e.g., OT-2026-0001
+  dbId?: string;
+  staffMemberId: string;
+  attendanceId?: string;
+  salaryRecordId?: string;
+  overtimeDate: string; // YYYY-MM-DD
+  overtimeHours: number;
+  hourlyRate: number; // Fixed ₱100/hour
+  overtimePay: number; // overtimeHours * 100
+  approvalStatus: StaffOvertimeStatus;
+  approvedAt?: string;
+  reason: string;
+  editHistory?: PayrollChangeLogEntry[];
+  updatedAt: string;
+}
+
 export interface StaffSalaryRecord {
   id: string;
   dbId?: string;
   staffMemberId: string;
   salaryRate: number;
   salaryPeriod: StaffSalaryPeriod;
+  payBasis?: StaffPayBasis;
+  periodStart?: string; // YYYY-MM-DD (Monday)
+  periodEnd?: string; // YYYY-MM-DD (Sunday)
+  attributionMonth?: string; // YYYY-MM (End-date attribution rule)
   periodLabel: string;
   unitsWorked: number;
+  presentDays?: number;
+  absentDays?: number;
+  regularSalary?: number;
+  overtimeHours?: number;
+  overtimePay?: number;
+  adjustments?: number;
+  allowPaidAbsence?: boolean;
+  isFinalized?: boolean;
+  editHistory?: PayrollChangeLogEntry[];
   totalEarned: number;
   amountPaid: number;
   remainingBalance: number;
@@ -78,6 +119,8 @@ export interface StaffSalaryPayment {
   paymentDate: string; // YYYY-MM-DD
   paymentMethod: PaymentMethod;
   notes?: string;
+  referenceNote?: string;
+  idempotencyKey?: string;
   recordedAt: string;
 }
 
@@ -359,6 +402,9 @@ export interface StaffMember {
   dbId?: string;
   staffCode: string;
   fullName: string;
+  age?: number | null;
+  address?: string;
+  registeredDate?: string; // YYYY-MM-DD
   email?: string;
   /** Optional local sign-in password when testing staff RBAC login offline */
   loginPassword?: string;
@@ -370,6 +416,7 @@ export interface StaffMember {
   shiftSchedule: string;
   salaryRate?: number;
   salaryPeriod?: StaffSalaryPeriod;
+  payBasis?: StaffPayBasis;
   permissions: StaffPermissions;
   lastLoginAt?: string;
   createdAt: string;
@@ -470,6 +517,7 @@ export interface SystemState {
   paymentProofSubmissions: PaymentProofSubmission[];
   staffMembers: StaffMember[];
   staffAttendance: StaffAttendanceRecord[];
+  staffOvertimeRecords: StaffOvertimeRecord[];
   staffSalaryRecords: StaffSalaryRecord[];
   staffSalaryPayments: StaffSalaryPayment[];
   staffTasks: StaffTask[];

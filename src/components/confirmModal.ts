@@ -16,8 +16,10 @@ import {
   MAGIC_LINK_ACTION_VERIFIED_KEY,
   MAGIC_LINK_RESEND_COOLDOWN_SECONDS,
   requestMagicLink,
+  VERIFICATION_BROADCAST_CHANNEL,
 } from "../services/otpService";
 import type { MagicLinkPurpose } from "../types/auth.types";
+import type { PageId } from "../types/system.types";
 import { escapeHtml } from "../utils/dom";
 
 export interface ConfirmModalOptions {
@@ -101,6 +103,7 @@ export interface OwnerMagicLinkModalOptions {
   subtitle?: string;
   purpose?: MagicLinkPurpose;
   ownerEmail: string;
+  returnPage?: PageId;
 }
 
 /**
@@ -152,7 +155,7 @@ export function showOwnerMagicLinkModal(
         <p class="jm-confirm-message" style="margin-bottom:10px;">
           ${escapeHtml(
             options.subtitle ||
-              "Verify your owner identity by clicking the Magic Verification Link sent to your Gmail."
+              "Verify your owner identity by clicking the verification link sent to your Gmail."
           )}
         </p>
 
@@ -191,10 +194,19 @@ export function showOwnerMagicLinkModal(
 
     let cooldownTimerId: number | undefined;
     let pollTimerId: number | undefined;
+    let bc: BroadcastChannel | null = null;
 
     const cleanup = (result: boolean): void => {
       if (cooldownTimerId) window.clearInterval(cooldownTimerId);
       if (pollTimerId) window.clearInterval(pollTimerId);
+      if (bc) {
+        try {
+          bc.close();
+        } catch {
+          // ignore
+        }
+        bc = null;
+      }
       window.removeEventListener("storage", onStorage);
       document.removeEventListener("keydown", onKeyDown);
       backdrop.remove();
@@ -219,6 +231,19 @@ export function showOwnerMagicLinkModal(
       }
     };
     window.addEventListener("storage", onStorage);
+
+    try {
+      if (typeof BroadcastChannel !== "undefined") {
+        bc = new BroadcastChannel(VERIFICATION_BROADCAST_CHANNEL);
+        bc.onmessage = (ev: MessageEvent) => {
+          if (ev.data?.type === "action_verified") {
+            checkVerified();
+          }
+        };
+      }
+    } catch {
+      bc = null;
+    }
 
     const onKeyDown = (e: KeyboardEvent): void => {
       if (e.key === "Escape") cleanup(false);
@@ -254,6 +279,7 @@ export function showOwnerMagicLinkModal(
       const res = await requestMagicLink({
         email: dest,
         purpose: options.purpose || "restricted_action",
+        returnPage: options.returnPage,
       });
 
       if (!res.success) {
@@ -261,7 +287,7 @@ export function showOwnerMagicLinkModal(
         if (statusText) statusText.textContent = "";
         if (errEl) {
           errEl.textContent =
-            res.error || "Unable to send Magic Verification Link.";
+            res.error || "Unable to send verification link.";
         }
         if (res.cooldownRemainingSeconds) {
           startCooldown(res.cooldownRemainingSeconds);
@@ -275,7 +301,7 @@ export function showOwnerMagicLinkModal(
         noticeBox.hidden = false;
         noticeBox.textContent =
           res.notice ||
-          `Verification Magic Link sent to ${res.maskedEmail}. Open Gmail and click the Sign In link — this dialog will unlock automatically.`;
+          `Verification link sent to ${res.maskedEmail}. Open Gmail and click the verification link — this dialog will unlock automatically.`;
       }
       startCooldown(MAGIC_LINK_RESEND_COOLDOWN_SECONDS);
 
@@ -288,7 +314,7 @@ export function showOwnerMagicLinkModal(
     proceedBtn?.addEventListener("click", () => {
       if (!checkVerified() && errEl) {
         errEl.textContent =
-          "Magic Link click not detected yet. Please open your Gmail and click the Sign In link first.";
+          "Email verification click not detected yet. Please open your Gmail and click the verification link first.";
       }
     });
 

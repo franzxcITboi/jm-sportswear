@@ -294,6 +294,9 @@ export type StaffMemberRow = {
   auth_user_id: string | null;
   staff_code: string;
   full_name: string;
+  age?: number | null;
+  address?: string;
+  registered_date?: string;
   email: string | null;
   contact_number: string;
   position_title: string;
@@ -303,6 +306,7 @@ export type StaffMemberRow = {
   shift_schedule: string;
   salary_rate?: number;
   salary_period?: "Daily" | "Weekly" | "Monthly";
+  pay_basis?: "Daily Rate" | "Fixed Weekly" | "Hourly Rate";
   perm_pos: boolean;
   perm_orders: boolean;
   perm_inventory: boolean;
@@ -326,6 +330,26 @@ export type StaffAttendanceRow = {
   updated_at: string;
 };
 
+export type StaffOvertimeRecordRow = {
+  id: string;
+  owner_id: string;
+  staff_member_id: string;
+  attendance_id: string | null;
+  salary_record_id: string | null;
+  overtime_code: string;
+  overtime_date: string;
+  overtime_hours: number;
+  hourly_rate: number;
+  overtime_pay: number;
+  approval_status: "Pending" | "Approved" | "Rejected";
+  approved_by_id: string | null;
+  approved_at: string | null;
+  reason: string;
+  edit_history?: Json;
+  created_at: string;
+  updated_at: string;
+};
+
 export type StaffSalaryRecordRow = {
   id: string;
   owner_id: string;
@@ -333,8 +357,21 @@ export type StaffSalaryRecordRow = {
   record_code: string;
   salary_rate: number;
   salary_period: "Daily" | "Weekly" | "Monthly";
+  pay_basis?: "Daily Rate" | "Fixed Weekly" | "Hourly Rate";
+  period_start?: string | null;
+  period_end?: string | null;
+  attribution_month?: string;
   period_label: string;
   units_worked: number;
+  present_days?: number;
+  absent_days?: number;
+  regular_salary?: number;
+  overtime_hours?: number;
+  overtime_pay?: number;
+  adjustments?: number;
+  allow_paid_absence?: boolean;
+  is_finalized?: boolean;
+  edit_history?: Json;
   total_earned: number;
   amount_paid: number;
   remaining_balance: number;
@@ -358,8 +395,26 @@ export type StaffSalaryPaymentRow = {
   payment_date: string;
   payment_method: "Cash" | "GCash" | "Bank Transfer" | "Maya";
   notes: string;
+  reference_note?: string;
+  idempotency_key?: string | null;
   recorded_at: string;
   created_at: string;
+};
+
+export type StaffMonthlySalarySummaryViewRow = {
+  owner_id: string;
+  staff_member_id: string;
+  staff_code: string;
+  full_name: string;
+  month_key: string;
+  payroll_records_count: number;
+  total_regular_salary: number;
+  total_overtime_hours: number;
+  total_overtime_pay: number;
+  total_adjustments: number;
+  total_salary_earned: number;
+  total_salary_paid: number;
+  remaining_unpaid_salary: number;
 };
 
 export type StaffTaskRow = {
@@ -527,6 +582,17 @@ export type Database = {
         Update: Partial<StaffAttendanceRow>;
         Relationships: [];
       };
+      staff_overtime_records: {
+        Row: StaffOvertimeRecordRow;
+        Insert: Omit<
+          StaffOvertimeRecordRow,
+          "id" | "created_at" | "updated_at"
+        > & {
+          id?: string;
+        };
+        Update: Partial<StaffOvertimeRecordRow>;
+        Relationships: [];
+      };
       staff_salary_records: {
         Row: StaffSalaryRecordRow;
         Insert: Omit<StaffSalaryRecordRow, "id" | "created_at" | "updated_at"> & {
@@ -563,6 +629,10 @@ export type Database = {
       };
       v_staff_performance_summary: {
         Row: StaffPerformanceSummaryViewRow;
+        Relationships: [];
+      };
+      v_staff_monthly_salary_summary: {
+        Row: StaffMonthlySalarySummaryViewRow;
         Relationships: [];
       };
     };
@@ -613,6 +683,26 @@ export type Database = {
         };
         Returns: Json;
       };
+      approve_staff_overtime: {
+        Args: {
+          p_overtime_id: string;
+          p_approval_status: string;
+          p_note?: string;
+        };
+        Returns: Json;
+      };
+      calculate_and_save_weekly_payroll: {
+        Args: {
+          p_staff_member_id: string;
+          p_period_start: string;
+          p_period_end: string;
+          p_adjustments?: number;
+          p_allow_paid_absence?: boolean;
+          p_notes?: string;
+          p_finalize?: boolean;
+        };
+        Returns: Json;
+      };
       record_staff_salary_payment: {
         Args: {
           p_salary_record_id: string;
@@ -620,6 +710,17 @@ export type Database = {
           p_payment_date?: string;
           p_payment_method?: string;
           p_notes?: string;
+        };
+        Returns: Json;
+      };
+      record_staff_salary_payment_v2: {
+        Args: {
+          p_salary_record_id: string;
+          p_amount: number;
+          p_payment_date?: string;
+          p_payment_method?: string;
+          p_notes?: string;
+          p_idempotency_key?: string | null;
         };
         Returns: Json;
       };

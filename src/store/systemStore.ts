@@ -24,6 +24,8 @@ import type {
   SalesLogbookEntry,
   StaffAttendanceRecord,
   StaffMember,
+  StaffOvertimeRecord,
+  StaffPayBasis,
   StaffSalaryPayment,
   StaffSalaryRecord,
   StaffTask,
@@ -32,9 +34,12 @@ import type {
 } from "../types/system.types";
 import {
   computeOrderPaymentStatus,
+  computeOvertimePay,
   computeRemainingSalary,
   computeSalaryStatus,
   computeStockStatus,
+  getSalaryRecordAttributionMonth,
+  OVERTIME_HOURLY_RATE,
   roundCurrency,
 } from "../utils/calculations";
 import {
@@ -82,6 +87,7 @@ export function createEmptySystemState(): SystemState {
     paymentProofSubmissions: [],
     staffMembers: [],
     staffAttendance: [],
+    staffOvertimeRecords: [],
     staffSalaryRecords: [],
     staffSalaryPayments: [],
     staffTasks: [],
@@ -167,26 +173,45 @@ export function loadSystemState(): SystemState {
         : orders[0]?.id || "";
 
     const staffMembers: StaffMember[] = Array.isArray(parsed.staffMembers)
-      ? parsed.staffMembers.map((s) => ({
-          ...s,
-          contactNumber: s.contactNumber || "",
-          roleLevel: s.roleLevel || "staff",
-          availabilityStatus: s.availabilityStatus || "On Duty",
-          accountStatus: s.accountStatus || "Active",
-          shiftSchedule: s.shiftSchedule || "Mon–Sat 8:00 AM – 5:00 PM",
-          salaryRate: Math.max(0, roundCurrency(s.salaryRate ?? 0)),
-          salaryPeriod:
-            s.salaryPeriod === "Weekly" || s.salaryPeriod === "Monthly"
-              ? s.salaryPeriod
-              : "Daily",
-          permissions: {
-            canManagePOS: Boolean(s.permissions?.canManagePOS ?? false),
-            canManageOrders: Boolean(s.permissions?.canManageOrders ?? false),
-            canManageInventory: Boolean(s.permissions?.canManageInventory ?? false),
-            canVerifyPayments: Boolean(s.permissions?.canVerifyPayments ?? false),
-            canViewReports: Boolean(s.permissions?.canViewReports ?? false),
-          },
-        }))
+      ? parsed.staffMembers.map((s) => {
+          const validAge =
+            typeof s.age === "number" && Number.isFinite(s.age) && s.age >= 15 && s.age <= 100
+              ? Math.floor(s.age)
+              : null;
+          const payBasis: StaffPayBasis =
+            s.payBasis === "Fixed Weekly" || s.payBasis === "Hourly Rate"
+              ? s.payBasis
+              : s.salaryPeriod === "Weekly"
+                ? "Fixed Weekly"
+                : "Daily Rate";
+          return {
+            ...s,
+            age: validAge,
+            address: typeof s.address === "string" ? s.address : "",
+            registeredDate:
+              typeof s.registeredDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s.registeredDate)
+                ? s.registeredDate
+                : getTodayIsoDate(),
+            contactNumber: s.contactNumber || "",
+            roleLevel: s.roleLevel || "staff",
+            availabilityStatus: s.availabilityStatus || "On Duty",
+            accountStatus: s.accountStatus || "Active",
+            shiftSchedule: s.shiftSchedule || "Mon–Sat 8:00 AM – 5:00 PM",
+            salaryRate: Math.max(0, roundCurrency(s.salaryRate ?? 0)),
+            salaryPeriod:
+              s.salaryPeriod === "Weekly" || s.salaryPeriod === "Monthly"
+                ? s.salaryPeriod
+                : "Daily",
+            payBasis,
+            permissions: {
+              canManagePOS: Boolean(s.permissions?.canManagePOS ?? false),
+              canManageOrders: Boolean(s.permissions?.canManageOrders ?? false),
+              canManageInventory: Boolean(s.permissions?.canManageInventory ?? false),
+              canVerifyPayments: Boolean(s.permissions?.canVerifyPayments ?? false),
+              canViewReports: Boolean(s.permissions?.canViewReports ?? false),
+            },
+          };
+        })
       : [];
 
     const staffAttendance: StaffAttendanceRecord[] = Array.isArray(
@@ -201,6 +226,28 @@ export function loadSystemState(): SystemState {
           remarks: att.remarks || "",
           updatedAt: att.updatedAt || formatTimeNow(),
         }))
+      : [];
+
+    const staffOvertimeRecords: StaffOvertimeRecord[] = Array.isArray(
+      parsed.staffOvertimeRecords
+    )
+      ? parsed.staffOvertimeRecords.map((ot) => {
+          const hrs = Math.max(0.25, Math.min(16, roundCurrency(ot.overtimeHours || 1)));
+          return {
+            ...ot,
+            overtimeDate: ot.overtimeDate || getTodayIsoDate(),
+            overtimeHours: hrs,
+            hourlyRate: OVERTIME_HOURLY_RATE,
+            overtimePay: computeOvertimePay(hrs),
+            approvalStatus:
+              ot.approvalStatus === "Approved" || ot.approvalStatus === "Rejected"
+                ? ot.approvalStatus
+                : "Pending",
+            reason: ot.reason || "",
+            editHistory: Array.isArray(ot.editHistory) ? ot.editHistory : [],
+            updatedAt: ot.updatedAt || formatLogbookDateNow(),
+          };
+        })
       : [];
 
     const staffSalaryPayments: StaffSalaryPayment[] = Array.isArray(
@@ -218,6 +265,8 @@ export function loadSystemState(): SystemState {
           paymentDate: p.paymentDate || getTodayIsoDate(),
           paymentMethod: p.paymentMethod || "Cash",
           notes: p.notes || "",
+          referenceNote: p.referenceNote || p.notes || "",
+          idempotencyKey: p.idempotencyKey || undefined,
           recordedAt: p.recordedAt || formatLogbookDateNow(),
         }))
       : [];
@@ -229,21 +278,49 @@ export function loadSystemState(): SystemState {
           const totalEarned = Math.max(0, roundCurrency(rec.totalEarned));
           const amountPaid = Math.max(0, roundCurrency(rec.amountPaid));
           const remainingBalance = computeRemainingSalary(totalEarned, amountPaid);
-          return {
+          const overtimeHours = Math.max(0, roundCurrency(rec.overtimeHours ?? 0));
+          const overtimePay =
+            rec.overtimePay !== undefined
+              ? Math.max(0, roundCurrency(rec.overtimePay))
+              : computeOvertimePay(overtimeHours);
+          const adjustments = roundCurrency(rec.adjustments ?? 0);
+          const regularSalary =
+            rec.regularSalary !== undefined
+              ? Math.max(0, roundCurrency(rec.regularSalary))
+              : Math.max(0, roundCurrency(totalEarned - overtimePay - adjustments));
+          const payBasis: StaffPayBasis =
+            rec.payBasis === "Fixed Weekly" || rec.payBasis === "Hourly Rate"
+              ? rec.payBasis
+              : "Daily Rate";
+          const normalizedRec: StaffSalaryRecord = {
             ...rec,
             salaryRate: Math.max(0, roundCurrency(rec.salaryRate)),
             salaryPeriod:
               rec.salaryPeriod === "Weekly" || rec.salaryPeriod === "Monthly"
                 ? rec.salaryPeriod
                 : "Daily",
+            payBasis,
+            periodStart: rec.periodStart || undefined,
+            periodEnd: rec.periodEnd || undefined,
             periodLabel: rec.periodLabel || getTodayIsoDate(),
             unitsWorked: Math.max(0, Number(rec.unitsWorked) || 1),
+            presentDays: Math.max(0, roundCurrency(rec.presentDays ?? 0)),
+            absentDays: Math.max(0, Math.floor(Number(rec.absentDays) || 0)),
+            regularSalary,
+            overtimeHours,
+            overtimePay,
+            adjustments,
+            allowPaidAbsence: Boolean(rec.allowPaidAbsence),
+            isFinalized: Boolean(rec.isFinalized || computeSalaryStatus(totalEarned, amountPaid) === "Paid"),
+            editHistory: Array.isArray(rec.editHistory) ? rec.editHistory : [],
             totalEarned,
             amountPaid,
             remainingBalance,
             status: computeSalaryStatus(totalEarned, amountPaid),
             updatedAt: rec.updatedAt || formatLogbookDateNow(),
           };
+          normalizedRec.attributionMonth = getSalaryRecordAttributionMonth(normalizedRec);
+          return normalizedRec;
         })
       : [];
 
@@ -289,6 +366,7 @@ export function loadSystemState(): SystemState {
       salesLogbook,
       staffMembers,
       staffAttendance,
+      staffOvertimeRecords,
       staffSalaryRecords,
       staffSalaryPayments,
       staffTasks,
