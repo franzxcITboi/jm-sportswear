@@ -1,0 +1,207 @@
+%% ============================================================================
+%% JM MAKER POS AND BUSINESS MANAGEMENT SYSTEM — COMPLETE SYSTEM FLOWCHART
+%% Editable Mermaid Source (Mermaid v10+ / Live Editor compatible)
+%% Standard Symbols:
+%%   ([Oval])          = Start / End
+%%   [Rectangle]       = Process / Action
+%%   {Diamond}         = Decision
+%%   [/Parallelogram/] = Input / Output (Forms, Uploads, Receipts, Excel/PDF)
+%%   [(Cylinder)]      = Supabase PostgreSQL / Auth / Realtime Database
+%% ============================================================================
+
+flowchart TD
+  %% ===================== 1. AUTH & MULTI-CONTACT SECURITY =====================
+  subgraph AUTH["1. Owner Authentication & Multi-Contact Verification Management"]
+    direction TB
+    START(["START: Owner Opens JM Maker Web App"])
+    GATE_IN[/"Enter Registered Owner Gmail"/]
+    GATE_SEND["Request Supabase Email Verification Link\n(30s Cooldown, 5 req / 15m Limit)"]
+    GATE_DEC{"Verification Link\nClicked & Valid?"}
+    LOGIN_IN[/"Enter Owner Email & Password\n(or Request Password Reset)"/]
+    AUTH_DB[("Supabase Auth\nJWT Session + owner_profiles")]
+    AUTH_DEC{"Credentials Valid\n& Pre-Login Verified?"}
+    AUTH_ERR["Display Error Message\n& Block Dashboard Access"]
+    DASH_LOAD["Load Authenticated Owner Workspace\n(dashboard.html + Realtime Sync)"]
+
+    START --> GATE_IN --> GATE_SEND --> GATE_DEC
+    GATE_DEC -- "No / Expired" --> GATE_IN
+    GATE_DEC -- "Yes" --> LOGIN_IN --> AUTH_DB --> AUTH_DEC
+    AUTH_DEC -- "No" --> AUTH_ERR --> LOGIN_IN
+    AUTH_DEC -- "Yes" --> DASH_LOAD
+
+    subgraph VERIF_MGR["Account Security: Verification Methods (Max 3 Emails + Max 3 Phones)"]
+      direction TB
+      VM_OPEN["Open Profile -> Account Security\nClick + Add Verification Method"]
+      VM_IN[/"Input Email or +63 Phone\n& Optional Label"/]
+      VM_LIM{"Valid Format,\nNot Duplicate & < 3?"}
+      VM_LIM_ERR["Show Limit / Validation Warning"]
+      VM_SAVE["Insert Unverified Contact\n(add_owner_verification_method RPC)"]
+      VM_DB[("Supabase DB\nowner_verification_methods\n+ Limit & Last-Verified Trigger")]
+      VM_VERIFY["Owner Initiates Verification\n(Primary Gmail: Supabase Link;\nSecondary/Phone: SHA-256 OTP\n10m Expiry, 30s Cooldown, 5 Attempts)"]
+      VM_CONF{"Verified by Link\nor Valid 6-Digit OTP?"}
+      VM_OK["Mark Verified + Audit Log\n(External SMS/SMTP needed for\nauto-delivery to non-primary contacts)"]
+
+      VM_OPEN --> VM_IN --> VM_LIM
+      VM_LIM -- "No" --> VM_LIM_ERR --> VM_IN
+      VM_LIM -- "Yes" --> VM_SAVE --> VM_DB --> VM_VERIFY --> VM_CONF
+      VM_CONF -- "No / Expired" --> VM_VERIFY
+      VM_CONF -- "Yes" --> VM_OK --> VM_DB
+    end
+
+    DASH_LOAD --> VM_OPEN
+  end
+
+  %% ===================== 2. DASHBOARD & NAVIGATION =====================
+  subgraph DASH["2. Dashboard Overview & Navigation Hub"]
+    direction TB
+    DASH_VIEW[/"Display 3-Panel Overview:\nRevenue Graph (7D/6M) + Active Orders\n+ Finished Goods Stock Monitor"/]
+    NAV_DEC{"Select Workspace Module\n(Collapsible Sidebar / Quick Actions)"}
+    DASH_LOAD --> DASH_VIEW --> NAV_DEC
+  end
+
+  %% ===================== 3. CUSTOM ORDERS & POS =====================
+  subgraph POS["3. Custom Orders & POS Module"]
+    direction TB
+    POS_CAT{"Select Sale Category"}
+    CO_FORM[/"Create Custom Order Form:\n1. Jersey Design Template (Top)\n2. Customer & +63 Mobile\n3. Apparel Package & Sizes (XS-XXL, No XXL Surcharge)\n4. Discount & Initial Payment (Ref hidden on Cash)\n5. Order Notes (Bottom)"/]
+    CO_VAL{"Valid Phone, Qty >= 1\n& Confirmed?"}
+    CO_SAVE["Compute Net Total & Balance\nCreate Order + Auto-Generate\nTokenized Payment Link"]
+    CO_PAY_IN[/"Record Manual Payment\n(Cash / GCash / Bank / Maya)"/]
+    CO_PAY_DEC{"Amount > 0, <= Remaining\n& Unique Ref #?"}
+    CO_PAY_RPC["Execute record_order_payment RPC\nUpdate custom_orders & sales_logbook\n(sales_category = 'custom_orders')"]
+    CO_DB[("Supabase DB\ncustom_orders, order_size_items,\npayment_verification_links, sales_logbook")]
+    CO_SYNC["Immediate Sync Across All Modules:\nRemaining = Total - Verified Payments\nStatus: PAID / PARTIALLY PAID / TO PAY\nRevoke Active Links when Balance = 0"]
+
+    POS_CAT -- "Custom Orders" --> CO_FORM --> CO_VAL
+    CO_VAL -- "No" --> CO_FORM
+    CO_VAL -- "Yes" --> CO_SAVE --> CO_DB --> CO_SYNC
+    CO_SYNC --> CO_PAY_IN --> CO_PAY_DEC
+    CO_PAY_DEC -- "No (Overpay / Dup)" --> CO_PAY_IN
+    CO_PAY_DEC -- "Yes" --> CO_PAY_RPC --> CO_DB
+  end
+
+  %% ===================== 4. BUYER PAYMENT LINK & PROOF VERIFICATION =====================
+  subgraph PAY["4. Customer Payment Link & Owner Payment Proof Verification"]
+    direction TB
+    BUYER_OPEN[/"Buyer Opens Tokenized Link\n(buyer.html?token=... — No Login)"/]
+    BUYER_RES["resolve_payment_verification_link RPC"]
+    BUYER_VALID{"Token Active &\nNot Expired/Revoked?"}
+    BUYER_ERR["Show Invalid / Expired Link Notice"]
+    BUYER_SUB[/"Upload Receipt Screenshot,\nReference # & Buyer Notes"/]
+    BUYER_RPC["submit_tokenized_payment_proof RPC\nStatus = 'Pending Verification'\n(NEVER Auto-Marks Order Paid)"]
+    PAY_DB[("Supabase DB\npayment_proof_submissions\n+ Realtime Notification")]
+    OWNER_REV["Owner Inspects Proof Screenshot\n& Reference # in Payment Proofs"]
+    OWNER_DEC{"Owner Decision:\nApprove or Reject?"}
+    PROOF_REJ["reject_payment_proof RPC\nRecord Reason & Re-Activate Link"]
+    PROOF_APP_CHK{"Order Remaining > 0,\nAmount <= Remaining &\nNot Duplicate?"}
+    PROOF_APP["approve_payment_proof RPC\nCredit Order Balance, Revoke/Adjust Links,\nLog Verified Custom Order Sale"]
+
+    CO_SAVE -. "Shareable Link" .-> BUYER_OPEN
+    BUYER_OPEN --> BUYER_RES --> BUYER_VALID
+    BUYER_VALID -- "No" --> BUYER_ERR
+    BUYER_VALID -- "Yes" --> BUYER_SUB --> BUYER_RPC --> PAY_DB --> OWNER_REV --> OWNER_DEC
+    OWNER_DEC -- "Reject" --> PROOF_REJ --> PAY_DB
+    OWNER_DEC -- "Approve" --> PROOF_APP_CHK
+    PROOF_APP_CHK -- "No (Block Duplicate/Overpay)" --> OWNER_REV
+    PROOF_APP_CHK -- "Yes" --> PROOF_APP --> CO_DB
+  end
+
+  %% ===================== 5. ORDER FULFILLMENT =====================
+  subgraph FULFILL["5. Order Fulfillment Lifecycle (Independent of Payment Status)"]
+    direction TB
+    WF_LOAD["Load Order in Fulfillment Module\nDisplay Live PAID / PARTIALLY PAID / TO PAY Badge"]
+    WF_STAGE["Track & Advance 5 E-Commerce Stages:\nOrder Received -> Production -> Quality Inspection\n-> Ready for Release -> Released (or Cancelled)"]
+    WF_EDIT{"Owner Edits\nFulfillment Steps?"}
+    WF_LOG["Update order_fulfillment_checklists\n& Append fulfillment_edit_history Audit Trail"]
+    WF_READY{"Stage = Ready for Release\nor Released?"}
+    WF_STAGE_INV["Stage Completed Custom Set in Inventory\n(Clear Staging on Released)"]
+    WF_DB[("Supabase DB\ncustom_orders,\norder_fulfillment_checklists")]
+
+    CO_SYNC -. "Live Payment Sync" .-> WF_LOAD
+    WF_LOAD --> WF_STAGE --> WF_EDIT
+    WF_EDIT -- "Yes" --> WF_LOG --> WF_DB
+    WF_EDIT -- "No" --> WF_READY
+    WF_LOG --> WF_READY
+    WF_READY -- "Yes" --> WF_STAGE_INV --> WF_DB
+    WF_READY -- "No" --> WF_DB
+  end
+
+  %% ===================== 6. FINISHED GOODS INVENTORY & STOCK SALES =====================
+  subgraph INV["6. Finished Goods Inventory & Direct Stock Sales"]
+    direction TB
+    INV_SCOPE["Finished Goods Only:\nStock Apparel + Completed Custom Staging\n(Raw Materials Strictly Excluded)"]
+    INV_ACT{"Inventory Action"}
+    INV_RESTOCK[/"Restock Products / Adjust Stock Modal"/]
+    INV_SALE_IN[/"Record Finished Goods Sale\n(From Inventory or POS Finished Goods Tab):\nSelect Product, Qty, Customer & Method"/]
+    INV_STK_CHK{"Available Stock >= Qty\n& Valid Ref #?"}
+    INV_STK_ERR["Block Sale: Insufficient Stock / Invalid Ref"]
+    INV_SALE_RPC["Execute record_walk_in_stock_sale RPC\nDeduct Qty, Recalculate In/Low/Out Status,\nLog inventory_movements & sales_logbook\n(sales_category = 'finished_goods')"]
+    INV_DB[("Supabase DB\ninventory_items, inventory_movements,\nsales_logbook, notifications")]
+
+    POS_CAT -- "Finished Goods" --> INV_SALE_IN
+    INV_SCOPE --> INV_ACT
+    INV_ACT -- "Restock / Adjust" --> INV_RESTOCK --> INV_DB
+    INV_ACT -- "Record Sale" --> INV_SALE_IN --> INV_STK_CHK
+    INV_STK_CHK -- "No" --> INV_STK_ERR --> INV_SALE_IN
+    INV_STK_CHK -- "Yes" --> INV_SALE_RPC --> INV_DB
+  end
+
+  %% ===================== 7. SALES REPORTS, EXCEL EXPORT & PORTRAIT RECEIPT =====================
+  subgraph REPORTS["7. Sales History, Reports, Excel (.xlsx) Export & Portrait Receipts"]
+    direction TB
+    RPT_LOAD["Filter Verified Sales Ledger Only\n(Exclude Unverified / Rejected Proofs)\nDeduplicate Custom Order Units by Order ID"]
+    RPT_FILT[/"Select Period (Daily/Weekly/Monthly/Overall/Custom)\n& Units Sold Category (All / Custom Orders / Finished Goods)"/]
+    RPT_OUT{"Select Output Format"}
+    OUT_XLSX[/"Export to Excel (.xlsx):\n4-Sheet OpenXML Workbook\n(Summary, Verified Txns, Custom Orders, Finished Goods)\nPeso Formatting + Live =SUM() Formulas"/]
+    OUT_CSV[/"Export CSV or Print / PDF Sales Report"/]
+    OUT_RCPT[/"Generate Vertical Portrait Customer Receipt:\nHeader + Metadata + Item Card + Payment Summary\n+ Verified Payment History (@page portrait, 0 Overlap)"/]
+
+    CO_DB --> RPT_LOAD
+    INV_DB --> RPT_LOAD
+    RPT_LOAD --> RPT_FILT --> RPT_OUT
+    RPT_OUT -- "Excel (.xlsx)" --> OUT_XLSX
+    RPT_OUT -- "CSV / Print PDF" --> OUT_CSV
+    RPT_OUT -- "Customer Receipt" --> OUT_RCPT
+  end
+
+  %% ===================== 8. TWO-PANEL STAFF MONITORING & PAYROLL =====================
+  subgraph STAFF["8. Two-Panel Staff Monitoring, Overtime (₱100/hr) & Payroll"]
+    direction TB
+    ST_TAB{"Select Staff Monitoring Panel"}
+    ST_P1["Panel 1 Diagram Layout:\nLeft Top: Staff Overview & Profiles\nLeft Bottom: Overtime Recording & Approval (₱100/hr)\nRight Tall: Daily Staff Attendance\nBottom Full-Width: Attendance Records"]
+    ST_OT_DEC{"Owner Approves\nOvertime Entry?"}
+    ST_OT_CALC["Compute Approved Overtime Pay:\nApproved OT Hours x ₱100\n(Pending/Rejected Excluded; No Double-Count)"]
+    ST_P2["Panel 2: Payroll & Salary Monitoring\nCalculate Weekly Payroll:\nRegular Salary + Approved OT + Adjustments\n(Cross-Month Weeks Attributed to period_end Month)"]
+    ST_PAY_DEC{"Record Partial or Full\nSalary Payout?"}
+    ST_PAY_RPC["Execute record_staff_salary_payment_v2 RPC\nUpdate Remaining Salary Balance & Status\nLog staff_salary_payments & Edit History"]
+    ST_DB[("Supabase DB\nstaff_members, staff_attendance,\nstaff_overtime_records, staff_salary_records,\nstaff_salary_payments")]
+
+    ST_TAB -- "Panel 1: Management & Attendance" --> ST_P1 --> ST_OT_DEC
+    ST_OT_DEC -- "Approved" --> ST_OT_CALC --> ST_DB
+    ST_OT_DEC -- "Pending / Rejected" --> ST_DB
+    ST_TAB -- "Panel 2: Payroll & Salary" --> ST_P2 --> ST_PAY_DEC
+    ST_PAY_DEC -- "Yes" --> ST_PAY_RPC --> ST_DB
+    ST_PAY_DEC -- "No (Review / Print)" --> ST_DB
+  end
+
+  %% ===================== 9. CLOUD INFRASTRUCTURE & END =====================
+  subgraph CLOUD["9. Supabase Persistence, Realtime Sync & Vercel Deployment"]
+    direction TB
+    RT_SYNC["Supabase Realtime Broadcast\n(custom_orders, sales_logbook, payment_proof_submissions,\npayment_verification_links, notifications)"]
+    AUDIT_DB[("Append-Only audit_logs\n& RLS InitPlan Enforcement")]
+    VERCEL["Vercel Production Hosting\n(GitHub main -> Vite Build ->\njm-maker-sportswear-ph.vercel.app)"]
+    END_NODE(["END / Active Owner Session Continues\nUntil Explicit Sign Out"])
+
+    CO_DB --> RT_SYNC
+    INV_DB --> RT_SYNC
+    ST_DB --> AUDIT_DB
+    RT_SYNC --> AUDIT_DB --> VERCEL --> END_NODE
+  end
+
+  %% Module Hub Routing
+  NAV_DEC -- "POS & Custom Orders" --> POS_CAT
+  NAV_DEC -- "Payment Proofs" --> OWNER_REV
+  NAV_DEC -- "Order Fulfillment" --> WF_LOAD
+  NAV_DEC -- "Finished Goods" --> INV_SCOPE
+  NAV_DEC -- "Sales History & Reports" --> RPT_LOAD
+  NAV_DEC -- "Staff Monitoring" --> ST_TAB
