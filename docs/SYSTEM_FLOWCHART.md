@@ -1,144 +1,76 @@
-# JM Maker Sportswear — Web Application System Flowcharts
+# JM Maker Sportswear — Updated Website System Flowcharts
 
-This document presents the official system flowcharts for the overhauled **Point of Sale and Inventory System with Staff Attendance Monitoring and Analytics for JM Maker Sportswear** (Owner-Only Access with Two-Step OTP Verification).
+This document presents the updated system flowcharts for the **JM Maker Point-of-Sale (POS) and Business Management System**, reflecting the live architecture deployed on Vercel (`jm-maker-sportswear-ph.vercel.app`) and Supabase PostgreSQL (`22` tables, `3` reporting views, `13` migrations, and the `auth-otp` Gmail SMTP Edge Function).
 
 ---
 
-## 1. Master Web Application Flowchart (End-to-End Navigation)
+## 1. Owner Authentication (Six-Digit Gmail SMTP OTP, Password & Multi-Contact Security)
 
 ```mermaid
 flowchart TD
-    Start(["Start: Open Web Application"]) --> AuthCheck{"Valid Owner Session<br/>& Pre-Login OTP Verified?"}
-    AuthCheck -- No --> OtpPop["Pre-Login Verification Pop-Up<br/>Select Gmail OTP or +63 Mobile OTP"]
-    OtpPop --> SendOtp["Generate & Send 6-Digit OTP<br/>(5-Min Expiry, 30s Cooldown)"]
-    SendOtp --> VerifyOtp{"6-Digit OTP Valid?"}
-    VerifyOtp -- No --> OtpPop
-    VerifyOtp -- Yes --> LoginPage["Owner Sign-In Page (index.html)"]
-    LoginPage --> LoginChoice{"Owner Action"}
-    LoginChoice -- "Sign In" --> Step1["Enter Owner Gmail & Password"]
-    Step1 --> CredValid{"Credentials Valid?"}
-    CredValid -- No --> LockCheck{"5 Failed Attempts?"}
-    LockCheck -- Yes --> Lockout["15-Second Lockout"] --> LoginPage
-    LockCheck -- No --> LoginPage
-    CredValid -- Yes --> Dash
+    Start(["Start: Open JM Maker Website"]) --> Tab{"Select Sign-In Method"}
 
-    LoginChoice -- "Create Owner Account" --> RegForm["Enter Name, Gmail, +63 Mobile,<br/>Preferred 2FA & Password"]
-    RegForm --> RegOtp["Verify Gmail or +63 Mobile via 6-Digit OTP"]
-    RegOtp --> Dash
+    Tab -- "Email Code (6-Digit OTP)" --> EmailIn[/"Enter Registered Owner Gmail<br/>Click 'Send Verification Code'"/]
+    EmailIn --> LimChk{"Locked Out (1m-30m) or<br/>30-Min Resend Cooldown?"}
+    LimChk -- "Yes" --> ShowTimer["Show Live Countdown<br/>(Cooldown Never Blocks Valid Code Entry)"] --> EnterOtp
+    LimChk -- "No" --> EdgeOtp["Edge Function (auth-otp):<br/>Generate CSPRNG 6-Digit OTP<br/>Store Salted SHA-256 Hash (5-Min Expiry)"]
+    EdgeOtp --> Smtp["Send Branded Email via Gmail SMTP<br/>(smtp.gmail.com:465 SSL/TLS)"]
+    Smtp --> SmtpOk{"SMTP Delivery<br/>Succeeded?"}
+    SmtpOk -- "No" --> SmtpErr["Show Error (No False Cooldown)"] --> EmailIn
+    SmtpOk -- "Yes (Start 30m Cooldown)" --> ReadMail[/"Owner Reads 6-Digit Code in Gmail<br/>(PC or Mobile Phone — Zero Mobile Login)"/]
+    ReadMail --> EnterOtp[/"Enter 6 Digits in PC 6-Box OTP Grid<br/>Click 'Verify Code & Sign In'"/]
+    EnterOtp --> ValOtp{"Hash Matches, Unused<br/>& Within 5 Minutes?"}
+    ValOtp -- "No" --> FailOtp["Progressive Lockout:<br/>1m -> 5m -> 10m -> 15m -> 30m"] --> EnterOtp
+    ValOtp -- "Yes" --> MintSess["Consume OTP, Reset Lockout<br/>Exchange token_hash via verifyOtp()<br/>Create Genuine PC Supabase Session"] --> Dash
 
-    LoginChoice -- "Forgot Password" --> ForgotModal["Select Gmail OTP or +63 Mobile OTP"]
-    ForgotModal --> ForgotOtp["Verify 6-Digit OTP & Set New Password"] --> LoginPage
-
-    AuthCheck -- Yes --> Dash["Dashboard (Adviser Diagram Layout)<br/>Top: Revenue Graph | Custom Orders<br/>Bottom: Finished Goods Monitoring"]
-
-    Dash --> Nav{"Collapsible Sidebar / Header Menu"}
-
-    Nav --> ModInv["Finished Goods Inventory<br/>(+ Restock Products Pop-Up Modal)"]
-    Nav --> ModPos["Custom Orders & POS<br/>(Auto Payment Link + Generate Receipt)"]
-    Nav --> ModFulfill["Order Fulfillment<br/>(Editable 4-Step Workflow + Edit Log)"]
-    Nav --> ModPay["Payment Proofs<br/>(Auto-Generated Links + Approve/Reject)"]
-    Nav --> ModHist["Sales History Ledger<br/>(Search, Period & Type Filters)"]
-    Nav --> ModRep["Sales Reports & Analytics<br/>(Daily / Weekly / Monthly / Trend Graphs + Backup)"]
-    Nav --> ModStaff["Staff Monitoring<br/>(+ Add Staff Pop-Up + Daily Attendance)"]
-    Nav --> ModNotif["Notifications<br/>(Hover/Tap Bell Preview + Full Alert List)"]
-    Nav --> ModProfile["Upper-Right Owner Dropdown<br/>(Avatar Customizer, 2FA Settings, Theme, Sign Out)"]
-
-    ModProfile -- "Sign Out + Confirm" --> ClearSess["Clear Session & 2FA Verification"] --> LoginPage
+    Tab -- "Password Sign In" --> PwdIn[/"Enter Gmail & Password<br/>(or Forgot Password 6-Digit Reset OTP)"/]
+    PwdIn --> PwdOk{"Valid & Not Locked?"}
+    PwdOk -- "No" --> FailPwd["Progressive Lockout (1m-30m)"] --> PwdIn
+    PwdOk -- "Yes" --> Dash["Authenticated Owner Dashboard (dashboard.html)"]
 ```
 
 ---
 
-## 2. Two-Step Verification (2FA OTP) & Restricted Action Security Flow
+## 2. Custom Orders POS, Dedicated Customer Name, Payment Proofs & Fulfillment
+
+```mermaid
+flowchart TD
+    PosForm[/"Custom Orders & POS:<br/>Customer Name * + Team/Org (Optional) + +63 Mobile *<br/>Template, Apparel Package, Sizes XS-XXL, Discount, Notes"/] --> CustSync["Reuse or Create Customer in customers Table"]
+    CustSync --> SaveOrd["Save custom_orders & order_size_items<br/>Auto-Generate Tokenized Buyer Payment Link"]
+    SaveOrd --> PaySplit{"Payment Path"}
+
+    PaySplit -- "Manual Owner Payment" --> ManPay["record_order_payment RPC<br/>(Cash / GCash / Bank / Maya)"]
+    PaySplit -- "Buyer Payment Link" --> Buyer["Buyer Opens buyer.html?token=... (No Login)<br/>Uploads Receipt Screenshot & Ref #"]
+    Buyer --> ProofSub["submit_tokenized_payment_proof RPC<br/>(Pending Verification)"]
+    ProofSub --> OwnerDec{"Owner Review"}
+    OwnerDec -- "Reject" --> Rej["reject_payment_proof RPC<br/>Record Reason & Re-Activate Link"] --> Buyer
+    OwnerDec -- "Approve" --> App["approve_payment_proof RPC<br/>Credit Order & Log Verified Sale"]
+
+    ManPay --> Sync["Live Sync: Remaining = Total - Paid<br/>Status: PAID / PARTIALLY PAID / TO PAY"]
+    App --> Sync
+    Sync --> Receipt[/"Generate Vertical Portrait Receipt<br/>(Customer Name, Team, Item, Payment History)"/]
+    Sync --> Fulfill["Independent 5-Stage Fulfillment:<br/>Received -> Production -> QC -> Ready -> Released"]
+```
+
+---
+
+## 3. Finished Goods Inventory, Verified Sales Reports & Two-Panel Staff Monitoring
 
 ```mermaid
 flowchart LR
-    Action["Owner Action<br/>(Login / Register / Reset Password /<br/>Restore Backup / Reset Store Data / 2FA Update)"] --> Choose["Select Verification Channel"]
-    Choose --> Gmail["Registered Gmail Address"]
-    Choose --> Mobile["Philippine Mobile (+639XXXXXXXXX)<br/>Live +63 Format Validation"]
-    Gmail --> Issue["Issue Cryptographic 6-Digit OTP<br/>(5-Minute TTL, Single-Use)"]
-    Mobile --> Issue
-    Issue --> Input["Owner Enters 6-Digit Code"]
-    Input --> Check{"Code Matches &<br/>Not Expired?"}
-    Check -- "No (< 5 tries)" --> Retry["Show Remaining Attempts"] --> Input
-    Check -- "No (5 tries)" --> Expire["Invalidate Code — Request New OTP"] --> Choose
-    Check -- Yes --> Allow(["Grant Access / Execute Action"])
-```
-
----
-
-## 3. Custom Order POS, Automatic Payment Link, Payment Proofs & Receipt Flow
-
-```mermaid
-flowchart TD
-    NewOrd["Custom Orders & POS:<br/>Enter Team Name, +63 Mobile, Specs, Sizes & Discount"] --> PayMethod{"Initial Payment Method"}
-    PayMethod -- Cash --> HideRef["Hide Reference # Field"]
-    PayMethod -- "GCash / Bank / Maya" --> ShowRef["Show Reference # Field"]
-    HideRef --> ConfirmOrd["Confirmation Pop-Up:<br/>'Are you sure you want to place this order?'"]
-    ShowRef --> ConfirmOrd
-    ConfirmOrd -- Cancel --> NewOrd
-    ConfirmOrd -- Confirm --> SaveOrd["Save Custom Order & Record Initial Payment"]
-    SaveOrd --> AutoLink["Automatically Generate Unique Tokenized<br/>Payment Link (buyer.html?token=jm_...)"]
-
-    AutoLink --> ShareLink["Owner Copies & Shares Link with Customer"]
-    ShareLink --> BuyerPortal["Customer Opens Link (No Login)<br/>Uploads Receipt Screenshot & Ref #"]
-    BuyerPortal --> OwnerReview["Owner Reviews Proof in Payment Proofs<br/>(Confirmation Pop-Up)"]
-    OwnerReview -- Reject --> Reactivate["Re-activate Link & Notify Customer to Resubmit"] --> BuyerPortal
-    OwnerReview -- Approve --> Credit["Verify & Credit Payment to Order & Sales History"]
-
-    SaveOrd --> GenReceipt["Owner Clicks 'Generate Receipt'"]
-    Credit --> GenReceipt
-    GenReceipt --> PaidCheck{"Verified Paid >= Total Amount?"}
-    PaidCheck -- Yes --> ReceiptPaid["Official Receipt — Status: PAID<br/>(Print / Save .html / Copy Summary)"]
-    PaidCheck -- No --> ReceiptToPay["Official Receipt — Status: TO PAY<br/>(Displays Remaining Balance Due)"]
-```
-
----
-
-## 4. Editable 4-Step Order Fulfillment & Finished Goods Restocking Flow
-
-```mermaid
-flowchart TD
-    subgraph Fulfillment ["Editable 4-Step Order Fulfillment"]
-        S1["Step 1: Order Received<br/>(Verify Specs)"] -->|"Confirm Pop-Up"| S2["Step 2: Production<br/>(Design & Print Checklist)"]
-        S2 -->|"Confirm Pop-Up<br/>Stage Completed Custom"| S3["Step 3: Quality Inspection<br/>(Qty & QC Checklist)"]
-        S3 -->|"Confirm Pop-Up<br/>Fire Ready Alert"| S4["Step 4: Ready for Release"]
-        S4 --> BalCheck{"Order Status = PAID?"}
-        BalCheck -- No --> BlockRel["Block Release — Prompt Payment Verification"]
-        BalCheck -- Yes --> Rel["Released & Completed<br/>(Clear Pickup Staging)"]
-
-        EditBtn["Owner Clicks 'Edit Steps'"] --> EditModal["Edit Stage, Checkpoints, Notes & Reason"]
-        EditModal -->|"Confirm Pop-Up"| SaveEdit["Save Changes + Append to Modification History"]
+    subgraph Inventory ["Finished Goods & Verified Reports"]
+      Inv["Finished Goods Only<br/>(Raw Materials Excluded)"] --> InvAct{"Restock or Sale?"}
+      InvAct -- "Restock" --> Rst["Update Qty & inventory_movements"]
+      InvAct -- "Walk-In Sale" --> WSale["record_walk_in_stock_sale RPC<br/>Deduct Stock & Log sales_logbook"]
+      WSale --> Rep["Verified Sales Reports<br/>(Category Units Filter + 4-Sheet Excel .xlsx)"]
     end
 
-    subgraph Inventory ["Finished Goods Restocking (Modal Pop-Up)"]
-        InvPage["Finished Goods Page"] --> ClickRestock["Click '+ Restock Products'"]
-        ClickRestock --> RestockPop["Restock Products Pop-Up Modal"]
-        RestockPop --> Mode{"Add New or Restock Existing?"}
-        Mode -- "Add New" --> NewProd["Enter Name, Category, Specs, Size, Color, Qty, Price"]
-        Mode -- "Update Existing" --> ExistProd["Select Product & Enter Quantity to Stock"]
-        NewProd --> ConfStock["Confirmation Pop-Up"]
-        ExistProd --> ConfStock
-        ConfStock -- Confirm --> UpdateInv["Update Stock Qty, Status & Movement Ledger"]
-    end
-```
-
----
-
-## 5. Staff Attendance Monitoring & Graphical Sales Reports Flow
-
-```mermaid
-flowchart LR
-    subgraph Staff ["Staff Monitoring (Owner-Only, Attendance-First)"]
-        AddBtn["Click '+ Add Staff'"] --> StaffPop["Pop-Up Form:<br/>Name, Position, +63 Mobile, Shift, Status"]
-        StaffPop -->|"Confirm Pop-Up"| Dir["Save to Staff Directory<br/>(No Website Login for Staff)"]
-        Dir --> DailyAtt["Select Date & Mark Attendance<br/>(Present / Late / Half Day / Absent / On Leave + Time In/Out)"]
-        DailyAtt -->|"Confirm Pop-Up"| AttLog["Save to Attendance Records & Printable Report"]
-    end
-
-    subgraph Reports ["Sales Reports & Graphs"]
-        Filter["Select Reporting Period:<br/>Daily / Weekly / Monthly / Overall Trends / Custom"] --> Calc["Aggregate Verified Transactions"]
-        Calc --> Graphs["Render Responsive SVG Bar & Sales Trend Graphs"]
-        Graphs --> Export["Export CSV / Print PDF"]
-        Calc --> Backup["Backup & Recovery<br/>(OTP Verified for Restore / Reset)"]
+    subgraph Staff ["Two-Panel Staff Monitoring & Payroll"]
+      StTab{"Select Panel"} -- "Panel 1" --> P1["Quick-Jump Nav:<br/>Profiles | Daily Attendance | Overtime ₱100/hr | Log"]
+      P1 --> OtDec{"Approve or Discard OT?"}
+      OtDec -- "Approve" --> OtAdd["Immediately Add OT Pay (Hrs x ₱100)<br/>to Monthly Earned & Remaining Unpaid"]
+      OtDec -- "Discard" --> OtSub["Immediately Subtract OT Pay<br/>(Zero Double-Counting)"]
+      StTab -- "Panel 2" --> P2["Weekly Payroll Calculator<br/>Regular + Approved OT + Adjustments<br/>Cross-Month Attributed to period_end"]
+      P2 --> PayRpc["record_staff_salary_payment_v2 RPC<br/>Idempotent Partial/Full Payouts"]
     end
 ```
