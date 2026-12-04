@@ -1,0 +1,969 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>JM Maker Sportswear — Database Tables &amp; Connections Study Guide</title>
+    <style>
+      @page {
+        size: letter portrait;
+        margin: 0.55in 0.6in 0.55in 0.6in;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: #ffffff;
+        color: #1a1a1a;
+        font-family: Arial, Helvetica, sans-serif;
+        font-size: 9pt;
+        line-height: 1.38;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+
+      .doc-wrapper {
+        max-width: 7.3in;
+        margin: 0 auto;
+        padding: 14px 0;
+      }
+
+      @media print {
+        .doc-wrapper {
+          max-width: none;
+          padding: 0;
+        }
+        .no-print {
+          display: none !important;
+        }
+      }
+
+      .page-section {
+        page-break-after: always;
+        break-after: page;
+      }
+
+      .page-section:last-child {
+        page-break-after: auto;
+        break-after: auto;
+      }
+
+      .print-toolbar {
+        text-align: right;
+        margin-bottom: 10px;
+      }
+
+      .print-toolbar button {
+        padding: 6px 12px;
+        font-size: 9pt;
+        border: 1px solid #333333;
+        background: #ffffff;
+        color: #111111;
+        cursor: pointer;
+      }
+
+      /* Plain academic / technical header */
+      .doc-header {
+        border-bottom: 1.5px solid #222222;
+        padding-bottom: 7px;
+        margin-bottom: 10px;
+      }
+
+      .doc-title {
+        margin: 0;
+        font-size: 13.5pt;
+        font-weight: 700;
+        color: #111111;
+      }
+
+      .doc-subtitle {
+        margin: 3px 0 0;
+        font-size: 8.6pt;
+        color: #444444;
+      }
+
+      .section-heading {
+        margin: 0 0 6px;
+        font-size: 10.6pt;
+        font-weight: 700;
+        color: #111111;
+        border-bottom: 1px solid #bbbbbb;
+        padding-bottom: 3px;
+      }
+
+      .section-note {
+        margin: 0 0 8px;
+        font-size: 8.4pt;
+        color: #333333;
+      }
+
+      .sub-heading {
+        margin: 10px 0 4px;
+        font-size: 9.4pt;
+        font-weight: 700;
+        color: #111111;
+      }
+
+      /* Study entry box — clean, plain Word-like bordered structure */
+      .tbl-entry {
+        border: 1px solid #888888;
+        margin-bottom: 6px;
+        page-break-inside: avoid;
+        break-inside: avoid;
+      }
+
+      .tbl-head {
+        background: #f2f2f2;
+        border-bottom: 1px solid #888888;
+        padding: 3.5px 8px;
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 8px;
+      }
+
+      .tbl-name {
+        font-size: 9pt;
+        font-weight: 700;
+        color: #111111;
+      }
+
+      .tbl-meta {
+        font-size: 7.6pt;
+        color: #444444;
+      }
+
+      .tbl-body {
+        padding: 4px 8px 5px;
+        font-size: 8.1pt;
+        line-height: 1.34;
+      }
+
+      .tbl-body p {
+        margin: 0 0 2.5px;
+      }
+
+      .tbl-body p:last-child {
+        margin-bottom: 0;
+      }
+
+      .lbl {
+        font-weight: 700;
+        color: #111111;
+      }
+
+      /* Plain Word-style tables */
+      table.plain-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 8pt;
+        margin-top: 5px;
+        margin-bottom: 10px;
+      }
+
+      table.plain-table th,
+      table.plain-table td {
+        border: 1px solid #888888;
+        padding: 4px 6px;
+        text-align: left;
+        vertical-align: top;
+      }
+
+      table.plain-table th {
+        background: #f2f2f2;
+        font-weight: 700;
+        color: #111111;
+      }
+
+      code {
+        font-family: Consolas, "Courier New", monospace;
+        font-size: 7.6pt;
+        color: #111111;
+      }
+
+      .diagram-frame {
+        border: 1px solid #cccccc;
+        padding: 6px;
+        margin: 6px 0 8px;
+        background: #ffffff;
+      }
+
+      .diagram-frame svg {
+        display: block;
+        width: 100%;
+        height: auto;
+      }
+
+      .caption {
+        margin: 4px 0 0;
+        font-size: 8pt;
+        color: #444444;
+        text-align: center;
+      }
+
+      .trace-box {
+        border: 1px solid #888888;
+        padding: 6px 8px;
+        margin-bottom: 7px;
+        font-size: 8.1pt;
+        line-height: 1.38;
+      }
+
+      .trace-title {
+        font-weight: 700;
+        margin: 0 0 3px;
+        font-size: 8.5pt;
+        color: #111111;
+      }
+
+      .trace-steps {
+        margin: 0;
+        padding-left: 16px;
+      }
+
+      .trace-steps li {
+        margin-bottom: 2px;
+      }
+
+      .page-footer {
+        margin-top: 8px;
+        padding-top: 4px;
+        border-top: 1px solid #dddddd;
+        display: flex;
+        justify-content: space-between;
+        font-size: 7.5pt;
+        color: #555555;
+      }
+
+      /* SVG Typography */
+      svg text {
+        font-family: Arial, Helvetica, sans-serif;
+        fill: #111111;
+      }
+      .n-title {
+        font-size: 9px;
+        font-weight: 700;
+      }
+      .n-sub {
+        font-size: 7.8px;
+        fill: #333333;
+      }
+      .edge-lbl {
+        font-size: 7.4px;
+        font-weight: 700;
+        fill: #222222;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="doc-wrapper">
+      <div class="print-toolbar no-print">
+        <button type="button" onclick="window.print()">Print / Save as PDF</button>
+      </div>
+
+      <!-- ================================================================== -->
+      <!-- PAGE 1: OVERVIEW, KEY TERMS & 22-TABLE CONNECTION MAP              -->
+      <!-- ================================================================== -->
+      <section class="page-section">
+        <header class="doc-header">
+          <h1 class="doc-title">JM Maker Sportswear — Database Tables &amp; Connections Study Guide</h1>
+          <p class="doc-subtitle">
+            Supabase PostgreSQL Reference Manual &bull; All 22 Normalized Tables, 52 Foreign Key Links, 3 Views &amp; Module Walkthroughs
+          </p>
+        </header>
+
+        <h2 class="section-heading">1. Quick Study Guide: How the Database Is Organized</h2>
+        <p class="section-note">
+          The JM Maker POS and Business Management System uses <strong>22 normalized PostgreSQL tables</strong> (all with Row Level Security enabled) and <strong>3 reporting views</strong>. Almost every business table connects back to <code>owner_profiles</code> through <code>owner_id</code> so each store owner's records stay strictly isolated, while server-only security tables protect 6-digit Gmail OTP login and rate limiting.
+        </p>
+
+        <table class="plain-table">
+          <thead>
+            <tr>
+              <th style="width: 24%;">Term / Symbol</th>
+              <th style="width: 76%;">What It Means When Studying Table Connections</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>PK (Primary Key)</strong></td>
+              <td>Unique ID for every row in a table (usually UUID <code>id</code>, or <code>order_id</code> in 1:1 checklists).</td>
+            </tr>
+            <tr>
+              <td><strong>FK (Foreign Key)</strong></td>
+              <td>A column that points to another table's PK to link related records and prevent orphaned/invalid IDs.</td>
+            </tr>
+            <tr>
+              <td><strong>1:1 vs. 1:N vs. 0..1:N</strong></td>
+              <td><code>1:1</code> = one exact matching row (e.g., 1 order has 1 checklist); <code>1:N</code> = one parent has many children (e.g., 1 order has many XS–XXL sizes); <code>0..1:N</code> = optional link (e.g., a walk-in sale has no <code>order_id</code>).</td>
+            </tr>
+            <tr>
+              <td><strong>ON DELETE Rules</strong></td>
+              <td><code>CASCADE</code> deletes dependent child rows automatically; <code>SET NULL</code> keeps historical rows (like <code>sales_logbook</code> or <code>audit_logs</code>) while clearing the deleted reference; <code>RESTRICT</code> blocks deleting a link that already has submitted payment proofs.</td>
+            </tr>
+            <tr>
+              <td><strong>RLS (Row Level Security)</strong></td>
+              <td>Database-enforced access control on all 22 tables. Operational tables enforce <code>owner_id = auth.uid()</code>; security tables (<code>auth_*</code>) allow only <code>service_role</code> / server RPCs.</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <h2 class="section-heading" style="margin-top: 8px;">2. Visual Map of All 22 Tables &amp; Cross-Module Connections</h2>
+        <div class="diagram-frame">
+          <svg viewBox="0 0 700 440" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#222222" />
+              </marker>
+            </defs>
+
+            <!-- Top Anchor: auth.users -> owner_profiles -->
+            <rect x="44" y="10" width="154" height="44" fill="#f5f5f5" stroke="#222222" stroke-width="1.2" />
+            <text x="121" y="27" text-anchor="middle" class="n-title">Supabase auth.users</text>
+            <text x="121" y="41" text-anchor="middle" class="n-sub">Managed Auth Credentials &amp; JWTs</text>
+
+            <line x1="198" y1="32" x2="248" y2="32" stroke="#222" stroke-width="1.2" marker-end="url(#ar)" />
+            <text x="223" y="26" text-anchor="middle" class="edge-lbl">1:1 PK/FK</text>
+
+            <rect x="250" y="10" width="214" height="44" fill="#ffffff" stroke="#222222" stroke-width="1.5" />
+            <text x="357" y="27" text-anchor="middle" class="n-title">1. owner_profiles (Root Owner)</text>
+            <text x="357" y="41" text-anchor="middle" class="n-sub">All operational tables link via owner_id</text>
+
+            <line x1="464" y1="32" x2="500" y2="32" stroke="#222" stroke-width="1.2" marker-end="url(#ar)" />
+            <text x="482" y="26" text-anchor="middle" class="edge-lbl">1:N</text>
+
+            <rect x="502" y="10" width="184" height="44" fill="#ffffff" stroke="#222222" stroke-width="1.1" />
+            <text x="594" y="26" text-anchor="middle" class="n-title">2. owner_verification_methods</text>
+            <text x="594" y="39" text-anchor="middle" class="n-sub">Max 3 Emails + 3 PH Phones (OTP)</text>
+
+            <!-- Server-Only Security Bar -->
+            <rect x="14" y="68" width="672" height="46" fill="#f9f9f9" stroke="#222222" stroke-width="1.1" stroke-dasharray="4,2" />
+            <text x="350" y="83" text-anchor="middle" class="n-title">Server-Only Auth &amp; Security Tables (Accessed via auth-otp Edge Function &amp; Hardened RPCs)</text>
+            <text x="126" y="101" text-anchor="middle" class="n-sub">3. auth_email_otp_challenges (6-Digit Hash)</text>
+            <text x="350" y="101" text-anchor="middle" class="n-sub">4. auth_rate_limits (30m Cooldown + 1-30m Lockout)</text>
+            <text x="574" y="101" text-anchor="middle" class="n-sub">5. auth_handoff_requests (Cross-Device)</text>
+
+            <!-- Domain B: Customers & Orders (Left Column) -->
+            <rect x="14" y="130" width="212" height="196" fill="#ffffff" stroke="#222222" stroke-width="1.2" />
+            <rect x="14" y="130" width="212" height="22" fill="#f2f2f2" stroke="#222222" stroke-width="1.2" />
+            <text x="120" y="144" text-anchor="middle" class="n-title">B. Customers &amp; Orders (4)</text>
+
+            <rect x="26" y="160" width="188" height="28" fill="#ffffff" stroke="#444" stroke-width="1" />
+            <text x="120" y="177" text-anchor="middle" class="n-title">6. customers</text>
+
+            <line x1="120" y1="188" x2="120" y2="204" stroke="#222" stroke-width="1.1" marker-end="url(#ar)" />
+            <text x="146" y="199" class="edge-lbl">0..1:N</text>
+
+            <rect x="26" y="206" width="188" height="34" fill="#ffffff" stroke="#222" stroke-width="1.3" />
+            <text x="120" y="220" text-anchor="middle" class="n-title">7. custom_orders</text>
+            <text x="120" y="232" text-anchor="middle" class="n-sub">Central order hub (+team_name)</text>
+
+            <line x1="72" y1="240" x2="72" y2="262" stroke="#222" stroke-width="1.1" marker-end="url(#ar)" />
+            <line x1="168" y1="240" x2="168" y2="262" stroke="#222" stroke-width="1.1" marker-end="url(#ar)" />
+            <text x="52" y="254" class="edge-lbl">1:N</text>
+            <text x="176" y="254" class="edge-lbl">1:1</text>
+
+            <rect x="22" y="264" width="96" height="50" fill="#ffffff" stroke="#444" stroke-width="1" />
+            <text x="70" y="282" text-anchor="middle" class="n-title">8. order_size</text>
+            <text x="70" y="293" text-anchor="middle" class="n-title">_items</text>
+            <text x="70" y="305" text-anchor="middle" class="n-sub">XS–XXL qty</text>
+
+            <rect x="124" y="264" width="94" height="50" fill="#ffffff" stroke="#444" stroke-width="1" />
+            <text x="171" y="282" text-anchor="middle" class="n-title">9. order_fulfill-</text>
+            <text x="171" y="293" text-anchor="middle" class="n-title">ment_checklists</text>
+            <text x="171" y="305" text-anchor="middle" class="n-sub">5 checkpoints</text>
+
+            <!-- Domain C: Inventory, Payments & Sales (Center Column) -->
+            <rect x="242" y="130" width="216" height="196" fill="#ffffff" stroke="#222222" stroke-width="1.2" />
+            <rect x="242" y="130" width="216" height="22" fill="#f2f2f2" stroke="#222222" stroke-width="1.2" />
+            <text x="350" y="144" text-anchor="middle" class="n-title">C. Inventory, Payments &amp; Sales (5)</text>
+
+            <rect x="252" y="160" width="94" height="44" fill="#ffffff" stroke="#444" stroke-width="1" />
+            <text x="299" y="177" text-anchor="middle" class="n-title">10. inventory</text>
+            <text x="299" y="188" text-anchor="middle" class="n-title">_items</text>
+            <text x="299" y="199" text-anchor="middle" class="n-sub">Finished goods</text>
+
+            <rect x="356" y="160" width="94" height="44" fill="#ffffff" stroke="#444" stroke-width="1" />
+            <text x="403" y="177" text-anchor="middle" class="n-title">11. inventory</text>
+            <text x="403" y="188" text-anchor="middle" class="n-title">_movements</text>
+            <text x="403" y="199" text-anchor="middle" class="n-sub">Stock audit log</text>
+
+            <line x1="346" y1="182" x2="354" y2="182" stroke="#222" stroke-width="1.1" marker-end="url(#ar)" />
+
+            <rect x="252" y="216" width="94" height="44" fill="#ffffff" stroke="#444" stroke-width="1" />
+            <text x="299" y="232" text-anchor="middle" class="n-title">12. payment_</text>
+            <text x="299" y="243" text-anchor="middle" class="n-title">verif_links</text>
+            <text x="299" y="254" text-anchor="middle" class="n-sub">Buyer URL token</text>
+
+            <rect x="356" y="216" width="94" height="44" fill="#ffffff" stroke="#444" stroke-width="1" />
+            <text x="403" y="232" text-anchor="middle" class="n-title">13. payment_</text>
+            <text x="403" y="243" text-anchor="middle" class="n-title">proof_subm.</text>
+            <text x="403" y="254" text-anchor="middle" class="n-sub">Buyer receipts</text>
+
+            <line x1="346" y1="238" x2="354" y2="238" stroke="#222" stroke-width="1.1" marker-end="url(#ar)" />
+
+            <rect x="252" y="276" width="198" height="38" fill="#ffffff" stroke="#222" stroke-width="1.3" />
+            <text x="351" y="292" text-anchor="middle" class="n-title">14. sales_logbook (Master Ledger)</text>
+            <text x="351" y="305" text-anchor="middle" class="n-sub">Links Order, Customer, Stock &amp; Proof</text>
+
+            <line x1="299" y1="204" x2="299" y2="213" stroke="#222" stroke-width="0" />
+            <line x1="403" y1="260" x2="403" y2="274" stroke="#222" stroke-width="1.1" marker-end="url(#ar)" />
+
+            <!-- Arrows from Orders to Domain C -->
+            <line x1="226" y1="224" x2="250" y2="234" stroke="#222" stroke-width="1.1" marker-end="url(#ar)" />
+            <line x1="226" y1="294" x2="250" y2="294" stroke="#222" stroke-width="1.1" marker-end="url(#ar)" />
+
+            <!-- Domain D: Staff & Payroll (Right Column) -->
+            <rect x="474" y="130" width="212" height="196" fill="#ffffff" stroke="#222222" stroke-width="1.2" />
+            <rect x="474" y="130" width="212" height="22" fill="#f2f2f2" stroke="#222222" stroke-width="1.2" />
+            <text x="580" y="144" text-anchor="middle" class="n-title">D. Staff &amp; Payroll (6)</text>
+
+            <rect x="486" y="160" width="188" height="28" fill="#ffffff" stroke="#222" stroke-width="1.3" />
+            <text x="580" y="177" text-anchor="middle" class="n-title">15. staff_members</text>
+
+            <line x1="532" y1="188" x2="532" y2="206" stroke="#222" stroke-width="1.1" marker-end="url(#ar)" />
+            <line x1="628" y1="188" x2="628" y2="206" stroke="#222" stroke-width="1.1" marker-end="url(#ar)" />
+
+            <rect x="484" y="208" width="92" height="44" fill="#ffffff" stroke="#444" stroke-width="1" />
+            <text x="530" y="224" text-anchor="middle" class="n-title">16. staff_</text>
+            <text x="530" y="235" text-anchor="middle" class="n-title">attendance</text>
+            <text x="530" y="246" text-anchor="middle" class="n-sub">Daily logs</text>
+
+            <rect x="584" y="208" width="92" height="44" fill="#ffffff" stroke="#444" stroke-width="1" />
+            <text x="630" y="224" text-anchor="middle" class="n-title">17. staff_over-</text>
+            <text x="630" y="235" text-anchor="middle" class="n-title">time_records</text>
+            <text x="630" y="246" text-anchor="middle" class="n-sub">&#8369;100/hr OT</text>
+
+            <line x1="576" y1="230" x2="582" y2="230" stroke="#222" stroke-width="1" marker-end="url(#ar)" />
+            <line x1="630" y1="252" x2="630" y2="266" stroke="#222" stroke-width="1.1" marker-end="url(#ar)" />
+
+            <rect x="484" y="268" width="92" height="46" fill="#ffffff" stroke="#444" stroke-width="1" />
+            <text x="530" y="284" text-anchor="middle" class="n-title">18. staff_salary</text>
+            <text x="530" y="295" text-anchor="middle" class="n-title">_records</text>
+            <text x="530" y="306" text-anchor="middle" class="n-sub">Weekly payroll</text>
+
+            <rect x="584" y="268" width="92" height="46" fill="#ffffff" stroke="#444" stroke-width="1" />
+            <text x="630" y="284" text-anchor="middle" class="n-title">19. salary_pay</text>
+            <text x="630" y="295" text-anchor="middle" class="n-title">20. staff_tasks</text>
+            <text x="630" y="306" text-anchor="middle" class="n-sub">Payouts &amp; tasks</text>
+
+            <line x1="576" y1="291" x2="582" y2="291" stroke="#222" stroke-width="1.1" marker-end="url(#ar)" />
+
+            <!-- Bottom Domain E: Notifications, Audit & Views -->
+            <rect x="14" y="346" width="672" height="82" fill="#f9f9f9" stroke="#222222" stroke-width="1.2" />
+            <rect x="14" y="346" width="672" height="20" fill="#f2f2f2" stroke="#222222" stroke-width="1.2" />
+            <text x="350" y="359" text-anchor="middle" class="n-title">E. Cross-Cutting Alerts, Immutable Audit Log &amp; Dynamic Reporting Views (2 Tables + 3 Views)</text>
+            <text x="350" y="381" text-anchor="middle" class="n-sub"><tspan font-weight="700">21. notifications</tspan> (links to custom_orders, inventory_items &amp; payment_proof_submissions)  &#8226;  <tspan font-weight="700">22. audit_logs</tspan> (links to orders, staff &amp; tasks; immutable)</text>
+            <text x="350" y="399" text-anchor="middle" class="n-sub"><tspan font-weight="700">Reporting Views (security_invoker = true):</tspan> V1. v_monthly_sales_summary (reads sales_logbook)  |  V2. v_staff_monthly_salary_summary (reads staff_salary_records)</text>
+            <text x="350" y="414" text-anchor="middle" class="n-sub">V3. v_staff_performance_summary (joins staff_members, staff_tasks, custom_orders &amp; audit_logs)</text>
+
+            <!-- Vertical lines to Domain E -->
+            <line x1="120" y1="326" x2="120" y2="344" stroke="#222" stroke-width="1.1" marker-end="url(#ar)" />
+            <line x1="350" y1="326" x2="350" y2="344" stroke="#222" stroke-width="1.1" marker-end="url(#ar)" />
+            <line x1="580" y1="326" x2="580" y2="344" stroke="#222" stroke-width="1.1" marker-end="url(#ar)" />
+          </svg>
+          <p class="caption">Figure 1. High-Level Connection Map of All 22 PostgreSQL Tables and 3 Reporting Views.</p>
+        </div>
+
+        <footer class="page-footer">
+          <span>JM Maker Sportswear — Database Tables &amp; Connections Study Guide</span>
+          <span>Page 1 of 7</span>
+        </footer>
+      </section>
+
+      <!-- ================================================================== -->
+      <!-- PAGE 2: GROUP A — AUTHENTICATION & SECURITY (TABLES 1–5)           -->
+      <!-- ================================================================== -->
+      <section class="page-section">
+        <h2 class="section-heading">Group A: Authentication, 6-Digit Gmail OTP &amp; Account Security (Tables 1–5)</h2>
+        <p class="section-note">
+          These five tables store the owner's account identity, secondary recovery contacts, hashed 6-digit SMTP login/reset codes, anti-brute-force rate limits, and cross-device handoff records.
+        </p>
+
+        <div class="tbl-entry">
+          <div class="tbl-head">
+            <span class="tbl-name">1. <code>owner_profiles</code></span>
+            <span class="tbl-meta">21 Columns &bull; PK: <code>id</code> &bull; RLS: Owner-Only</span>
+          </div>
+          <div class="tbl-body">
+            <p><span class="lbl">Function:</span> Stores the shop owner's profile, primary Gmail address, Philippine mobile number, 2FA preferences, store payment link, avatar appearance, UI theme, and last backup timestamp.</p>
+            <p><span class="lbl">Connects To (Parent FK):</span> <code>id -&gt; auth.users(id)</code> [1:1, <code>ON DELETE CASCADE</code>] — directly mirrors the Supabase Auth user account.</p>
+            <p><span class="lbl">Connected From (Children):</span> Root parent for <strong>16 operational tables</strong> via <code>owner_id -&gt; owner_profiles(id) ON DELETE CASCADE</code> (orders, customers, inventory, proofs, sales, staff, attendance, overtime, payroll, tasks, notifications, audit logs, verification methods), plus <code>verified_by_id</code> on payment proofs and <code>approved_by_id</code> on overtime.</p>
+            <p><span class="lbl">Used By:</span> Login page, Topbar Avatar / Profile Settings modal, and every dashboard query (for RLS scoping).</p>
+          </div>
+        </div>
+
+        <div class="tbl-entry">
+          <div class="tbl-head">
+            <span class="tbl-name">2. <code>owner_verification_methods</code></span>
+            <span class="tbl-meta">17 Columns &bull; PK: <code>id</code> &bull; RLS: Owner-Only</span>
+          </div>
+          <div class="tbl-body">
+            <p><span class="lbl">Function:</span> Manages extra recovery and verification contacts under Account Security. A database trigger enforces a strict maximum of <strong>3 email addresses</strong> and <strong>3 Philippine mobile numbers</strong> per owner and blocks deleting the last verified method.</p>
+            <p><span class="lbl">Key Columns:</span> <code>method_type</code> (<code>email | phone</code>), <code>contact_value</code>, <code>is_verified</code>, <code>is_primary</code>, <code>verification_code_hash</code> (SHA-256), <code>verification_expires_at</code> (5 min), <code>last_sent_at</code> (30-min resend cooldown), <code>verification_attempts</code> (max 5).</p>
+            <p><span class="lbl">Connects To:</span> <code>owner_id -&gt; owner_profiles(id)</code> [N:1, <code>ON DELETE CASCADE</code>].</p>
+            <p><span class="lbl">Used By:</span> Profile Modal &rarr; Account Security tab, <code>auth-otp</code> Edge Function (<code>send_method_otp</code>), and verification method RPCs.</p>
+          </div>
+        </div>
+
+        <div class="tbl-entry">
+          <div class="tbl-head">
+            <span class="tbl-name">3. <code>auth_email_otp_challenges</code></span>
+            <span class="tbl-meta">13 Columns &bull; PK: <code>id</code> &bull; RLS: Server-Only (<code>service_role</code>)</span>
+          </div>
+          <div class="tbl-body">
+            <p><span class="lbl">Function:</span> Stores active and historical <strong>6-digit Gmail SMTP verification codes</strong> for passwordless owner sign-in and password reset. Plaintext codes are <em>never</em> saved—only a per-challenge random salt and salted SHA-256 hash.</p>
+            <p><span class="lbl">Key Columns:</span> <code>email_hash</code>, <code>user_id</code>, <code>purpose</code> (<code>login_otp | password_reset_otp</code>), <code>otp_salt</code>, <code>otp_hash</code>, <code>expires_at</code> (5 min), <code>failed_attempts</code> (max 5), <code>consumed_at</code> (single-use lock), <code>delivery_status</code> (<code>pending | sent | failed</code>).</p>
+            <p><span class="lbl">Connections:</span> Logical link via <code>user_id</code> to <code>auth.users(id)</code>. Locked down with <code>REVOKE ALL FROM PUBLIC, anon, authenticated</code> so browsers cannot read or tamper with OTP rows.</p>
+            <p><span class="lbl">Used By:</span> Supabase Edge Function <code>auth-otp</code> (<code>send_login_otp</code>, <code>verify_login_otp</code>, <code>send_recovery_otp</code>, <code>verify_recovery_otp</code>).</p>
+          </div>
+        </div>
+
+        <div class="tbl-entry">
+          <div class="tbl-head">
+            <span class="tbl-name">4. <code>auth_rate_limits</code></span>
+            <span class="tbl-meta">11 Columns &bull; PK: <code>id</code> &bull; RLS: Server-Only</span>
+          </div>
+          <div class="tbl-body">
+            <p><span class="lbl">Function:</span> Enforces server-side abuse protection across refreshes and devices while keeping two controls completely separate: (1) <strong>30-minute resend cooldown</strong> (<code>resend_available_at</code>, set only after confirmed SMTP delivery) and (2) <strong>progressive lockout</strong> (<code>locked_until</code>: 5 fails = 1m, 8 = 5m, 11 = 10m, 14 = 15m, 17+ = 30m cap; resets on login).</p>
+            <p><span class="lbl">Key Columns:</span> <code>identifier_hash</code> (hashed email), <code>scope</code> (<code>signin | verify_attempt | resend:*</code>), <code>failed_attempts</code>, <code>lockout_level</code>, <code>locked_until</code>, <code>resend_available_at</code>.</p>
+            <p><span class="lbl">Connections:</span> Standalone security table keyed uniquely by <code>(identifier_hash, scope)</code>; accessed exclusively via <code>get_auth_limit_status</code>, <code>record_verification_send_success</code>, and <code>record_auth_attempt_outcome</code>.</p>
+            <p><span class="lbl">Used By:</span> Login page (both Email OTP and Password tabs), Forgot Password modal, and <code>auth-otp</code> Edge Function.</p>
+          </div>
+        </div>
+
+        <div class="tbl-entry">
+          <div class="tbl-head">
+            <span class="tbl-name">5. <code>auth_handoff_requests</code></span>
+            <span class="tbl-meta">13 Columns &bull; PK: <code>id</code> &bull; RLS: Server-Only</span>
+          </div>
+          <div class="tbl-body">
+            <p><span class="lbl">Function:</span> Supports secure cross-device session handoff state if an owner approves a login verification from a mobile browser while signing in on a PC, storing hashed device nonces and single-use pairing codes with short expiry.</p>
+            <p><span class="lbl">Key Columns:</span> <code>email_hash</code>, <code>device_nonce_hash</code>, <code>status</code> (<code>pending | approved | claimed | cancelled | expired</code>), <code>pairing_code_hash</code>, <code>expires_at</code>, <code>consumed_at</code>.</p>
+            <p><span class="lbl">Connections:</span> Standalone server-managed security table accessed only through hardened handoff RPCs (<code>create_auth_handoff_request</code>, <code>approve_auth_handoff_from_device</code>, <code>claim_auth_handoff_on_origin</code>).</p>
+            <p><span class="lbl">Used By:</span> Cross-device authentication compatibility layer (complements the primary 6-digit Gmail OTP flow).</p>
+          </div>
+        </div>
+
+        <footer class="page-footer">
+          <span>JM Maker Sportswear — Database Tables &amp; Connections Study Guide</span>
+          <span>Page 2 of 7</span>
+        </footer>
+      </section>
+
+      <!-- ================================================================== -->
+      <!-- PAGE 3: GROUP B — CUSTOMERS, CUSTOM ORDERS & FULFILLMENT (6–9)     -->
+      <!-- ================================================================== -->
+      <section class="page-section">
+        <h2 class="section-heading">Group B: Customers, Custom Orders &amp; Fulfillment (Tables 6–9)</h2>
+        <p class="section-note">
+          These four tables form the core custom sportswear Point-of-Sale (POS) workflow—storing reusable customer profiles, jersey order specifications, normalized XS–XXL size counts, and 5-stage production checklists.
+        </p>
+
+        <div class="tbl-entry">
+          <div class="tbl-head">
+            <span class="tbl-name">6. <code>customers</code></span>
+            <span class="tbl-meta">10 Columns &bull; PK: <code>id</code> &bull; RLS: Owner-Only</span>
+          </div>
+          <div class="tbl-body">
+            <p><span class="lbl">Function:</span> Reusable customer directory that stores each client's full name, Philippine mobile number, optional email, and team/organization name so repeat clients are reused automatically instead of creating duplicate customer rows.</p>
+            <p><span class="lbl">Key Columns:</span> <code>customer_code</code> (unique per owner), <code>full_name</code>, <code>contact_number</code> (<code>+63</code> format), <code>email</code>, <code>organization</code>, <code>notes</code>.</p>
+            <p><span class="lbl">Connects To (Parent FK):</span> <code>owner_id -&gt; owner_profiles(id)</code> [N:1, <code>CASCADE</code>].</p>
+            <p><span class="lbl">Connected From (Children):</span> <code>custom_orders.customer_id</code> [0..1:N, <code>SET NULL</code>] and <code>sales_logbook.customer_id</code> [0..1:N, <code>SET NULL</code>] — deleting a customer preserves historical orders and sales entries.</p>
+            <p><span class="lbl">Used By:</span> Custom Orders &amp; POS (auto-match or create on order submit), Receipts, and Sales History.</p>
+          </div>
+        </div>
+
+        <div class="tbl-entry">
+          <div class="tbl-head">
+            <span class="tbl-name">7. <code>custom_orders</code></span>
+            <span class="tbl-meta">29 Columns &bull; PK: <code>id</code> &bull; RLS: Owner-Only</span>
+          </div>
+          <div class="tbl-body">
+            <p><span class="lbl">Function:</span> Central hub of the POS system. Stores every custom jersey order: customer full name (<code>client_name</code>), separate optional team name (<code>team_name</code>), contact, apparel package, colorway, printing method, design specs, template mockup URL, unit price, total quantity, discount, net total, verified amount paid, remaining balance, live payment status (<code>PAID | PARTIALLY PAID | TO PAY</code>), fulfillment stage, and fulfillment edit history JSONB.</p>
+            <p><span class="lbl">Connects To (Parent FKs):</span> <code>owner_id -&gt; owner_profiles(id)</code> [<code>CASCADE</code>]; <code>customer_id -&gt; customers(id)</code> [0..1:N, <code>SET NULL</code>]; <code>assigned_staff_id -&gt; staff_members(id)</code> [0..1:N, <code>SET NULL</code>].</p>
+            <p><span class="lbl">Connected From (Children — 10 Tables!):</span>
+              <code>order_size_items</code> [1:N, <code>CASCADE</code>],
+              <code>order_fulfillment_checklists</code> [1:1, <code>CASCADE</code>],
+              <code>inventory_items.linked_order_id</code> [0..1:0..1, <code>CASCADE</code>],
+              <code>inventory_movements.related_order_id</code> [0..1:N, <code>SET NULL</code>],
+              <code>payment_verification_links</code> [0..1:N, <code>SET NULL</code>],
+              <code>payment_proof_submissions</code> [0..1:N, <code>SET NULL</code>],
+              <code>sales_logbook</code> [0..1:N, <code>SET NULL</code>],
+              <code>staff_tasks</code> [0..1:N, <code>SET NULL</code>],
+              <code>notifications</code> [0..1:N, <code>SET NULL</code>],
+              <code>audit_logs</code> [0..1:N, <code>SET NULL</code>].
+            </p>
+            <p><span class="lbl">Used By:</span> Custom Orders &amp; POS, Order Fulfillment, Payment Proofs, Portrait Official Receipt, Sales Reports, and Dashboard.</p>
+          </div>
+        </div>
+
+        <div class="tbl-entry">
+          <div class="tbl-head">
+            <span class="tbl-name">8. <code>order_size_items</code></span>
+            <span class="tbl-meta">8 Columns &bull; PK: <code>id</code> &bull; RLS: Owner-Only</span>
+          </div>
+          <div class="tbl-body">
+            <p><span class="lbl">Function:</span> Normalized child table storing the exact piece count for each apparel size (<code>XS</code>, <code>S</code>, <code>M</code>, <code>L</code>, <code>XL</code>, <code>XXL</code>) in a custom order. Storing sizes in rows instead of a single text blob enforces 1NF/3NF normalization and prevents math errors. Uniform package pricing sets <code>surcharge_per_piece = 0</code>.</p>
+            <p><span class="lbl">Key Columns &amp; Constraints:</span> <code>order_id</code>, <code>size_code</code>, <code>quantity</code> (&ge; 0), <code>surcharge_per_piece</code>, plus <code>UNIQUE(order_id, size_code)</code> so no size is duplicated on the same order.</p>
+            <p><span class="lbl">Connects To (Parent FKs):</span> <code>order_id -&gt; custom_orders(id)</code> [N:1, <code>CASCADE</code>]; <code>owner_id -&gt; owner_profiles(id)</code> [<code>CASCADE</code>].</p>
+            <p><span class="lbl">Used By:</span> Custom Orders &amp; POS size grid, Order Fulfillment summary, and Portrait Official Receipt size breakdown.</p>
+          </div>
+        </div>
+
+        <div class="tbl-entry">
+          <div class="tbl-head">
+            <span class="tbl-name">9. <code>order_fulfillment_checklists</code></span>
+            <span class="tbl-meta">8 Columns &bull; PK/FK: <code>order_id</code> &bull; RLS: Owner-Only</span>
+          </div>
+          <div class="tbl-body">
+            <p><span class="lbl">Function:</span> Tracks the five independent production quality checkpoints for each custom order separately from payment status so an order's physical progress (<code>Received &rarr; In Production &rarr; Quality Check &rarr; Ready for Pickup &rarr; Released</code>) stays clear and auditable.</p>
+            <p><span class="lbl">Key Columns:</span> <code>order_id</code> (both PK and FK, guaranteeing strict 1:1), <code>order_reviewed</code>, <code>design_prepared</code>, <code>items_produced</code>, <code>quantities_verified</code>, <code>quality_checked</code> (booleans).</p>
+            <p><span class="lbl">Connects To (Parent FKs):</span> <code>order_id -&gt; custom_orders(id)</code> [1:1, <code>CASCADE</code>]; <code>owner_id -&gt; owner_profiles(id)</code> [<code>CASCADE</code>].</p>
+            <p><span class="lbl">Used By:</span> Order Fulfillment module (checklist toggles, stage progression, and Edit Steps modal).</p>
+          </div>
+        </div>
+
+        <footer class="page-footer">
+          <span>JM Maker Sportswear — Database Tables &amp; Connections Study Guide</span>
+          <span>Page 3 of 7</span>
+        </footer>
+      </section>
+
+      <!-- ================================================================== -->
+      <!-- PAGE 4: GROUP C — INVENTORY, PAYMENTS & VERIFIED SALES (10–14)     -->
+      <!-- ================================================================== -->
+      <section class="page-section">
+        <h2 class="section-heading">Group C: Finished Goods Inventory, Payments &amp; Verified Sales (Tables 10–14)</h2>
+        <p class="section-note">
+          These five tables manage finished apparel stock (strictly excluding raw fabric/ink), tokenized no-login buyer receipt uploads, owner payment verification, and the master verified sales financial ledger.
+        </p>
+
+        <div class="tbl-entry">
+          <div class="tbl-head">
+            <span class="tbl-name">10. <code>inventory_items</code></span>
+            <span class="tbl-meta">17 Columns &bull; PK: <code>id</code> &bull; RLS: Owner-Only</span>
+          </div>
+          <div class="tbl-body">
+            <p><span class="lbl">Function:</span> Tracks ready-to-sell finished sportswear (<code>Stock Apparel</code>) and completed custom sets staged for customer pickup (<code>Completed Custom</code>). Raw production materials are intentionally excluded by capstone scope.</p>
+            <p><span class="lbl">Key Columns:</span> <code>sku_code</code>, <code>item_name</code>, <code>category</code>, <code>qty</code>, <code>unit_price</code>, <code>low_stock_threshold</code>, <code>status</code> (<code>In Stock | Low Stock | Out of Stock</code>), <code>linked_order_id</code>.</p>
+            <p><span class="lbl">Connects To (Parent FKs):</span> <code>owner_id -&gt; owner_profiles(id)</code> [<code>CASCADE</code>]; <code>linked_order_id -&gt; custom_orders(id)</code> [0..1:0..1, <code>CASCADE</code>] for completed custom pickup staging.</p>
+            <p><span class="lbl">Connected From (Children):</span> <code>inventory_movements</code> [0..1:N, <code>SET NULL</code>], <code>sales_logbook</code> [0..1:N, <code>SET NULL</code>], <code>staff_tasks</code> [0..1:N, <code>SET NULL</code>], <code>notifications</code> [0..1:N, <code>SET NULL</code>].</p>
+            <p><span class="lbl">Used By:</span> Finished Goods Inventory module, POS Finished Goods walk-in sale tab, and Dashboard stock monitor.</p>
+          </div>
+        </div>
+
+        <div class="tbl-entry">
+          <div class="tbl-head">
+            <span class="tbl-name">11. <code>inventory_movements</code></span>
+            <span class="tbl-meta">14 Columns &bull; PK: <code>id</code> &bull; RLS: Owner-Only</span>
+          </div>
+          <div class="tbl-body">
+            <p><span class="lbl">Function:</span> Append-only stock ledger recording every quantity increase or decrease (restocks, manual adjustments, walk-in sales, and completed custom order releases) with before/after counts so stock changes are always explainable.</p>
+            <p><span class="lbl">Key Columns:</span> <code>movement_code</code>, <code>movement_type</code>, <code>qty_change</code>, <code>previous_qty</code>, <code>new_qty</code>, <code>reference_code</code>, <code>reason</code>, <code>actor_name</code>.</p>
+            <p><span class="lbl">Connects To (Parent FKs):</span> <code>owner_id -&gt; owner_profiles(id)</code> [<code>CASCADE</code>]; <code>inventory_item_id -&gt; inventory_items(id)</code> [<code>SET NULL</code>]; <code>related_order_id -&gt; custom_orders(id)</code> [<code>SET NULL</code>].</p>
+            <p><span class="lbl">Used By:</span> Finished Goods Restock/Adjust modal and <code>record_walk_in_stock_sale</code> RPC.</p>
+          </div>
+        </div>
+
+        <div class="tbl-entry">
+          <div class="tbl-head">
+            <span class="tbl-name">12. <code>payment_verification_links</code></span>
+            <span class="tbl-meta">12 Columns &bull; PK: <code>id</code> &bull; RLS: Owner + Token RPC</span>
+          </div>
+          <div class="tbl-body">
+            <p><span class="lbl">Function:</span> Stores unique tokenized URLs (<code>buyer.html?token=jm_...</code>) automatically created for custom orders so buyers can upload GCash, Maya, or Bank transfer receipts without needing a login account. Auto-revoked once balance reaches &#8369;0.</p>
+            <p><span class="lbl">Connects To (Parent FKs):</span> <code>owner_id -&gt; owner_profiles(id)</code> [<code>CASCADE</code>]; <code>order_id -&gt; custom_orders(id)</code> [0..1:N, <code>SET NULL</code>].</p>
+            <p><span class="lbl">Connected From (Children):</span> <code>payment_proof_submissions.verification_link_id</code> [1:N, <code>RESTRICT</code> — prevents deleting a payment link that already has submitted buyer proofs].</p>
+            <p><span class="lbl">Used By:</span> Custom Orders POS (copy link), Buyer Payment Portal (<code>resolve_payment_verification_link</code> RPC), and Proof Review.</p>
+          </div>
+        </div>
+
+        <div class="tbl-entry">
+          <div class="tbl-head">
+            <span class="tbl-name">13. <code>payment_proof_submissions</code></span>
+            <span class="tbl-meta">25 Columns &bull; PK: <code>id</code> &bull; RLS: Owner + Token RPC</span>
+          </div>
+          <div class="tbl-body">
+            <p><span class="lbl">Function:</span> Stores buyer-submitted receipt screenshots, claimed payment amounts, payment channels, and active-unique reference numbers awaiting owner review (<code>Pending Verification | Approved | Rejected</code>). Unapproved proofs never count as sales revenue.</p>
+            <p><span class="lbl">Connects To (Parent FKs):</span> <code>owner_id -&gt; owner_profiles(id)</code> [<code>CASCADE</code>]; <code>verification_link_id -&gt; payment_verification_links(id)</code> [<code>RESTRICT</code>]; <code>order_id -&gt; custom_orders(id)</code> [<code>SET NULL</code>]; <code>verified_by_id -&gt; owner_profiles(id)</code> [<code>SET NULL</code>].</p>
+            <p><span class="lbl">Connected From (Children):</span> <code>sales_logbook.payment_proof_id</code> [0..1:0..1, <code>SET NULL</code>, <code>UNIQUE</code> — guarantees a proof can only be credited once!] and <code>notifications.linked_payment_proof_id</code> [0..1:N, <code>SET NULL</code>].</p>
+            <p><span class="lbl">Used By:</span> Buyer Portal (<code>submit_tokenized_payment_proof</code>) and Payment Proofs module (<code>approve_payment_proof</code>, <code>reject_payment_proof</code>).</p>
+          </div>
+        </div>
+
+        <div class="tbl-entry">
+          <div class="tbl-head">
+            <span class="tbl-name">14. <code>sales_logbook</code></span>
+            <span class="tbl-meta">26 Columns &bull; PK: <code>id</code> &bull; RLS: Owner-Only</span>
+          </div>
+          <div class="tbl-body">
+            <p><span class="lbl">Function:</span> Master financial ledger of all <strong>verified</strong> income—covering custom order downpayments, balance settlements, approved buyer proofs, and finished-goods walk-in sales. Powers Sales History, Sales Reports, Excel (<code>.xlsx</code>) exports, and Receipts.</p>
+            <p><span class="lbl">Key Columns:</span> <code>log_no</code>, <code>or_number</code>, <code>sales_category</code> (<code>custom_orders | finished_goods</code>), <code>is_verified</code>, <code>payment_type</code>, <code>payment_method</code>, <code>reference_number</code>, <code>amount_paid</code>, <code>balance_remaining</code>.</p>
+            <p><span class="lbl">Connects To (Parent FKs):</span> <code>owner_id -&gt; owner_profiles(id)</code> [<code>CASCADE</code>]; <code>customer_id -&gt; customers(id)</code> [<code>SET NULL</code>]; <code>order_id -&gt; custom_orders(id)</code> [<code>SET NULL</code>]; <code>inventory_item_id -&gt; inventory_items(id)</code> [<code>SET NULL</code>]; <code>payment_proof_id -&gt; payment_proof_submissions(id)</code> [<code>SET NULL</code>, <code>UNIQUE</code>].</p>
+            <p><span class="lbl">Used By:</span> <code>record_order_payment</code>, <code>approve_payment_proof</code>, <code>record_walk_in_stock_sale</code>, Sales History, Sales Reports, and View <code>v_monthly_sales_summary</code>.</p>
+          </div>
+        </div>
+
+        <footer class="page-footer">
+          <span>JM Maker Sportswear — Database Tables &amp; Connections Study Guide</span>
+          <span>Page 4 of 7</span>
+        </footer>
+      </section>
+
+      <!-- ================================================================== -->
+      <!-- PAGE 5: GROUP D — STAFF MONITORING, OVERTIME & PAYROLL (15–19)     -->
+      <!-- ================================================================== -->
+      <section class="page-section">
+        <h2 class="section-heading">Group D: Two-Panel Staff Monitoring, Overtime &amp; Payroll (Tables 15–19)</h2>
+        <p class="section-note">
+          These five tables power staff profile records, daily attendance logging, owner-approved &#8369;100/hr overtime with immediate payroll sync, weekly payroll snapshots (with week-end month attribution), and partial/full salary payouts.
+        </p>
+
+        <div class="tbl-entry">
+          <div class="tbl-head">
+            <span class="tbl-name">15. <code>staff_members</code></span>
+            <span class="tbl-meta">26 Columns &bull; PK: <code>id</code> &bull; RLS: Owner-Only</span>
+          </div>
+          <div class="tbl-body">
+            <p><span class="lbl">Function:</span> Master directory of JM Maker employees storing name, staff code, age, complete Philippine address, registration date, <code>+63</code> mobile number, job title, shift schedule, pay arrangement (<code>pay_basis</code>: Fixed Weekly or Daily Rate + <code>salary_rate</code>), and active/inactive status.</p>
+            <p><span class="lbl">Connects To (Parent FKs):</span> <code>owner_id -&gt; owner_profiles(id)</code> [<code>CASCADE</code>]; <code>auth_user_id -&gt; auth.users(id)</code> [0..1:0..1, <code>SET NULL</code> — optional future auth linkage].</p>
+            <p><span class="lbl">Connected From (Children — 7 Tables):</span> <code>staff_attendance</code> [1:N, <code>CASCADE</code>], <code>staff_overtime_records</code> [1:N, <code>CASCADE</code>], <code>staff_salary_records</code> [1:N, <code>CASCADE</code>], <code>staff_salary_payments</code> [1:N, <code>CASCADE</code>], <code>staff_tasks</code> [1:N, <code>CASCADE</code>], <code>custom_orders.assigned_staff_id</code> [0..1:N, <code>SET NULL</code>], and <code>audit_logs.staff_member_id</code> [0..1:N, <code>SET NULL</code>].</p>
+            <p><span class="lbl">Used By:</span> Staff Monitoring Panel 1 (Staff Overview &amp; Profiles) and Panel 2 (Payroll &amp; Salary Monitoring).</p>
+          </div>
+        </div>
+
+        <div class="tbl-entry">
+          <div class="tbl-head">
+            <span class="tbl-name">16. <code>staff_attendance</code></span>
+            <span class="tbl-meta">10 Columns &bull; PK: <code>id</code> &bull; RLS: Owner-Only</span>
+          </div>
+          <div class="tbl-body">
+            <p><span class="lbl">Function:</span> Logs each staff member's daily attendance status (<code>Present | Late | Half Day | Absent | On Leave</code>), time in, time out, and remarks. Used automatically to count worked days when calculating weekly payroll.</p>
+            <p><span class="lbl">Connects To (Parent FKs):</span> <code>owner_id -&gt; owner_profiles(id)</code> [<code>CASCADE</code>]; <code>staff_member_id -&gt; staff_members(id)</code> [N:1, <code>CASCADE</code>].</p>
+            <p><span class="lbl">Connected From (Children):</span> <code>staff_overtime_records.attendance_id</code> [0..1:N, <code>SET NULL</code> — links an overtime entry to that day's shift when available].</p>
+            <p><span class="lbl">Used By:</span> Staff Monitoring Panel 1 (Daily Staff Attendance + Attendance Records Log) and Weekly Payroll calculator.</p>
+          </div>
+        </div>
+
+        <div class="tbl-entry">
+          <div class="tbl-head">
+            <span class="tbl-name">17. <code>staff_overtime_records</code></span>
+            <span class="tbl-meta">17 Columns &bull; PK: <code>id</code> &bull; RLS: Owner-Only</span>
+          </div>
+          <div class="tbl-body">
+            <p><span class="lbl">Function:</span> Tracks owner-recorded overtime hours at a fixed rate of <strong>&#8369;100.00/hour</strong>. Approving or discarding an overtime entry via <code>approve_staff_overtime</code> immediately adds or subtracts its pay from Monthly Salary Earned, Remaining Unpaid, and any covering unfinalized weekly payroll record.</p>
+            <p><span class="lbl">Key Columns:</span> <code>overtime_code</code>, <code>overtime_date</code>, <code>overtime_hours</code>, <code>hourly_rate</code> (100.00), <code>overtime_pay</code>, <code>approval_status</code> (<code>Pending | Approved | Rejected</code>), <code>reason</code>, <code>edit_history</code>.</p>
+            <p><span class="lbl">Connects To (Parent FKs):</span> <code>owner_id -&gt; owner_profiles(id)</code> [<code>CASCADE</code>]; <code>staff_member_id -&gt; staff_members(id)</code> [<code>CASCADE</code>]; <code>attendance_id -&gt; staff_attendance(id)</code> [<code>SET NULL</code>]; <code>salary_record_id -&gt; staff_salary_records(id)</code> [<code>SET NULL</code>]; <code>approved_by_id -&gt; owner_profiles(id)</code> [<code>SET NULL</code>].</p>
+            <p><span class="lbl">Used By:</span> Staff Monitoring Panel 1 (Overtime Recording &amp; Approval) and <code>approve_staff_overtime</code> RPC.</p>
+          </div>
+        </div>
+
+        <div class="tbl-entry">
+          <div class="tbl-head">
+            <span class="tbl-name">18. <code>staff_salary_records</code></span>
+            <span class="tbl-meta">29 Columns &bull; PK: <code>id</code> &bull; RLS: Owner-Only</span>
+          </div>
+          <div class="tbl-body">
+            <p><span class="lbl">Function:</span> Stores calculated weekly payroll snapshots per staff member using the formula: <strong>Total Earned = Regular Salary + Approved Overtime + Owner Adjustments</strong>. Saves a historical rate snapshot so future salary changes never alter past payroll. Assigns cross-month weeks strictly to the week's <code>period_end</code> month (<code>attribution_month</code>) to prevent double-counting.</p>
+            <p><span class="lbl">Connects To (Parent FKs):</span> <code>owner_id -&gt; owner_profiles(id)</code> [<code>CASCADE</code>]; <code>staff_member_id -&gt; staff_members(id)</code> [<code>CASCADE</code>].</p>
+            <p><span class="lbl">Connected From (Children):</span> <code>staff_salary_payments.salary_record_id</code> [1:N, <code>CASCADE</code>] and <code>staff_overtime_records.salary_record_id</code> [0..1:N, <code>SET NULL</code>].</p>
+            <p><span class="lbl">Used By:</span> Staff Monitoring Panel 2 (<code>calculate_and_save_weekly_payroll</code> RPC) and View <code>v_staff_monthly_salary_summary</code>.</p>
+          </div>
+        </div>
+
+        <div class="tbl-entry">
+          <div class="tbl-head">
+            <span class="tbl-name">19. <code>staff_salary_payments</code></span>
+            <span class="tbl-meta">16 Columns &bull; PK: <code>id</code> &bull; RLS: Owner-Only</span>
+          </div>
+          <div class="tbl-body">
+            <p><span class="lbl">Function:</span> Records each partial or full cash/bank salary disbursement made against a weekly payroll record, tracking <code>remaining_after</code> and enforcing an <code>idempotency_key</code> so accidental double-clicks cannot pay a staff member twice.</p>
+            <p><span class="lbl">Connects To (Parent FKs):</span> <code>owner_id -&gt; owner_profiles(id)</code> [<code>CASCADE</code>]; <code>staff_member_id -&gt; staff_members(id)</code> [<code>CASCADE</code>]; <code>salary_record_id -&gt; staff_salary_records(id)</code> [N:1, <code>CASCADE</code>].</p>
+            <p><span class="lbl">Used By:</span> Staff Monitoring Panel 2 (Record Salary Payment modal &rarr; <code>record_staff_salary_payment_v2</code> RPC).</p>
+          </div>
+        </div>
+
+        <footer class="page-footer">
+          <span>JM Maker Sportswear — Database Tables &amp; Connections Study Guide</span>
+          <span>Page 5 of 7</span>
+        </footer>
+      </section>
+
+      <!-- ================================================================== -->
+      <!-- PAGE 6: TABLES 20–22 & REPORTING VIEWS V1–V3                       -->
+      <!-- ================================================================== -->
+      <section class="page-section">
+        <h2 class="section-heading">Group D (Cont.) &amp; Group E: Tasks, Alerts, Audit Log &amp; Reporting Views</h2>
+        <p class="section-note">
+          These final three tables handle staff operational task tracking, real-time owner notifications, and an immutable security/activity audit trail, followed by the three read-only reporting views.
+        </p>
+
+        <div class="tbl-entry">
+          <div class="tbl-head">
+            <span class="tbl-name">20. <code>staff_tasks</code></span>
+            <span class="tbl-meta">15 Columns &bull; PK: <code>id</code> &bull; RLS: Owner-Only</span>
+          </div>
+          <div class="tbl-body">
+            <p><span class="lbl">Function:</span> Stores operational assignments delegated to a staff member (such as sewing, heat-pressing, packing, or stock checking) with priority, due date, and completion status, optionally linked to a specific custom order or stock item.</p>
+            <p><span class="lbl">Connects To (Parent FKs):</span> <code>owner_id -&gt; owner_profiles(id)</code> [<code>CASCADE</code>]; <code>staff_member_id -&gt; staff_members(id)</code> [<code>CASCADE</code>]; <code>linked_order_id -&gt; custom_orders(id)</code> [0..1:N, <code>SET NULL</code>]; <code>linked_inventory_item_id -&gt; inventory_items(id)</code> [0..1:N, <code>SET NULL</code>].</p>
+            <p><span class="lbl">Connected From (Children):</span> <code>audit_logs.related_task_id</code> [0..1:N, <code>SET NULL</code>].</p>
+            <p><span class="lbl">Used By:</span> Staff task tracking and View <code>v_staff_performance_summary</code>.</p>
+          </div>
+        </div>
+
+        <div class="tbl-entry">
+          <div class="tbl-head">
+            <span class="tbl-name">21. <code>notifications</code></span>
+            <span class="tbl-meta">12 Columns &bull; PK: <code>id</code> &bull; RLS: Owner-Only</span>
+          </div>
+          <div class="tbl-body">
+            <p><span class="lbl">Function:</span> Stores actionable real-time alerts pushed to the owner's notification bell—such as a buyer uploading a new payment proof, an inventory item dropping to Low/Out of Stock, or an order reaching completion—with deep links (<code>target_page</code>) to jump directly to the affected module.</p>
+            <p><span class="lbl">Connects To (Parent FKs):</span> <code>owner_id -&gt; owner_profiles(id)</code> [<code>CASCADE</code>]; <code>linked_order_id -&gt; custom_orders(id)</code> [<code>SET NULL</code>]; <code>linked_inventory_item_id -&gt; inventory_items(id)</code> [<code>SET NULL</code>]; <code>linked_payment_proof_id -&gt; payment_proof_submissions(id)</code> [<code>SET NULL</code>].</p>
+            <p><span class="lbl">Used By:</span> Topbar Notification Bell, Notifications module, Buyer Proof Submission RPC, and Walk-In Sale RPC.</p>
+          </div>
+        </div>
+
+        <div class="tbl-entry">
+          <div class="tbl-head">
+            <span class="tbl-name">22. <code>audit_logs</code></span>
+            <span class="tbl-meta">14 Columns &bull; PK: <code>id</code> &bull; RLS: Owner-Only &bull; Strictly Immutable</span>
+          </div>
+          <div class="tbl-body">
+            <p><span class="lbl">Function:</span> Permanent append-only security and business activity journal capturing who performed an action, which module was affected, and before/after values (<code>previous_value</code>, <code>updated_value</code>). Trigger <code>trg_audit_logs_immutable</code> blocks any <code>UPDATE</code> or <code>DELETE</code> at the database engine level to prevent tampering.</p>
+            <p><span class="lbl">Connects To (Parent FKs):</span> <code>owner_id -&gt; owner_profiles(id)</code> [<code>CASCADE</code>]; <code>staff_member_id -&gt; staff_members(id)</code> [<code>SET NULL</code>]; <code>related_order_id -&gt; custom_orders(id)</code> [<code>SET NULL</code>]; <code>related_task_id -&gt; staff_tasks(id)</code> [<code>SET NULL</code>].</p>
+            <p><span class="lbl">Used By:</span> All transactional RPCs (orders, payments, stock, overtime, payroll, verification methods) and View <code>v_staff_performance_summary</code>.</p>
+          </div>
+        </div>
+
+        <h3 class="sub-heading">Dynamic Reporting Views (Read-Only Virtual Tables with <code>security_invoker = true</code>)</h3>
+        <p class="section-note" style="margin-bottom: 5px;">
+          Views do not store duplicate data—they run live SQL queries over base tables while inheriting the logged-in owner's Row Level Security rules automatically (<code>security_invoker = true</code>).
+        </p>
+
+        <table class="plain-table">
+          <thead>
+            <tr>
+              <th style="width: 28%;">View Name</th>
+              <th style="width: 30%;">Source Tables Read</th>
+              <th style="width: 42%;">Function / What It Computes</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>V1.</strong> <code>v_monthly_sales_summary</code></td>
+              <td><code>sales_logbook</code></td>
+              <td>Groups verified transactions by month to compute total verified revenue, custom vs. finished-goods split, and monthly transaction counts.</td>
+            </tr>
+            <tr>
+              <td><strong>V2.</strong> <code>v_staff_monthly_salary_summary</code></td>
+              <td><code>staff_salary_records</code></td>
+              <td>Rolls up each staff member's weekly payroll records by <code>attribution_month</code> into monthly regular pay, overtime pay, adjustments, total earned, paid, and remaining unpaid balance.</td>
+            </tr>
+            <tr>
+              <td><strong>V3.</strong> <code>v_staff_performance_summary</code></td>
+              <td><code>staff_members</code>, <code>staff_tasks</code>, <code>custom_orders</code>, <code>audit_logs</code></td>
+              <td>Summarizes per-staff completed tasks, assigned orders, and logged activity counts for owner monitoring.</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <footer class="page-footer">
+          <span>JM Maker Sportswear — Database Tables &amp; Connections Study Guide</span>
+          <span>Page 6 of 7</span>
+        </footer>
+      </section>
+
+      <!-- ================================================================== -->
+      <!-- PAGE 7: END-TO-END FLOWS & CAPSTONE DEFENSE STUDY CHEAT SHEET      -->
+      <!-- ================================================================== -->
+      <section class="page-section">
+        <h2 class="section-heading">3. Study Walkthroughs: How Connected Tables Work Together</h2>
+        <p class="section-note">
+          Use these four step-by-step traces to easily explain how multiple tables cooperate during real website actions.
+        </p>
+
+        <div class="trace-box">
+          <p class="trace-title">Trace 1: Owner Signs In with a 6-Digit Gmail OTP (PC &harr; Mobile Gmail)</p>
+          <ol class="trace-steps">
+            <li><code>auth_rate_limits</code> is checked first to verify the email is neither locked out (1m–30m) nor under the 30-min resend cooldown.</li>
+            <li>Edge Function <code>auth-otp</code> checks <code>auth.users</code> via <code>find_auth_user_by_email_for_otp()</code>, inserts a salted SHA-256 hash into <code>auth_email_otp_challenges</code> (5-min expiry), and emails the 6 digits via Gmail SMTP (port 465).</li>
+            <li>Only after Gmail SMTP confirms delivery does <code>auth_rate_limits</code> record the 30-min resend cooldown.</li>
+            <li>When the owner enters the 6 digits on PC, <code>auth_email_otp_challenges.consumed_at</code> marks it single-use, <code>auth_rate_limits</code> resets failed attempts to 0, and Supabase Auth loads <code>owner_profiles</code> for the dashboard.</li>
+          </ol>
+        </div>
+
+        <div class="trace-box">
+          <p class="trace-title">Trace 2: Creating a Custom Jersey Order &amp; Verifying a Buyer GCash Receipt</p>
+          <ol class="trace-steps">
+            <li><code>customers</code> is searched by Customer Name / mobile to reuse an existing client (or insert a new customer row).</li>
+            <li><code>custom_orders</code> saves the order header (with separate <code>client_name</code> and optional <code>team_name</code>); <code>order_size_items</code> saves XS–XXL rows; <code>order_fulfillment_checklists</code> creates the 1:1 checklist; <code>payment_verification_links</code> generates the unique buyer URL token.</li>
+            <li>If an initial payment is given, <code>sales_logbook</code> logs it immediately as verified income.</li>
+            <li>When the buyer uploads a GCash screenshot on <code>buyer.html?token=...</code>, <code>payment_proof_submissions</code> stores it as <em>Pending Verification</em> (not counted in revenue yet) and inserts an alert into <code>notifications</code>.</li>
+            <li>When the owner clicks Approve, <code>approve_payment_proof</code> updates <code>payment_proof_submissions</code> to <em>Approved</em>, inserts one unique row into <code>sales_logbook</code>, reduces <code>custom_orders.remaining_balance</code>, revokes <code>payment_verification_links</code> if balance hits &#8369;0, and logs the action in <code>audit_logs</code>.</li>
+          </ol>
+        </div>
+
+        <div class="trace-box">
+          <p class="trace-title">Trace 3: Walk-In Finished Goods Sale &amp; Verified Sales Reporting</p>
+          <ol class="trace-steps">
+            <li><code>record_walk_in_stock_sale</code> checks <code>inventory_items.qty</code>, deducts the sold pieces, and updates stock status (<code>In Stock / Low Stock / Out of Stock</code>).</li>
+            <li><code>inventory_movements</code> appends the exact before/after stock deduction; if low/out of stock, <code>notifications</code> alerts the owner.</li>
+            <li><code>sales_logbook</code> logs the verified revenue tagged <code>sales_category = 'finished_goods'</code>; <code>v_monthly_sales_summary</code> reflects it immediately.</li>
+          </ol>
+        </div>
+
+        <div class="trace-box">
+          <p class="trace-title">Trace 4: Staff Daily Attendance &rarr; Approve &#8369;100/hr Overtime &rarr; Weekly Payroll &amp; Payout</p>
+          <ol class="trace-steps">
+            <li>Owner registers staff in <code>staff_members</code> and logs daily shifts in <code>staff_attendance</code>.</li>
+            <li>Owner records overtime in <code>staff_overtime_records</code> (&#8369;100/hr). Clicking Approve or Discard runs <code>approve_staff_overtime</code>, immediately syncing the overtime pay into any covering unfinalized <code>staff_salary_records</code> row and monthly KPI cards.</li>
+            <li>Panel 2 saves weekly payroll snapshots in <code>staff_salary_records</code> (attributed to <code>period_end</code>'s month) and records partial/full payouts in <code>staff_salary_payments</code> with duplicate-submit protection (<code>idempotency_key</code>), all logged in <code>audit_logs</code>.</li>
+          </ol>
+        </div>
+
+        <h2 class="section-heading" style="margin-top: 8px;">4. Quick Study Q&amp;A (Common Panel &amp; Review Questions)</h2>
+        <table class="plain-table">
+          <thead>
+            <tr>
+              <th style="width: 38%;">Question</th>
+              <th style="width: 62%;">Exact Database Answer</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Why are sizes in <code>order_size_items</code> instead of inside <code>custom_orders</code>?</td>
+              <td>Normalization (1NF/3NF): avoids repeating columns or unparsed text, enforces <code>UNIQUE(order_id, size_code)</code>, and keeps quantity totals consistent.</td>
+            </tr>
+            <tr>
+              <td>How do you prevent duplicate buyer payments or double-counted sales?</td>
+              <td><code>payment_proof_submissions</code> enforces active-unique reference numbers, <code>sales_logbook.payment_proof_id</code> is <code>UNIQUE</code>, and unverified proofs are never added to <code>sales_logbook</code>.</td>
+            </tr>
+            <tr>
+              <td>Why use <code>SET NULL</code> on <code>sales_logbook</code> and <code>audit_logs</code> instead of <code>CASCADE</code>?</td>
+              <td>Financial and audit records must stay intact even if a customer or staff record is removed later, preserving accurate historical reports.</td>
+            </tr>
+            <tr>
+              <td>How are OTP codes protected if someone inspects the browser or database?</td>
+              <td><code>auth_email_otp_challenges</code> is <code>service_role</code>-only (blocked from browsers), stores only salted SHA-256 hashes (zero plaintext), expires in 5 min, and is single-use.</td>
+            </tr>
+            <tr>
+              <td>How do you prevent double-counting weekly payroll across two months?</td>
+              <td><code>staff_salary_records.attribution_month</code> assigns every payroll week strictly to the month of its <code>period_end</code> date (e.g., Nov 30–Dec 6 counts only in December).</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <footer class="page-footer">
+          <span>JM Maker Sportswear — Database Tables &amp; Connections Study Guide</span>
+          <span>Page 7 of 7</span>
+        </footer>
+      </section>
+    </div>
+  </body>
+</html>
