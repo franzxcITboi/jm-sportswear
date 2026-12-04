@@ -98,6 +98,13 @@ function recordRateLimitHit(rateKey: string, now: number): void {
 
 function mapSupabaseMagicLinkError(rawMessage: string): string {
   const msg = String(rawMessage || "");
+  if (
+    /otp_disabled|magic\s*link|email\s+logins?\s+are\s+disabled|signups?\s+not\s+allowed\s+for\s+otp/i.test(
+      msg
+    )
+  ) {
+    return "Email Magic Link is currently disabled in Supabase. Please sign in directly using your Owner Email and Password.";
+  }
   if (/signups?\s+not\s+allowed/i.test(msg)) {
     return "This Gmail address is not registered as an authorized owner account.";
   }

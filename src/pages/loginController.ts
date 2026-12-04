@@ -1,12 +1,8 @@
 // ============================================================================
-// JM MAKER SPORTSWEAR — PRE-LOGIN MAGIC LINK GATE & OWNER LOGIN CONTROLLER
-// Flow:
-//   1. Pre-Login Verification Pop-Up (#siteOtpGate): Owner enters registered
-//      Gmail and clicks "Send Magic Verification Link". Clicking the real
-//      Supabase Magic Link in Gmail unlocks the Owner Login Page.
-//   2. Owner Login Page (#authView): Owner signs in with Gmail + Password
-//      (or creates an email-verified owner account / resets password via
-//      Magic Reset Link). Zero 6-digit OTP inputs anywhere on the site.
+// JM MAKER SPORTSWEAR — OWNER LOGIN, REGISTRATION & PASSWORD RECOVERY CONTROLLER
+// Direct Email + Password authentication powered by Supabase Auth
+// (`signInWithPassword`, `signUp`, `resetPasswordForEmail`, `updateUser`).
+// Works seamlessly when Magic Link is turned OFF in Supabase Auth settings.
 // ============================================================================
 
 import { isSupabaseConfigured, supabase } from "../lib/supabaseClient";
@@ -15,6 +11,8 @@ import {
   completePasswordRecoveryAsync,
   evaluatePasswordStrength,
   getRememberedEmail,
+  hydrateOwnerSessionAsync,
+  isSessionAuthenticated,
   registerOwnerAsync,
   saveOwnerSession,
   saveRememberedEmail,
@@ -23,17 +21,11 @@ import {
   validateOwnerRegistration,
 } from "../services/authService";
 import {
-  clearLogin2FAVerified,
   getOwner2FASettings,
-  getRecentMagicLinkLoginVerification,
-  isLogin2FAVerified,
-  MAGIC_LINK_LOGIN_VERIFIED_KEY,
   MAGIC_LINK_RESEND_COOLDOWN_SECONDS,
   markLogin2FAVerified,
-  recordMagicLinkLoginVerified,
   requestMagicLink,
   saveOwner2FASettings,
-  VERIFICATION_BROADCAST_CHANNEL,
 } from "../services/otpService";
 import {
   appendAuditLog,
@@ -79,22 +71,6 @@ function bindPasswordToggle(
 export function initLoginController(
   callbacks: LoginControllerCallbacks
 ): LoginControllerAPI {
-  // ---------------- Pre-Login Magic Link Gate Pop-Up ----------------
-  const siteOtpGate = document.querySelector<HTMLDivElement>("#siteOtpGate");
-  const otpGateCard = document.querySelector<HTMLDivElement>("#otpGateCard");
-  const otpGateStatus = document.querySelector<HTMLDivElement>("#otpGateStatus");
-  const siteOtpGateForm =
-    document.querySelector<HTMLFormElement>("#siteOtpGateForm");
-  const gateGmailInput =
-    document.querySelector<HTMLInputElement>("#gateGmailInput");
-  const gateGmailError =
-    document.querySelector<HTMLSpanElement>("#gateGmailError");
-  const gateSendLinkBtn =
-    document.querySelector<HTMLButtonElement>("#gateSendLinkBtn");
-  const gateCooldownText =
-    document.querySelector<HTMLSpanElement>("#gateCooldownText");
-  const gateNoticeBox = document.querySelector<HTMLDivElement>("#gateNoticeBox");
-
   // ---------------- Login Page Elements ----------------
   const authView = document.querySelector<HTMLDivElement>("#authView");
   const loginCard = document.querySelector<HTMLDivElement>(".login-card");
@@ -105,8 +81,6 @@ export function initLoginController(
   const passwordInput = document.querySelector<HTMLInputElement>("#password");
   const rememberMeCheckbox =
     document.querySelector<HTMLInputElement>("#rememberMe");
-  const reopenOtpGateLink =
-    document.querySelector<HTMLAnchorElement>("#reopenOtpGateLink");
   const togglePasswordBtn =
     document.querySelector<HTMLButtonElement>("#togglePasswordBtn");
   const capsLockWarning =
@@ -158,7 +132,7 @@ export function initLoginController(
     "#toggleAuthModeLink"
   );
 
-  // ---------------- Forgot Password Modal (Magic Reset Link + Set New Password) ----------------
+  // ---------------- Forgot Password Modal ----------------
   const forgotPasswordLink = document.querySelector<HTMLAnchorElement>(
     "#forgotPasswordLink"
   );
@@ -211,9 +185,7 @@ export function initLoginController(
   let isRegisterMode = false;
   let failedAttempts = 0;
   let isLockedOut = false;
-  let gateLinkSentAt = 0;
 
-  // Live Philippine +63 mobile validation on Registration mobile contact field
   bindLivePhMobileValidation(regMobileInput, regMobileError, true);
 
   // ---------------- Helpers ----------------
@@ -298,39 +270,6 @@ export function initLoginController(
     cooldownTimers.set(btn, id);
   }
 
-  // ---------------- PRE-LOGIN MAGIC LINK GATE LOGIC ----------------
-  function showGateStatus(message: string, type: "error" | "success"): void {
-    if (!otpGateStatus) return;
-    otpGateStatus.textContent = message;
-    otpGateStatus.className = `status-banner status-${type}`;
-    otpGateStatus.hidden = false;
-  }
-
-  function openPreLoginMagicLinkGate(): void {
-    const latest2fa = getOwner2FASettings();
-    const remembered = getRememberedEmail();
-    if (gateGmailInput) {
-      gateGmailInput.value = latest2fa.gmailAddress || remembered || "";
-    }
-    if (gateNoticeBox) {
-      gateNoticeBox.hidden = true;
-      gateNoticeBox.textContent = "";
-    }
-    if (gateCooldownText) gateCooldownText.textContent = "";
-    if (gateGmailError) gateGmailError.textContent = "";
-    if (otpGateStatus) otpGateStatus.hidden = true;
-
-    if (siteOtpGate) siteOtpGate.hidden = false;
-    if (authView) authView.hidden = true;
-    window.setTimeout(() => gateGmailInput?.focus(), 60);
-  }
-
-  function revealLoginPageAfterMagicLink(): void {
-    if (siteOtpGate) siteOtpGate.hidden = true;
-    if (authView) authView.hidden = false;
-    emailInput?.focus();
-  }
-
   function openForgotModal(mode: "request" | "complete" = "request"): void {
     if (!forgotModal) return;
     const saved = getOwner2FASettings();
@@ -366,8 +305,10 @@ export function initLoginController(
     if (forgotModal) forgotModal.hidden = true;
   }
 
-  // Verify returning Supabase Email Verification / Signup Confirmation / Password Recovery URLs
-  // strictly against a genuine Supabase Auth session on the exact originating page.
+  // Always show the direct Owner Login view immediately (works with Magic Link OFF)
+  if (authView) authView.hidden = false;
+
+  // Handle returning Password Recovery / Signup Email Confirmation links cleanly
   const rawHash = typeof window !== "undefined" ? window.location.hash || "" : "";
   const rawSearch =
     typeof window !== "undefined" ? window.location.search || "" : "";
@@ -400,28 +341,24 @@ export function initLoginController(
       ) ||
       /[?&](code|token_hash)=/i.test(rawSearch));
 
-  function formatVerificationCallbackError(code: string, desc: string): string {
+  function formatCallbackError(code: string, desc: string): string {
     const cleanDesc = desc.replace(/\+/g, " ").trim();
-    if (
-      code.includes("expired") ||
-      /expired/i.test(cleanDesc)
-    ) {
-      return "Your verification link has expired. Please request a fresh verification link below.";
+    if (code.includes("expired") || /expired/i.test(cleanDesc)) {
+      return "This link has expired. You can sign in directly with your password or request a new reset link.";
     }
     if (
       code.includes("invalid") ||
       code.includes("access_denied") ||
       /invalid|already|used/i.test(cleanDesc)
     ) {
-      return "This verification link is invalid or has already been used. If your email is already verified, request a new link or sign in.";
+      return "This link is invalid or has already been used. Please sign in with your password below.";
     }
     return cleanDesc
-      ? `${cleanDesc}. Please request a fresh verification link below.`
-      : "Verification link expired or invalid. Please request a fresh verification link below.";
+      ? `${cleanDesc}. Please sign in with your password below.`
+      : "Link expired or invalid. Please sign in with your password below.";
   }
 
   if (hasSupabaseCallback) {
-    openPreLoginMagicLinkGate();
     void (async () => {
       if (callbackErrorDesc || callbackErrorCode) {
         try {
@@ -429,8 +366,8 @@ export function initLoginController(
         } catch {
           // ignore
         }
-        showGateStatus(
-          formatVerificationCallbackError(callbackErrorCode, callbackErrorDesc),
+        showStatusMessage(
+          formatCallbackError(callbackErrorCode, callbackErrorDesc),
           "error"
         );
         return;
@@ -440,20 +377,16 @@ export function initLoginController(
       let detectedRecovery = isRecoveryCallback;
 
       if (isSupabaseConfigured() && supabase) {
-        // Subscribe before getSession() so PASSWORD_RECOVERY events are never missed
-        const { data: recoverySub } = supabase.auth.onAuthStateChange(
-          (event) => {
-            if (event === "PASSWORD_RECOVERY") {
-              detectedRecovery = true;
-            }
+        const { data: recoverySub } = supabase.auth.onAuthStateChange((event) => {
+          if (event === "PASSWORD_RECOVERY") {
+            detectedRecovery = true;
           }
-        );
+        });
 
         const { data } = await supabase.auth.getSession();
         if (data.session?.user?.email) {
           verifiedEmail = data.session.user.email.trim().toLowerCase();
         } else {
-          // Wait briefly for supabase-js async URL hash/code exchange (detectSessionInUrl)
           const res = await new Promise<{ email: string; recovery: boolean }>(
             (resolve) => {
               let settled = false;
@@ -481,7 +414,7 @@ export function initLoginController(
                   retry.data.session?.user?.email?.trim().toLowerCase() || "",
                   detectedRecovery
                 );
-              }, 1800);
+              }, 1600);
             }
           );
           verifiedEmail = res.email;
@@ -489,9 +422,9 @@ export function initLoginController(
         }
         recoverySub?.subscription.unsubscribe();
 
-        // For regular verification / signup confirmation, sign out the temporary
-        // link-only session so Step 2 (Owner Gmail + Password) is still enforced.
-        // For Password Recovery, keep the session momentarily so updateUser() succeeds.
+        // For signup confirmation, sign out the temporary confirmation session so
+        // the owner signs in explicitly with password; keep recovery session active
+        // momentarily so updateUser() succeeds.
         if (verifiedEmail && !detectedRecovery) {
           await supabase.auth.signOut({ scope: "local" });
           clearOwnerSession();
@@ -506,16 +439,12 @@ export function initLoginController(
 
       if (verifiedEmail) {
         markLogin2FAVerified(verifiedEmail);
-        if (!detectedRecovery) {
-          recordMagicLinkLoginVerified(verifiedEmail);
-        }
         saveOwner2FASettings({
           preferredMethod: "gmail",
           gmailAddress: verifiedEmail,
           enabled: true,
         });
         if (emailInput) emailInput.value = verifiedEmail;
-        revealLoginPageAfterMagicLink();
 
         if (detectedRecovery) {
           openForgotModal("complete");
@@ -523,148 +452,29 @@ export function initLoginController(
             "Password reset link verified! Please set your new password.",
             "success"
           );
-        } else if (verifyFlowParam === "owner_register") {
-          showStatusMessage(
-            "Owner account verified! Please sign in with your password to continue.",
-            "success"
-          );
         } else {
           showStatusMessage(
-            "Email verified! Please sign in with your password to continue.",
+            "Owner account email confirmed! Please sign in with your password to continue.",
             "success"
           );
         }
-      } else if (isLogin2FAVerified()) {
-        // Already verified in this session — avoid redirect loop or misleading error
-        revealLoginPageAfterMagicLink();
-        showStatusMessage(
-          "Your email is already verified. Please sign in with your password.",
-          "success"
-        );
       } else {
-        showGateStatus(
-          "This verification link is invalid, expired, or has already been used. Please request a fresh verification link below.",
+        showStatusMessage(
+          "This confirmation or reset link is expired or already used. Please sign in with your password.",
           "error"
         );
       }
     })();
-  } else if (isLogin2FAVerified()) {
-    revealLoginPageAfterMagicLink();
-  } else {
-    openPreLoginMagicLinkGate();
-  }
-
-  // Auto-unlock this tab immediately if the owner completes verification in another tab
-  function checkCrossTabMagicLinkUnlock(): void {
-    if (!gateLinkSentAt || isLogin2FAVerified()) return;
-    const verifiedEmail = getRecentMagicLinkLoginVerification(gateLinkSentAt);
-    if (!verifiedEmail) return;
-    gateLinkSentAt = 0;
-    markLogin2FAVerified(verifiedEmail);
-    if (emailInput) emailInput.value = verifiedEmail;
-    revealLoginPageAfterMagicLink();
-    showStatusMessage(
-      "Email verified! Please sign in with your password to continue.",
-      "success"
-    );
-  }
-
-  window.addEventListener("storage", (event) => {
-    if (event.key === MAGIC_LINK_LOGIN_VERIFIED_KEY) {
-      checkCrossTabMagicLinkUnlock();
-    }
-  });
-  window.addEventListener("focus", checkCrossTabMagicLinkUnlock);
-  try {
-    if (typeof BroadcastChannel !== "undefined") {
-      const loginSyncChannel = new BroadcastChannel(
-        VERIFICATION_BROADCAST_CHANNEL
-      );
-      loginSyncChannel.onmessage = (ev: MessageEvent) => {
-        if (ev.data?.type === "login_verified") {
-          checkCrossTabMagicLinkUnlock();
-        }
-      };
-    }
-  } catch {
-    // Fallback to storage & focus events
-  }
-
-  reopenOtpGateLink?.addEventListener("click", (e) => {
-    e.preventDefault();
-    gateLinkSentAt = 0;
-    clearLogin2FAVerified();
-    openPreLoginMagicLinkGate();
-  });
-
-  // Send Magic Verification Link submit
-  siteOtpGateForm?.addEventListener("submit", async (e: SubmitEvent) => {
-    e.preventDefault();
-    if (gateGmailError) gateGmailError.textContent = "";
-    if (otpGateStatus) otpGateStatus.hidden = true;
-
-    const destination = gateGmailInput?.value || "";
-
-    setButtonLoading(
-      gateSendLinkBtn,
-      true,
-      "Sending Verification Link...",
-      "Send Verification Link"
-    );
-
-    const res = await requestMagicLink({
-      email: destination,
-      purpose: "login_gate",
-      originPath: window.location.pathname,
-    });
-
-    setButtonLoading(
-      gateSendLinkBtn,
-      false,
-      "Sending Verification Link...",
-      "Send Verification Link"
-    );
-
-    if (!res.success) {
-      if (gateCooldownText) gateCooldownText.textContent = "";
-      if (gateGmailError) {
-        gateGmailError.textContent =
-          res.error || "Unable to send verification link.";
+  } else if (isSupabaseConfigured()) {
+    // If the owner already has an active Supabase session, proceed directly to dashboard
+    void (async () => {
+      const existing = await hydrateOwnerSessionAsync();
+      if (isSessionAuthenticated(existing) && existing) {
+        markLogin2FAVerified(existing.email);
+        callbacks.onAuthenticated(existing);
       }
-      if (res.cooldownRemainingSeconds) {
-        startResendCooldown(
-          gateSendLinkBtn,
-          res.cooldownRemainingSeconds,
-          "Resend Verification Link"
-        );
-      }
-      shakeEl(otpGateCard);
-      return;
-    }
-
-    gateLinkSentAt = Date.now();
-    saveOwner2FASettings({
-      preferredMethod: "gmail",
-      gmailAddress: destination.trim().toLowerCase(),
-      enabled: true,
-    });
-
-    if (gateCooldownText) {
-      gateCooldownText.textContent = `Verification link sent to ${res.maskedEmail}`;
-    }
-    if (gateNoticeBox) {
-      gateNoticeBox.hidden = false;
-      gateNoticeBox.textContent =
-        res.notice ||
-        `Verification link sent to ${res.maskedEmail}. Open your Gmail inbox (or spam folder) and click the Sign In link to continue.`;
-    }
-
-    startResendCooldown(
-      gateSendLinkBtn,
-      MAGIC_LINK_RESEND_COOLDOWN_SECONDS,
-      "Resend Verification Link"
-    );
-  });
+    })();
+  }
 
   // ---------------- LOGIN & ACCOUNT MODE SWITCHING ----------------
   function setAuthMode(registerMode: boolean): void {
@@ -753,15 +563,10 @@ export function initLoginController(
     setAuthMode(!isRegisterMode);
   });
 
-  // ---------------- SIGN-IN SUBMIT (After Pre-Login Magic Link Verification) ----------------
+  // ---------------- DIRECT EMAIL + PASSWORD SIGN-IN ----------------
   loginForm?.addEventListener("submit", async (e: SubmitEvent) => {
     e.preventDefault();
     if (isLockedOut || !emailInput || !passwordInput) return;
-
-    if (!isLogin2FAVerified()) {
-      openPreLoginMagicLinkGate();
-      return;
-    }
 
     clearErrors();
 
@@ -805,6 +610,7 @@ export function initLoginController(
     }
 
     failedAttempts = 0;
+    markLogin2FAVerified(result.session.email);
     saveRememberedEmail(formData.email, Boolean(formData.rememberMe));
     saveOwnerSession(result.session);
 
@@ -812,7 +618,7 @@ export function initLoginController(
     appendAuditLog(
       sysState,
       "Authentication",
-      `${result.session.ownerName} signed in after email verification at ${formatTimeNow()}.`,
+      `${result.session.ownerName} signed in with email and password at ${formatTimeNow()}.`,
       {
         actorName: result.session.ownerName,
         actorRole: "owner_manager",
@@ -825,10 +631,10 @@ export function initLoginController(
       `Welcome back, ${result.session.ownerName}! Opening dashboard...`,
       "success"
     );
-    window.setTimeout(() => callbacks.onAuthenticated(result.session!), 350);
+    window.setTimeout(() => callbacks.onAuthenticated(result.session!), 300);
   });
 
-  // ---------------- OWNER ACCOUNT REGISTRATION (Email Magic Link Verified) ----------------
+  // ---------------- OWNER ACCOUNT REGISTRATION ----------------
   registerForm?.addEventListener("submit", async (e: SubmitEvent) => {
     e.preventDefault();
     if (
@@ -875,14 +681,14 @@ export function initLoginController(
       registerOwnerBtn,
       true,
       "Creating Account...",
-      "Create Account & Send Verification Link"
+      "Create Owner Account"
     );
     const regResult = await registerOwnerAsync(regData);
     setButtonLoading(
       registerOwnerBtn,
       false,
       "Creating Account...",
-      "Create Account & Send Verification Link"
+      "Create Owner Account"
     );
 
     if (!regResult.success) {
@@ -900,7 +706,7 @@ export function initLoginController(
       if (emailInput) emailInput.value = regData.email.trim().toLowerCase();
       showStatusMessage(
         regResult.message ||
-          "Owner account created! Click the verification link sent to your Gmail to activate and sign in.",
+          "Owner account created! Check your Gmail inbox and click the confirmation link to activate your account.",
         "success"
       );
       return;
@@ -910,14 +716,14 @@ export function initLoginController(
       markLogin2FAVerified(regResult.session.email);
       saveRememberedEmail(regResult.session.email, true);
       showStatusMessage(
-        `Owner account created and verified! Welcome, ${regResult.session.ownerName}.`,
+        `Owner account created! Welcome, ${regResult.session.ownerName}.`,
         "success"
       );
-      window.setTimeout(() => callbacks.onAuthenticated(regResult.session!), 550);
+      window.setTimeout(() => callbacks.onAuthenticated(regResult.session!), 450);
     }
   });
 
-  // ---------------- FORGOT PASSWORD MODAL (Magic Reset Link) ----------------
+  // ---------------- FORGOT PASSWORD MODAL ----------------
   forgotPasswordLink?.addEventListener("click", (e) => {
     e.preventDefault();
     openForgotModal("request");
@@ -934,7 +740,7 @@ export function initLoginController(
     }
   });
 
-  // Mode A: Request Password Reset Magic Link
+  // Mode A: Request Password Reset Email (uses Supabase resetPasswordForEmail)
   forgotForm?.addEventListener("submit", async (e: SubmitEvent) => {
     e.preventDefault();
     if (!recoveryEmailInput) return;
@@ -987,7 +793,7 @@ export function initLoginController(
     );
   });
 
-  // Mode B: Complete Password Recovery after clicking Recovery Magic Link
+  // Mode B: Complete Password Recovery after clicking Recovery Link
   completeRecoveryForm?.addEventListener("submit", async (e: SubmitEvent) => {
     e.preventDefault();
     if (!recoveryNewPasswordInput || !recoveryConfirmPasswordInput) return;
@@ -1033,7 +839,7 @@ export function initLoginController(
         "Password updated! Please sign in with your new password.",
         "success"
       );
-    }, 1200);
+    }, 1100);
   });
 
   return {

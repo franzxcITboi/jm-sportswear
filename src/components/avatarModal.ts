@@ -716,9 +716,22 @@ export function initAvatarCustomizationModal(
           showToast(res.error || "Unable to start verification.");
           return;
         }
-        activeChallenge = res.data;
-        challengeCodeInput = "";
-        showToast("Verification challenge initiated.");
+        if (res.data.deliveryMode === "supabase_email_link") {
+          activeChallenge = null;
+          challengeCodeInput = "";
+          const refreshed = await listOwnerVerificationMethods(ident);
+          if (refreshed.success && refreshed.data) {
+            verificationMethods = refreshed.data;
+          }
+          showToast(
+            res.data.notice ||
+              "Owner email verified against your active Supabase session."
+          );
+        } else {
+          activeChallenge = res.data;
+          challengeCodeInput = "";
+          showToast("Verification challenge initiated.");
+        }
       } finally {
         isBusyMethodAction = false;
         renderVerificationMethodsUi();

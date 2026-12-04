@@ -13,48 +13,8 @@
     <link rel="stylesheet" href="./src/styles/login.css" />
   </head>
   <body>
-    <!-- PRE-LOGIN EMAIL VERIFICATION POP-UP -->
-    <div id="siteOtpGate" class="otp-gate-backdrop" role="dialog" aria-modal="true" aria-labelledby="otpGateTitle">
-      <div class="otp-gate-card" id="otpGateCard">
-        <div class="logo-box" style="margin-bottom:0.95rem;">
-          <img src="./images/logo.png" alt="JM Maker Sportswear Logo" class="otp-gate-logo" />
-          <h2 id="otpGateTitle">Owner Verification</h2>
-          <p class="verse">Email Verification</p>
-          <p class="motto" style="margin-top:0.35rem;">*Verify your owner Gmail via verification link to access the login page.</p>
-        </div>
-
-        <div id="otpGateStatus" class="status-banner" role="alert" hidden></div>
-
-        <form id="siteOtpGateForm" novalidate style="display:flex;flex-direction:column;gap:0.85rem;">
-          <div class="input-group" id="gateGmailWrap">
-            <label for="gateGmailInput">Owner Gmail Address</label>
-            <input
-              type="email"
-              id="gateGmailInput"
-              placeholder="Enter your registered Gmail address"
-              autocomplete="email"
-            />
-            <span class="error-msg" id="gateGmailError"></span>
-          </div>
-
-          <div id="gateNoticeBox" class="otp-notice-box" hidden></div>
-
-          <button type="submit" id="gateSendLinkBtn" class="login-btn">
-            <span class="btn-spinner" aria-hidden="true"></span>
-            <span class="btn-text">Send Verification Link</span>
-          </button>
-
-          <span id="gateCooldownText" class="otp-meta-hint" style="text-align:center;"></span>
-        </form>
-
-        <p class="owner-notice" style="text-align:center;margin-top:0.9rem;">
-          JM Maker Sportswear &bull; Authorized Owner Access Only
-        </p>
-      </div>
-    </div>
-
-    <!-- OWNER LOGIN & ACCOUNT SETUP (Unlocked after Magic Link Verification) -->
-    <div id="authView" class="login-container" hidden>
+    <!-- OWNER LOGIN & ACCOUNT SETUP (Direct Email + Password Auth — Works with Supabase Magic Link OFF) -->
+    <div id="authView" class="login-container">
       <div class="login-card">
         <div class="logo-box">
           <img id="brandLogo" src="./images/logo.png" alt="JM Maker Sportswear Logo" />
@@ -123,7 +83,6 @@
               <input type="checkbox" id="rememberMe" />
               <span>Remember my email</span>
             </label>
-            <a href="#" id="reopenOtpGateLink" class="forgot-link">Verify Different Gmail</a>
           </div>
 
           <button type="submit" id="loginBtn" class="login-btn">
@@ -132,9 +91,9 @@
           </button>
         </form>
 
-        <!-- Owner Account Creation Form (Verified via Email Confirmation Link) -->
+        <!-- Owner Account Creation Form -->
         <form id="registerOwnerForm" novalidate hidden>
-          <div class="form-section-badge">Owner Account Setup (Email Verified)</div>
+          <div class="form-section-badge">Owner Account Setup</div>
 
           <div class="input-group">
             <label for="regOwnerName">Owner Full Name</label>
@@ -212,7 +171,7 @@
 
           <button type="submit" id="registerOwnerBtn" class="login-btn">
             <span class="btn-spinner" aria-hidden="true"></span>
-            <span class="btn-text">Create Account &amp; Send Verification Link</span>
+            <span class="btn-text">Create Owner Account</span>
           </button>
         </form>
 

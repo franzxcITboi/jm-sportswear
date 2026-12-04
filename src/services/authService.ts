@@ -384,9 +384,17 @@ export async function signInOwnerAsync(data: LoginFormValues): Promise<{
   });
 
   if (error || !authData.user) {
+    const rawMsg = error?.message || "";
+    let friendly = rawMsg || "Incorrect email or password. Please try again.";
+    if (/invalid\s+login\s+credentials/i.test(rawMsg)) {
+      friendly = "Incorrect owner email or password. Please try again.";
+    } else if (/email\s+not\s+confirmed/i.test(rawMsg)) {
+      friendly =
+        "Your email is not confirmed yet. Check your Gmail inbox (or spam folder) for the confirmation email, or disable 'Confirm email' in Supabase Auth settings.";
+    }
     return {
       authenticated: false,
-      error: error?.message || "Incorrect email or password. Please try again.",
+      error: friendly,
     };
   }
 
@@ -485,7 +493,7 @@ export async function registerOwnerAsync(
       success: true,
       needsEmailConfirmation: true,
       message:
-        "Owner account created! Please check your Gmail inbox (or spam folder) and click the verification link to activate your account.",
+        "Owner account created! Please check your Gmail inbox (or spam folder) and click the confirmation link to activate your account, then sign in with your password.",
     };
   }
 
@@ -613,6 +621,45 @@ export async function hydrateOwnerSessionAsync(): Promise<OwnerSession | null> {
   };
   saveOwnerSession(session);
   return session;
+}
+
+/**
+ * Re-verifies the signed-in owner's password for restricted dashboard actions
+ * (works even when Supabase Magic Link is disabled).
+ */
+export async function verifyOwnerPasswordAsync(
+  email: string,
+  password: string
+): Promise<{ valid: boolean; error?: string }> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail || !password) {
+    return { valid: false, error: "Please enter your owner password." };
+  }
+
+  if (!isSupabaseConfigured() || !supabase) {
+    const check = verifyOwnerCredentials({
+      email: cleanEmail,
+      password,
+      rememberMe: false,
+    });
+    return check.authenticated
+      ? { valid: true }
+      : { valid: false, error: "Incorrect owner password. Please try again." };
+  }
+
+  const { data, error } = await supabase.auth.signInWithPassword({
+    email: cleanEmail,
+    password,
+  });
+  if (error || !data.user) {
+    return {
+      valid: false,
+      error: /invalid\s+login\s+credentials/i.test(error?.message || "")
+        ? "Incorrect owner password. Please try again."
+        : error?.message || "Unable to verify owner password.",
+    };
+  }
+  return { valid: true };
 }
 
 export async function signOutOwnerAsync(): Promise<void> {

@@ -9,7 +9,6 @@
 import { isSupabaseConfigured } from "../lib/supabaseClient";
 import type { OwnerVerificationMethod } from "../types/system.types";
 import { validatePhMobileNumber } from "../utils/phoneValidation";
-import { requestMagicLink } from "./otpService";
 import type { ServiceResult } from "./paymentProofService";
 import { isUuid } from "./supabaseMappers";
 import {
@@ -412,22 +411,22 @@ export async function startVerificationMethodChallenge(params: {
   const { method } = params;
   const cleanPrimary = (params.primaryEmail || "").trim().toLowerCase();
 
-  // If verifying the owner's primary Supabase Auth Gmail, send a genuine Supabase email link
+  // If verifying the owner's active authenticated Supabase Auth email,
+  // verify directly against the live JWT email claim (works even with Magic Link OFF!)
   if (
     method.methodType === "email" &&
     cleanPrimary &&
     method.normalizedValue === cleanPrimary &&
-    isSupabaseConfigured()
+    isSupabaseConfigured() &&
+    isUuid(method.id)
   ) {
-    const emailRes = await requestMagicLink({
-      email: method.normalizedValue,
-      purpose: "restricted_action",
-      returnPage: "overview",
-    });
-    if (!emailRes.success) {
+    const syncRes = await markOwnerAuthEmailVerifiedInSupabase(method.id);
+    if (!syncRes.success) {
       return {
         success: false,
-        error: emailRes.error || "Unable to send Supabase verification email.",
+        error:
+          syncRes.error ||
+          "Unable to confirm your active authenticated email right now.",
       };
     }
     return {
@@ -437,8 +436,8 @@ export async function startVerificationMethodChallenge(params: {
         methodType: "email",
         contactValue: method.contactValue,
         deliveryMode: "supabase_email_link",
-        cooldownSeconds: 30,
-        notice: `Verification email sent to ${method.contactValue} via Supabase Auth. Open the link in your inbox to confirm ownership.`,
+        cooldownSeconds: 0,
+        notice: `Verified ${method.contactValue} directly against your active Supabase Auth session.`,
       },
     };
   }

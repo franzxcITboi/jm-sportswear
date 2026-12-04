@@ -37,7 +37,6 @@ import {
 import {
   clearLogin2FAVerified,
   getOwner2FASettings,
-  isLogin2FAVerified,
   markLogin2FAVerified,
   recordMagicLinkActionVerified,
   saveOwner2FASettings,
@@ -518,12 +517,14 @@ async function initDashboard(): Promise<void> {
     }
   }
 
-  // Require BOTH pre-login email verification AND authenticated owner session
-  if (!isSessionAuthenticated(session) || !isLogin2FAVerified()) {
+  // Require an authenticated owner session (works directly with Email + Password
+  // even when Supabase Magic Link is disabled)
+  if (!isSessionAuthenticated(session) || !session) {
     allowIntentionalNavigation();
     window.location.replace("./index.html");
     return;
   }
+  markLogin2FAVerified(session.email);
 
   // Enforce immediate redirect if Supabase session expires or signs out elsewhere
   if (isSupabaseConfigured() && supabase) {
