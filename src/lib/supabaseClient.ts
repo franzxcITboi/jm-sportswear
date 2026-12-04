@@ -46,3 +46,8 @@ export function isSupabaseConfigured(): boolean {
 export function getDataStorageMode(): "supabase" | "frontend-local" {
   return supabase ? "supabase" : "frontend-local";
 }
+
+/** Exposes only public Supabase URL and anon/publishable key for Edge Function calls. */
+export function getSupabasePublicConfig(): { url: string; anonKey: string } {
+  return { url: SUPABASE_URL, anonKey: SUPABASE_ANON_KEY };
+}

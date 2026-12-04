@@ -9,6 +9,7 @@
 import { isSupabaseConfigured } from "../lib/supabaseClient";
 import type { OwnerVerificationMethod } from "../types/system.types";
 import { validatePhMobileNumber } from "../utils/phoneValidation";
+import { sendVerificationMethodEmailOtp } from "./emailOtpService";
 import type { ServiceResult } from "./paymentProofService";
 import { isUuid } from "./supabaseMappers";
 import {
@@ -23,7 +24,7 @@ import {
 
 export const MAX_VERIFICATION_EMAILS = 3;
 export const MAX_VERIFICATION_PHONES = 3;
-export const VERIFICATION_OTP_EXPIRY_MS = 30 * 60 * 1000; // 30 minutes
+export const VERIFICATION_OTP_EXPIRY_MS = 5 * 60 * 1000; // 5 minutes
 export const VERIFICATION_RESEND_COOLDOWN_MS = 30 * 60 * 1000; // 30 minutes
 export const VERIFICATION_MAX_ATTEMPTS = 5;
 export const VERIFICATION_MAX_REQUESTS_PER_WINDOW = 5;
@@ -377,6 +378,7 @@ export interface VerificationChallengeStartResult {
   contactValue: string;
   deliveryMode:
     | "supabase_email_link"
+    | "smtp_email_otp"
     | "server_otp_pending_gateway"
     | "local_offline_otp";
   challengeCode?: string;
@@ -442,7 +444,40 @@ export async function startVerificationMethodChallenge(params: {
     };
   }
 
-  // Otherwise run the server-side (or local fallback) hashed 6-digit OTP challenge
+  // For secondary email verification methods (max 3 emails), send a REAL 6-digit
+  // verification code via the backend Gmail SMTP Edge Function (`auth-otp`)!
+  if (
+    method.methodType === "email" &&
+    isSupabaseConfigured() &&
+    isUuid(params.ownerId) &&
+    isUuid(method.id)
+  ) {
+    const smtpRes = await sendVerificationMethodEmailOtp(method.id);
+    if (!smtpRes.success) {
+      return {
+        success: false,
+        error:
+          smtpRes.error ||
+          "Unable to deliver six-digit verification code via Gmail SMTP.",
+      };
+    }
+    return {
+      success: true,
+      data: {
+        methodId: smtpRes.methodId || method.id,
+        methodType: "email",
+        contactValue: smtpRes.contactValue || method.contactValue,
+        deliveryMode: "smtp_email_otp",
+        expiresAt: smtpRes.expiresAt,
+        cooldownSeconds: smtpRes.cooldownSeconds || 1800,
+        notice:
+          smtpRes.notice ||
+          `Six-digit verification code sent via Gmail SMTP to ${method.contactValue}. Enter it within 5 minutes (30-minute resend cooldown active).`,
+      },
+    };
+  }
+
+  // Otherwise run the server-side (or local fallback) hashed 6-digit OTP challenge (e.g., phone methods)
   if (isSupabaseConfigured() && isUuid(params.ownerId) && isUuid(method.id)) {
     const rpcRes = await initiateVerificationMethodChallengeInSupabase(method.id);
     if (!rpcRes.success || !rpcRes.data) {
@@ -451,7 +486,7 @@ export async function startVerificationMethodChallenge(params: {
     const providerLabel =
       method.methodType === "phone"
         ? "External SMS carrier (e.g., Twilio/Semaphore)"
-        : "External secondary-email SMTP Edge Function";
+        : "Backend SMTP service";
     return {
       success: true,
       data: {
@@ -461,7 +496,7 @@ export async function startVerificationMethodChallenge(params: {
         deliveryMode: "server_otp_pending_gateway",
         expiresAt: rpcRes.data.expiresAt,
         cooldownSeconds: rpcRes.data.cooldownSeconds,
-        notice: `Salted SHA-256 OTP challenge created in PostgreSQL (valid 30 min, 30-minute resend cooldown, max 5 attempts). You can enter your code anytime while the cooldown counts down. Note: ${providerLabel} is not connected to this Supabase Free tier project yet.`,
+        notice: `Salted SHA-256 OTP challenge created in PostgreSQL (valid 5 min, 30-minute resend cooldown, max 5 attempts). You can enter your code anytime while the cooldown counts down. Note: ${providerLabel} is not connected to this Supabase Free tier project yet.`,
       },
     };
   }

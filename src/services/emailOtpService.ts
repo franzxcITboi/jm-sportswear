@@ -1,0 +1,393 @@
+// ============================================================================
+// JM MAKER SPORTSWEAR — SMTP 6-DIGIT EMAIL OTP CLIENT SERVICE
+// Calls the hardened `auth-otp` Supabase Edge Function (Gmail SMTP over TLS)
+// and completes genuine Supabase Auth sessions via `supabase.auth.verifyOtp`.
+//
+// Security guarantees:
+//   - Zero SMTP credentials in frontend code.
+//   - Zero client-side OTP generation or client-only authentication bypass.
+//   - Genuine Supabase Auth JWT session established on originating PC browser.
+//   - Cross-device safe: read the 6-digit code in mobile Gmail, enter on PC;
+//     mobile device never authenticates and zero tokens cross devices.
+// ============================================================================
+
+import {
+  getSupabasePublicConfig,
+  isSupabaseConfigured,
+  supabase,
+} from "../lib/supabaseClient";
+import type { OwnerSession } from "../types/auth.types";
+import { hydrateOwnerSessionAsync, saveOwnerSession } from "./authService";
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const OTP_PATTERN = /^\d{6}$/;
+
+export interface SendEmailOtpResult {
+  success: boolean;
+  maskedEmail?: string;
+  expiresAt?: string;
+  expiresInSeconds?: number;
+  cooldownRemainingSeconds?: number;
+  resendAvailableAt?: string | null;
+  locked?: boolean;
+  lockedRemainingSeconds?: number;
+  reason?: string;
+  notice?: string;
+  error?: string;
+}
+
+export interface VerifyEmailOtpResult {
+  success: boolean;
+  session?: OwnerSession;
+  email?: string;
+  locked?: boolean;
+  lockedRemainingSeconds?: number;
+  expired?: boolean;
+  attemptsRemaining?: number;
+  error?: string;
+}
+
+export interface MethodEmailOtpResult {
+  success: boolean;
+  methodId?: string;
+  contactValue?: string;
+  expiresAt?: string;
+  cooldownSeconds?: number;
+  cooldownRemainingSeconds?: number;
+  reason?: string;
+  notice?: string;
+  error?: string;
+}
+
+async function invokeAuthOtpFunction(
+  body: Record<string, unknown>,
+  accessToken?: string
+): Promise<{ status: number; data: Record<string, unknown> }> {
+  if (!isSupabaseConfigured()) {
+    return {
+      status: 503,
+      data: {
+        success: false,
+        error:
+          "Supabase backend is not configured. Configure VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY first.",
+      },
+    };
+  }
+
+  const { url, anonKey } = getSupabasePublicConfig();
+  const endpoint = `${url}/functions/v1/auth-otp`;
+
+  try {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        apikey: anonKey,
+        Authorization: `Bearer ${accessToken || anonKey}`,
+      },
+      body: JSON.stringify(body),
+    });
+
+    const parsed = (await res.json().catch(() => ({}))) as Record<
+      string,
+      unknown
+    >;
+    return { status: res.status, data: parsed };
+  } catch {
+    return {
+      status: 0,
+      data: {
+        success: false,
+        reason: "network_error",
+        error:
+          "Could not reach the authentication server. No email was sent — please check your internet connection and try again.",
+      },
+    };
+  }
+}
+
+function mapVerifyOtpSupabaseError(rawMessage: string): string {
+  const msg = String(rawMessage || "");
+  if (/otp_disabled|email\s+logins?\s+are\s+disabled/i.test(msg)) {
+    return "Email OTP session exchange is disabled in Supabase Auth settings. Enable Email OTP in Supabase Dashboard → Authentication → Providers → Email, or sign in using the Password tab.";
+  }
+  if (/expired/i.test(msg)) {
+    return "Your verification session token expired. Please request a fresh 6-digit code.";
+  }
+  return msg || "Unable to establish an authenticated Supabase session.";
+}
+
+/** Sends a 6-digit login verification code to the owner's Gmail via backend SMTP. */
+export async function sendLoginEmailOtp(
+  email: string
+): Promise<SendEmailOtpResult> {
+  const clean = email.trim().toLowerCase();
+  if (!EMAIL_PATTERN.test(clean)) {
+    return {
+      success: false,
+      error: "Please enter a valid registered Gmail address (e.g., owner@gmail.com).",
+    };
+  }
+
+  const { data } = await invokeAuthOtpFunction({
+    action: "send_login_otp",
+    email: clean,
+  });
+
+  if (!data.success) {
+    return {
+      success: false,
+      reason: String(data.reason || ""),
+      locked: Boolean(data.locked),
+      lockedRemainingSeconds: Number(data.lockedRemainingSeconds) || 0,
+      cooldownRemainingSeconds: Number(data.cooldownRemainingSeconds) || 0,
+      resendAvailableAt: (data.resendAvailableAt as string | null) || null,
+      error: String(
+        data.error || "Unable to send six-digit verification code via SMTP."
+      ),
+    };
+  }
+
+  return {
+    success: true,
+    maskedEmail: String(data.maskedEmail || ""),
+    expiresAt: String(data.expiresAt || ""),
+    expiresInSeconds: Number(data.expiresInSeconds) || 300,
+    cooldownRemainingSeconds: Number(data.cooldownRemainingSeconds) || 1800,
+    resendAvailableAt: (data.resendAvailableAt as string | null) || null,
+    notice: String(
+      data.notice ||
+        "Six-digit verification code sent to your Gmail. Enter it within 5 minutes."
+    ),
+  };
+}
+
+/**
+ * Validates the 6-digit login OTP server-side and immediately establishes a
+ * legitimate Supabase Auth session (`access_token` + `refresh_token`) on this PC.
+ */
+export async function verifyLoginEmailOtp(
+  email: string,
+  code: string
+): Promise<VerifyEmailOtpResult> {
+  const cleanEmail = email.trim().toLowerCase();
+  const cleanCode = code.replace(/\D/g, "");
+
+  if (!EMAIL_PATTERN.test(cleanEmail)) {
+    return { success: false, error: "Please enter a valid Gmail address." };
+  }
+  if (!OTP_PATTERN.test(cleanCode)) {
+    return {
+      success: false,
+      error: "Please enter all 6 numeric digits of your verification code.",
+    };
+  }
+  if (!isSupabaseConfigured() || !supabase) {
+    return {
+      success: false,
+      error: "Supabase authentication is not configured.",
+    };
+  }
+
+  const { data } = await invokeAuthOtpFunction({
+    action: "verify_login_otp",
+    email: cleanEmail,
+    code: cleanCode,
+  });
+
+  if (!data.success || !data.tokenHash) {
+    return {
+      success: false,
+      locked: Boolean(data.locked),
+      lockedRemainingSeconds: Number(data.lockedRemainingSeconds) || 0,
+      expired: Boolean(data.expired),
+      attemptsRemaining:
+        typeof data.attemptsRemaining === "number"
+          ? data.attemptsRemaining
+          : undefined,
+      error: String(data.error || "Invalid or expired 6-digit verification code."),
+    };
+  }
+
+  const verificationType =
+    data.verificationType === "recovery" ? "recovery" : "magiclink";
+  const { data: verifyData, error: verifyErr } = await supabase.auth.verifyOtp({
+    token_hash: String(data.tokenHash),
+    type: verificationType,
+  });
+
+  if (verifyErr || !verifyData.session) {
+    return {
+      success: false,
+      error: mapVerifyOtpSupabaseError(verifyErr?.message || ""),
+    };
+  }
+
+  const session = await hydrateOwnerSessionAsync();
+  if (!session) {
+    return {
+      success: false,
+      error:
+        "Code verified, but your owner profile could not be loaded. Please try again.",
+    };
+  }
+
+  saveOwnerSession(session);
+  return { success: true, session, email: session.email };
+}
+
+/** Sends a 6-digit password reset OTP to the owner's registered Gmail via SMTP. */
+export async function sendRecoveryEmailOtp(
+  email: string
+): Promise<SendEmailOtpResult> {
+  const clean = email.trim().toLowerCase();
+  if (!EMAIL_PATTERN.test(clean)) {
+    return {
+      success: false,
+      error: "Please enter a valid registered Gmail address.",
+    };
+  }
+
+  const { data } = await invokeAuthOtpFunction({
+    action: "send_recovery_otp",
+    email: clean,
+  });
+
+  if (!data.success) {
+    return {
+      success: false,
+      reason: String(data.reason || ""),
+      locked: Boolean(data.locked),
+      lockedRemainingSeconds: Number(data.lockedRemainingSeconds) || 0,
+      cooldownRemainingSeconds: Number(data.cooldownRemainingSeconds) || 0,
+      resendAvailableAt: (data.resendAvailableAt as string | null) || null,
+      error: String(
+        data.error || "Unable to send password reset verification code."
+      ),
+    };
+  }
+
+  return {
+    success: true,
+    maskedEmail: String(data.maskedEmail || ""),
+    expiresAt: String(data.expiresAt || ""),
+    expiresInSeconds: Number(data.expiresInSeconds) || 300,
+    cooldownRemainingSeconds: Number(data.cooldownRemainingSeconds) || 1800,
+    resendAvailableAt: (data.resendAvailableAt as string | null) || null,
+    notice: String(
+      data.notice ||
+        "Six-digit password reset code sent to your Gmail. Enter it within 5 minutes."
+    ),
+  };
+}
+
+/** Verifies a 6-digit recovery OTP and establishes a Supabase recovery session for password update. */
+export async function verifyRecoveryEmailOtp(
+  email: string,
+  code: string
+): Promise<VerifyEmailOtpResult> {
+  const cleanEmail = email.trim().toLowerCase();
+  const cleanCode = code.replace(/\D/g, "");
+
+  if (!EMAIL_PATTERN.test(cleanEmail)) {
+    return { success: false, error: "Please enter a valid Gmail address." };
+  }
+  if (!OTP_PATTERN.test(cleanCode)) {
+    return {
+      success: false,
+      error: "Please enter all 6 numeric digits of your reset code.",
+    };
+  }
+  if (!isSupabaseConfigured() || !supabase) {
+    return {
+      success: false,
+      error: "Supabase authentication is not configured.",
+    };
+  }
+
+  const { data } = await invokeAuthOtpFunction({
+    action: "verify_recovery_otp",
+    email: cleanEmail,
+    code: cleanCode,
+  });
+
+  if (!data.success || !data.tokenHash) {
+    return {
+      success: false,
+      locked: Boolean(data.locked),
+      lockedRemainingSeconds: Number(data.lockedRemainingSeconds) || 0,
+      expired: Boolean(data.expired),
+      attemptsRemaining:
+        typeof data.attemptsRemaining === "number"
+          ? data.attemptsRemaining
+          : undefined,
+      error: String(data.error || "Invalid or expired reset verification code."),
+    };
+  }
+
+  const { data: verifyData, error: verifyErr } = await supabase.auth.verifyOtp({
+    token_hash: String(data.tokenHash),
+    type: "recovery",
+  });
+
+  if (verifyErr || !verifyData.session) {
+    return {
+      success: false,
+      error: mapVerifyOtpSupabaseError(verifyErr?.message || ""),
+    };
+  }
+
+  return { success: true, email: cleanEmail };
+}
+
+/**
+ * Authenticated owner-only: sends a 6-digit OTP via Gmail SMTP to confirm
+ * ownership of a newly added secondary verification email (max 3 emails).
+ */
+export async function sendVerificationMethodEmailOtp(
+  methodId: string
+): Promise<MethodEmailOtpResult> {
+  if (!isSupabaseConfigured() || !supabase) {
+    return {
+      success: false,
+      error: "Supabase authentication is not configured.",
+    };
+  }
+
+  const { data: sessData } = await supabase.auth.getSession();
+  const accessToken = sessData.session?.access_token;
+  if (!accessToken) {
+    return {
+      success: false,
+      error: "Active owner session required to send email verification codes.",
+    };
+  }
+
+  const { data } = await invokeAuthOtpFunction(
+    { action: "send_method_otp", methodId },
+    accessToken
+  );
+
+  if (!data.success) {
+    return {
+      success: false,
+      reason: String(data.reason || ""),
+      cooldownRemainingSeconds: Number(data.cooldownRemainingSeconds) || 0,
+      error: String(
+        data.error || "Unable to send six-digit verification code via SMTP."
+      ),
+    };
+  }
+
+  return {
+    success: true,
+    methodId: String(data.methodId || methodId),
+    contactValue: String(data.contactValue || ""),
+    expiresAt: String(data.expiresAt || ""),
+    cooldownSeconds: Number(data.cooldownSeconds) || 1800,
+    notice: String(
+      data.notice ||
+        "Six-digit verification code sent via Gmail SMTP. Enter the code within 5 minutes."
+    ),
+  };
+}

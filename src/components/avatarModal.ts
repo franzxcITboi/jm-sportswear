@@ -359,11 +359,12 @@ export function initAvatarCustomizationModal(
                   Offline Test Verification Code: <code>${escapeHtml(
                     activeChallenge.challengeCode
                   )}</code>
-                  <span style="font-size:0.72rem;color:var(--text-muted);">(Expires in 30 min &bull; 30m resend cooldown &bull; Max 5 attempts)</span>
+                  <span style="font-size:0.72rem;color:var(--text-muted);">(Expires in 5 min &bull; 30m resend cooldown &bull; Max 5 attempts)</span>
                 </div>`
               : ""
           }
           ${
+            activeChallenge.deliveryMode === "smtp_email_otp" ||
             activeChallenge.deliveryMode === "server_otp_pending_gateway" ||
             activeChallenge.deliveryMode === "local_offline_otp"
               ? `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px;">
