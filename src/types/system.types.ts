@@ -207,7 +207,10 @@ export interface CustomOrder {
   dbId?: string;
   /** Optional reference to CustomerRecord.id (customerCode) */
   customerId?: string;
+  /** Customer's full name (linked with CustomerRecord.fullName) */
   clientName: string;
+  /** Optional team / organization / group name */
+  teamName?: string;
   /** Customer phone / Messenger contact (Interview Q4) */
   clientContact?: string;
   sublimationType: string;

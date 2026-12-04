@@ -13,6 +13,12 @@ import type { PageId } from "../types/system.types";
 import { buildVerificationRedirectUrl } from "../utils/appUrl";
 import { logWarn } from "../utils/logger";
 import { maskEmailAddress } from "../utils/phoneValidation";
+import {
+  fetchAuthLimitStatus,
+  formatDurationCompact,
+  recordVerificationSent,
+  VERIFICATION_RESEND_COOLDOWN_SECONDS,
+} from "./authRateLimitService";
 
 const OWNER_2FA_SETTINGS_KEY = "jm_owner_2fa_settings_v1";
 const LOGIN_2FA_SESSION_KEY = "jm_owner_2fa_verified_session_v1";
@@ -24,17 +30,20 @@ export const MAGIC_LINK_LOGIN_VERIFIED_KEY =
   "jm_owner_magiclink_login_verified_v1";
 export const VERIFICATION_BROADCAST_CHANNEL = "jm_owner_verification_sync_v1";
 
-export const MAGIC_LINK_RESEND_COOLDOWN_SECONDS = 30;
+export const MAGIC_LINK_RESEND_COOLDOWN_SECONDS =
+  VERIFICATION_RESEND_COOLDOWN_SECONDS; // 1800s = 30 minutes
 const MAGIC_LINK_RESEND_COOLDOWN_MS = MAGIC_LINK_RESEND_COOLDOWN_SECONDS * 1000;
-const MAGIC_LINK_RATE_WINDOW_MS = 15 * 60 * 1000; // 15 minutes sliding window
+const MAGIC_LINK_RATE_WINDOW_MS = 60 * 60 * 1000; // 1 hour sliding window
 const MAGIC_LINK_MAX_REQUESTS_PER_WINDOW = 5;
-const MAGIC_LINK_ACTION_VALID_MS = 5 * 60 * 1000; // 5 minutes
+const MAGIC_LINK_ACTION_VALID_MS = 15 * 60 * 1000; // 15 minutes
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 export interface RequestMagicLinkResult {
   success: boolean;
   maskedEmail?: string;
   cooldownRemainingSeconds?: number;
+  lockedRemainingSeconds?: number;
+  resendAvailableAt?: string;
   notice?: string;
   error?: string;
 }
@@ -323,6 +332,7 @@ export async function requestMagicLink(params: {
   bypassCooldown?: boolean;
   originPath?: string;
   returnPage?: PageId;
+  handoffId?: string;
 }): Promise<RequestMagicLinkResult> {
   const email = String(params.email || "").trim().toLowerCase();
   if (!EMAIL_PATTERN.test(email)) {
@@ -337,15 +347,40 @@ export async function requestMagicLink(params: {
   const rateKey = `magic:${email}`;
 
   if (!params.bypassCooldown) {
-    const lastSent = readCooldownMap()[cooldownKey] || 0;
-    if (lastSent && now - lastSent < MAGIC_LINK_RESEND_COOLDOWN_MS) {
-      const waitSec = Math.ceil(
-        (MAGIC_LINK_RESEND_COOLDOWN_MS - (now - lastSent)) / 1000
-      );
+    // 1. Check authoritative server-side lockout & 30-minute resend cooldown FIRST
+    const serverLimits = await fetchAuthLimitStatus(email, params.purpose);
+    const activeLockSec = Math.max(
+      serverLimits.signinLockedSeconds,
+      serverLimits.verifyLockedSeconds
+    );
+    if (activeLockSec > 0) {
       return {
         success: false,
-        cooldownRemainingSeconds: waitSec,
-        error: `Please wait ${waitSec}s before requesting another verification link.`,
+        lockedRemainingSeconds: activeLockSec,
+        error: `Too many authentication attempts. Please wait ${formatDurationCompact(
+          activeLockSec
+        )} before trying again.`,
+      };
+    }
+
+    const lastSent = readCooldownMap()[cooldownKey] || 0;
+    const localWaitSec =
+      lastSent && now - lastSent < MAGIC_LINK_RESEND_COOLDOWN_MS
+        ? Math.ceil((MAGIC_LINK_RESEND_COOLDOWN_MS - (now - lastSent)) / 1000)
+        : 0;
+    const effectiveWaitSec = Math.max(
+      serverLimits.cooldownRemainingSeconds,
+      localWaitSec
+    );
+
+    if (effectiveWaitSec > 0) {
+      return {
+        success: false,
+        cooldownRemainingSeconds: effectiveWaitSec,
+        resendAvailableAt: serverLimits.resendAvailableAt || undefined,
+        error: `A verification link was already sent. Please wait ${formatDurationCompact(
+          effectiveWaitSec
+        )} before requesting another link (you can still complete verification using the email already sent).`,
       };
     }
 
@@ -369,13 +404,13 @@ export async function requestMagicLink(params: {
   }
 
   const maskedEmail = maskEmailAddress(email);
-  recordRateLimitHit(rateKey, now);
 
   try {
     const redirectUrl = buildVerificationRedirectUrl({
       originPath: params.originPath,
       returnPage: params.returnPage,
       purpose: params.purpose,
+      handoffId: params.handoffId,
     });
 
     if (params.purpose === "password_reset") {
@@ -383,17 +418,22 @@ export async function requestMagicLink(params: {
         redirectTo: redirectUrl,
       });
       if (error) {
+        // Delivery failed -> NEVER record a false resend cooldown!
         logWarn("EmailVerify", "Password reset link request failed.", error.message);
         return {
           success: false,
           error: mapSupabaseMagicLinkError(error.message),
         };
       }
+      recordRateLimitHit(rateKey, now);
       writeCooldownTimestamp(cooldownKey, now);
+      const sentMeta = await recordVerificationSent(email, params.purpose);
       return {
         success: true,
         maskedEmail,
-        notice: `Password reset link sent to ${maskedEmail}. Open your Gmail inbox (or spam folder) and click the reset link to set a new password.`,
+        cooldownRemainingSeconds: sentMeta.cooldownSeconds,
+        resendAvailableAt: sentMeta.resendAvailableAt,
+        notice: `Password reset link sent to ${maskedEmail}. Open your Gmail inbox (or spam folder) and click the reset link to set a new password. Next resend available in 30 minutes.`,
       };
     }
 
@@ -406,6 +446,7 @@ export async function requestMagicLink(params: {
     });
 
     if (error) {
+      // Delivery failed -> NEVER record a false resend cooldown!
       logWarn("EmailVerify", "Supabase verification link request failed.", error.message);
       return {
         success: false,
@@ -413,21 +454,25 @@ export async function requestMagicLink(params: {
       };
     }
 
+    recordRateLimitHit(rateKey, now);
     writeCooldownTimestamp(cooldownKey, now);
+    const sentMeta = await recordVerificationSent(email, params.purpose);
     return {
       success: true,
       maskedEmail,
+      cooldownRemainingSeconds: sentMeta.cooldownSeconds,
+      resendAvailableAt: sentMeta.resendAvailableAt,
       notice:
         params.purpose === "restricted_action"
-          ? `Verification link sent to ${maskedEmail}. Open Gmail and click the verification link — you will return directly to this page and unlock automatically.`
-          : `Verification link sent to ${maskedEmail}. Open your Gmail inbox (or spam folder) and click the verification link to return to the login page.`,
+          ? `Verification link sent to ${maskedEmail}. Open Gmail and click the verification link — next resend available in 30 minutes.`
+          : `Verification link sent to ${maskedEmail}. Open Gmail on this PC or on your mobile phone to verify — next resend available in 30 minutes.`,
     };
   } catch (err) {
     logWarn("EmailVerify", "Verification link network request failed.", err);
     return {
       success: false,
       error:
-        "Could not connect to the email verification service. Please check your internet connection and try again.",
+        "Could not connect to the email verification service. No email was sent — please check your connection and try again.",
     };
   }
 }

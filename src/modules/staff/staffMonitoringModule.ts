@@ -211,6 +211,84 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
     return Boolean(rec && (rec.isFinalized || rec.status === "Paid"));
   }
 
+  /**
+   * Immediately synchronizes an approved/edited/discarded overtime record into any
+   * covering unfinalized weekly payroll record so Monthly Salary Earned, Remaining
+   * Unpaid, and Weekly Payroll totals update immediately with zero double-counting.
+   */
+  function syncOvertimeToCoveringPayroll(ot: StaffOvertimeRecord): void {
+    ensureArrays();
+    const coveringRec = ctx.state.staffSalaryRecords.find((r) => {
+      if (r.staffMemberId !== ot.staffMemberId) return false;
+      if (r.isFinalized || r.status === "Paid") return false;
+      if (ot.salaryRecordId && r.id === ot.salaryRecordId) return true;
+      return Boolean(
+        r.periodStart &&
+          r.periodEnd &&
+          ot.overtimeDate >= r.periodStart &&
+          ot.overtimeDate <= r.periodEnd
+      );
+    });
+
+    if (ot.approvalStatus !== "Approved") {
+      ot.salaryRecordId = undefined;
+    } else if (coveringRec) {
+      ot.salaryRecordId = coveringRec.id;
+    }
+
+    if (!coveringRec) return;
+
+    const matchingApprovedOts = ctx.state.staffOvertimeRecords.filter((o) => {
+      if (o.staffMemberId !== coveringRec.staffMemberId) return false;
+      if (o.approvalStatus !== "Approved") return false;
+      if (o.salaryRecordId === coveringRec.id) return true;
+      return Boolean(
+        !o.salaryRecordId &&
+          coveringRec.periodStart &&
+          coveringRec.periodEnd &&
+          o.overtimeDate >= coveringRec.periodStart &&
+          o.overtimeDate <= coveringRec.periodEnd
+      );
+    });
+
+    matchingApprovedOts.forEach((o) => {
+      o.salaryRecordId = coveringRec.id;
+    });
+
+    const newOtHours = roundCurrency(
+      matchingApprovedOts.reduce(
+        (sum, o) => sum + Math.max(0, Number(o.overtimeHours) || 0),
+        0
+      )
+    );
+    const newOtPay = computeOvertimePay(newOtHours);
+    const prevOtPay = coveringRec.overtimePay ?? 0;
+    const adj = coveringRec.adjustments ?? 0;
+    const reg =
+      coveringRec.regularSalary !== undefined
+        ? Math.max(0, roundCurrency(coveringRec.regularSalary))
+        : Math.max(0, roundCurrency(coveringRec.totalEarned - prevOtPay - adj));
+
+    coveringRec.regularSalary = reg;
+    coveringRec.overtimeHours = newOtHours;
+    coveringRec.overtimePay = newOtPay;
+    coveringRec.totalEarned = Math.max(0, roundCurrency(reg + newOtPay + adj));
+    recalcSalaryRecordFromPayments(coveringRec);
+  }
+
+  function wouldDiscardViolatePaidAmount(ot: StaffOvertimeRecord): boolean {
+    if (!ot.salaryRecordId) return false;
+    const rec = ctx.state.staffSalaryRecords.find(
+      (r) => r.id === ot.salaryRecordId
+    );
+    if (!rec) return false;
+    const reducedTotal = Math.max(
+      0,
+      roundCurrency(rec.totalEarned - Math.max(0, ot.overtimePay || 0))
+    );
+    return reducedTotal < roundCurrency(rec.amountPaid);
+  }
+
   function render(): void {
     if (!container) return;
     ensureArrays();
@@ -234,7 +312,8 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
     const monthlySummary = computeMonthlyPayrollSummary(
       staffList,
       salaryRecords,
-      selectedMonthKey
+      selectedMonthKey,
+      overtimeAll
     );
 
     // Build active modal HTML (only one modal open at a time)
@@ -441,7 +520,8 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
     const summary = computeMonthlyPayrollSummary(
       ctx.state.staffMembers,
       ctx.state.staffSalaryRecords,
-      selectedMonthKey
+      selectedMonthKey,
+      ctx.state.staffOvertimeRecords
     );
     const monthLabel = formatMonthKeyLabel(selectedMonthKey);
 
@@ -658,6 +738,22 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
         activePanel = nextPanel;
         render();
       }
+      return;
+    }
+
+    // Quick-jump section navigation inside Panel 1
+    const jumpBtn = target.closest<HTMLElement>("[data-staff-jump]");
+    if (jumpBtn) {
+      const targetId = jumpBtn.getAttribute("data-staff-jump") || "";
+      if (targetId === "staffAttendanceLogSection" && !showAttendanceHistory) {
+        showAttendanceHistory = true;
+        render();
+      }
+      window.setTimeout(() => {
+        document
+          .getElementById(targetId)
+          ?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 20);
       return;
     }
 
@@ -887,17 +983,20 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
       return;
     }
 
-    // Approve / Reject Overtime Record (Owner-Only)
+    // Approve / Reject / Discard Overtime Record (Owner-Only — immediately reflects or discards OT pay)
     const approveOtBtn = target.closest<HTMLElement>("[data-approve-ot-id]");
     const rejectOtBtn = target.closest<HTMLElement>("[data-reject-ot-id]");
-    if (approveOtBtn || rejectOtBtn) {
+    const discardOtBtn = target.closest<HTMLElement>("[data-discard-ot-id]");
+    if (approveOtBtn || rejectOtBtn || discardOtBtn) {
       const otId =
         approveOtBtn?.getAttribute("data-approve-ot-id") ||
         rejectOtBtn?.getAttribute("data-reject-ot-id") ||
+        discardOtBtn?.getAttribute("data-discard-ot-id") ||
         "";
       const nextStatus: StaffOvertimeStatus = approveOtBtn
         ? "Approved"
         : "Rejected";
+      const isDiscardAction = Boolean(discardOtBtn);
       const ot = ctx.state.staffOvertimeRecords.find((o) => o.id === otId);
       if (!ot) return;
       if (isOvertimeLockedByPaidPayroll(ot)) {
@@ -906,15 +1005,46 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
         );
         return;
       }
+      if (nextStatus === "Rejected" && wouldDiscardViolatePaidAmount(ot)) {
+        ctx.showToast(
+          "Cannot discard overtime because part of this overtime pay has already been paid out."
+        );
+        return;
+      }
       const stf = ctx.state.staffMembers.find((s) => s.id === ot.staffMemberId);
+      const actionVerb = approveOtBtn
+        ? "Approve"
+        : isDiscardAction
+        ? "Discard"
+        : "Reject";
       const confirmed = await ctx.confirmAction({
-        title: `${nextStatus === "Approved" ? "Approve" : "Reject"} Overtime`,
-        message: `${nextStatus === "Approved" ? "Approve" : "Reject"} ${
-          ot.overtimeHours
-        } hr(s) of overtime (${formatPeso(ot.overtimePay, true)}) for ${
-          stf?.fullName || ot.staffMemberId
-        } on ${ot.overtimeDate}?`,
-        confirmLabel: nextStatus === "Approved" ? "Approve Overtime" : "Reject",
+        title: `${actionVerb} Overtime`,
+        message:
+          nextStatus === "Approved"
+            ? `Approve ${ot.overtimeHours} hr(s) of overtime (${formatPeso(
+                ot.overtimePay,
+                true
+              )}) for ${stf?.fullName || ot.staffMemberId} on ${
+                ot.overtimeDate
+              }? This will immediately add ${formatPeso(
+                ot.overtimePay,
+                true
+              )} to Monthly Salary Earned.`
+            : `${actionVerb} ${ot.overtimeHours} hr(s) of overtime (${formatPeso(
+                ot.overtimePay,
+                true
+              )}) for ${stf?.fullName || ot.staffMemberId} on ${
+                ot.overtimeDate
+              }? This will immediately remove ${formatPeso(
+                ot.overtimePay,
+                true
+              )} from Monthly Salary Earned.`,
+        confirmLabel:
+          nextStatus === "Approved"
+            ? "Approve & Reflect OT Pay"
+            : isDiscardAction
+            ? "Discard OT Pay"
+            : "Reject Overtime",
         tone: nextStatus === "Approved" ? "primary" : "danger",
       });
       if (!confirmed) return;
@@ -941,15 +1071,20 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
           field: "approvalStatus",
           previousValue: prevStatus,
           updatedValue: nextStatus,
-          note: `Owner marked overtime as ${nextStatus}`,
+          note: isDiscardAction
+            ? "Owner discarded approved overtime pay from monthly salary"
+            : `Owner marked overtime as ${nextStatus}`,
           editedBy: currentActorName(),
         },
       ];
 
+      // Immediately reflect or discard OT pay in any covering weekly payroll & monthly summary
+      syncOvertimeToCoveringPayroll(ot);
+
       appendAuditLog(
         ctx.state,
         "Staff Overtime",
-        `${nextStatus} overtime ${ot.id} for ${stf?.fullName || ot.staffMemberId} (${
+        `${actionVerb}d overtime ${ot.id} for ${stf?.fullName || ot.staffMemberId} (${
           ot.overtimeHours
         }h = ${formatPeso(ot.overtimePay, true)}).`,
         {
@@ -963,8 +1098,14 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
       ctx.refreshAll();
       ctx.showToast(
         nextStatus === "Approved"
-          ? `Overtime approved (${formatPeso(ot.overtimePay, true)}) — ready for weekly payroll.`
-          : `Overtime rejected and excluded from payroll.`
+          ? `Overtime approved — ${formatPeso(
+              ot.overtimePay,
+              true
+            )} is now reflected in Monthly Salary Earned.`
+          : `Overtime discarded — ${formatPeso(
+              ot.overtimePay,
+              true
+            )} removed from Monthly Salary Earned.`
       );
       return;
     }
@@ -1362,6 +1503,7 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
             if (changes.length > 0) {
               targetOt.editHistory = [...(targetOt.editHistory || []), ...changes];
             }
+            syncOvertimeToCoveringPayroll(targetOt);
             appendAuditLog(
               ctx.state,
               "Staff Overtime",
@@ -1372,7 +1514,11 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
               { actionType: "staff_admin", staffMemberId: staffId, recordAffected: targetOt.id }
             );
           }
-          ctx.showToast(`Updated overtime (${formatPeso(calcPay, true)}).`);
+          ctx.showToast(
+            approvalStatus === "Approved"
+              ? `Updated overtime — ${formatPeso(calcPay, true)} immediately reflected in Monthly Salary Earned.`
+              : `Updated overtime (${approvalStatus}) — excluded from Monthly Salary Earned.`
+          );
         } else {
           const otCode = generateNextOvertimeCode(ctx.state.staffOvertimeRecords);
           const matchedAtt = ctx.state.staffAttendance.find(
@@ -1403,6 +1549,7 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
             updatedAt: formatLogbookDateNow(),
           };
           ctx.state.staffOvertimeRecords.unshift(newOt);
+          syncOvertimeToCoveringPayroll(newOt);
           appendAuditLog(
             ctx.state,
             "Staff Overtime",
@@ -1413,7 +1560,9 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
             { actionType: "staff_admin", staffMemberId: staffId, recordAffected: otCode }
           );
           ctx.showToast(
-            `Overtime recorded (${otHours}h = ${formatPeso(calcPay, true)}, ${approvalStatus}).`
+            approvalStatus === "Approved"
+              ? `Overtime recorded & approved — ${formatPeso(calcPay, true)} immediately added to Monthly Salary Earned.`
+              : `Overtime recorded (${otHours}h = ${formatPeso(calcPay, true)}, ${approvalStatus}).`
           );
         }
 

@@ -636,14 +636,24 @@ export function findOrCreateCustomer(
   const cleanName = input.fullName.trim();
   if (cleanName.length < 2) return null;
   if (!Array.isArray(state.customers)) state.customers = [];
+  const cleanContact = (input.contactNumber || "").trim();
+  const cleanOrg = (input.organization || "").trim();
 
   if (input.customerId) {
     const byId = state.customers.find((c) => c.id === input.customerId);
     if (byId) {
-      if (input.contactNumber?.trim() && !byId.contactNumber) {
-        byId.contactNumber = input.contactNumber.trim();
+      // Reuse existing customer relationship when editing an order if name matches or updates same contact
+      const sameName =
+        byId.fullName.trim().toLowerCase() === cleanName.toLowerCase();
+      const sameContact =
+        Boolean(cleanContact) &&
+        byId.contactNumber.trim() === cleanContact;
+      if (sameName || sameContact) {
+        byId.fullName = cleanName;
+        if (cleanContact) byId.contactNumber = cleanContact;
+        if (cleanOrg) byId.organization = cleanOrg;
+        return byId;
       }
-      return byId;
     }
   }
 
@@ -651,9 +661,8 @@ export function findOrCreateCustomer(
     (c) => c.fullName.trim().toLowerCase() === cleanName.toLowerCase()
   );
   if (byName) {
-    if (input.contactNumber?.trim() && !byName.contactNumber) {
-      byName.contactNumber = input.contactNumber.trim();
-    }
+    if (cleanContact) byName.contactNumber = cleanContact;
+    if (cleanOrg) byName.organization = cleanOrg;
     return byName;
   }
 
@@ -662,9 +671,9 @@ export function findOrCreateCustomer(
     id: customerCode,
     customerCode,
     fullName: cleanName,
-    contactNumber: (input.contactNumber || "").trim(),
+    contactNumber: cleanContact,
     email: (input.email || "").trim(),
-    organization: (input.organization || "").trim(),
+    organization: cleanOrg,
     notes: "",
     createdAt: formatTimeNow(),
   };

@@ -455,20 +455,25 @@ export interface OverallMonthlyPayrollSummary {
 }
 
 /**
- * Consolidates all payroll records belonging to `monthKey` (`YYYY-MM`) without
- * double-counting any payroll record. Preserves historical totals even if staff
- * salary rates change later.
+ * Consolidates all payroll records belonging to `monthKey` (`YYYY-MM`) PLUS any
+ * owner-approved overtime records not yet linked into a payroll record for that
+ * month — guaranteeing immediate reflection/discard of OT pay with ZERO
+ * double-counting across weeks or months.
  */
 export function computeMonthlyPayrollSummary(
   staffMembers: StaffMember[],
   salaryRecords: StaffSalaryRecord[],
-  monthKey: string
+  monthKey: string,
+  overtimeRecords: StaffOvertimeRecord[] = []
 ): OverallMonthlyPayrollSummary {
   const staffMap = new Map(staffMembers.map((s) => [s.id, s]));
   const seenRecordIds = new Set<string>();
+  const allKnownSalaryIds = new Set<string>();
   const monthRecords: StaffSalaryRecord[] = [];
 
   for (const rec of salaryRecords || []) {
+    if (rec.id) allKnownSalaryIds.add(rec.id);
+    if (rec.dbId) allKnownSalaryIds.add(rec.dbId);
     if (seenRecordIds.has(rec.id)) continue;
     if (getSalaryRecordAttributionMonth(rec) !== monthKey) continue;
     seenRecordIds.add(rec.id);
@@ -524,6 +529,50 @@ export function computeMonthlyPayrollSummary(
     byStaff.set(rec.staffMemberId, existing);
   }
 
+  // Immediately reflect approved overtime records NOT already counted in a linked payroll record
+  const seenOtIds = new Set<string>();
+  for (const ot of overtimeRecords || []) {
+    if (!ot || seenOtIds.has(ot.id)) continue;
+    seenOtIds.add(ot.id);
+    if (ot.approvalStatus !== "Approved") continue;
+    if (ot.salaryRecordId && allKnownSalaryIds.has(ot.salaryRecordId)) continue;
+    if (!String(ot.overtimeDate || "").startsWith(monthKey)) continue;
+
+    const stf = staffMap.get(ot.staffMemberId);
+    const existing = byStaff.get(ot.staffMemberId) || {
+      staffMemberId: ot.staffMemberId,
+      staffName: stf?.fullName || ot.staffMemberId,
+      positionTitle: stf?.positionTitle || "",
+      monthKey,
+      recordsCount: 0,
+      regularSalary: 0,
+      overtimeHours: 0,
+      overtimePay: 0,
+      adjustments: 0,
+      totalEarned: 0,
+      totalPaid: 0,
+      remainingUnpaid: 0,
+      status: "Unpaid" as StaffSalaryStatus,
+    };
+
+    const otHours = Math.max(0, roundCurrency(ot.overtimeHours ?? 0));
+    const otPay =
+      ot.overtimePay !== undefined
+        ? Math.max(0, roundCurrency(ot.overtimePay))
+        : computeOvertimePay(otHours);
+
+    existing.overtimeHours = roundCurrency(existing.overtimeHours + otHours);
+    existing.overtimePay = roundCurrency(existing.overtimePay + otPay);
+    existing.totalEarned = roundCurrency(existing.totalEarned + otPay);
+    existing.remainingUnpaid = computeRemainingSalary(
+      existing.totalEarned,
+      existing.totalPaid
+    );
+    existing.status = computeSalaryStatus(existing.totalEarned, existing.totalPaid);
+
+    byStaff.set(ot.staffMemberId, existing);
+  }
+
   const perStaff = Array.from(byStaff.values()).sort((a, b) =>
     a.staffName.localeCompare(b.staffName)
   );
@@ -568,16 +617,20 @@ export function computeMonthlyPayrollSummary(
 
 /**
  * Builds chronological monthly overall staff salary chart data strictly from
- * actual recorded payroll records (zero fabricated estimates).
+ * actual recorded payroll records + unlinked approved overtime (zero double-counting).
  */
 export function buildMonthlyPayrollExpenseSeries(
   salaryRecords: StaffSalaryRecord[],
-  yearFilter?: number
+  yearFilter?: number,
+  overtimeRecords: StaffOvertimeRecord[] = []
 ): Array<{ label: string; value: number; sublabel: string }> {
   const totalsByMonth = new Map<string, { earned: number; paid: number }>();
   const seen = new Set<string>();
+  const allKnownSalaryIds = new Set<string>();
 
   for (const rec of salaryRecords || []) {
+    if (rec.id) allKnownSalaryIds.add(rec.id);
+    if (rec.dbId) allKnownSalaryIds.add(rec.dbId);
     if (seen.has(rec.id)) continue;
     seen.add(rec.id);
     const mk = getSalaryRecordAttributionMonth(rec);
@@ -585,6 +638,24 @@ export function buildMonthlyPayrollExpenseSeries(
     const cur = totalsByMonth.get(mk) || { earned: 0, paid: 0 };
     cur.earned = roundCurrency(cur.earned + Math.max(0, roundCurrency(rec.totalEarned)));
     cur.paid = roundCurrency(cur.paid + Math.max(0, roundCurrency(rec.amountPaid)));
+    totalsByMonth.set(mk, cur);
+  }
+
+  const seenOt = new Set<string>();
+  for (const ot of overtimeRecords || []) {
+    if (!ot || seenOt.has(ot.id)) continue;
+    seenOt.add(ot.id);
+    if (ot.approvalStatus !== "Approved") continue;
+    if (ot.salaryRecordId && allKnownSalaryIds.has(ot.salaryRecordId)) continue;
+    const mk = String(ot.overtimeDate || "").slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(mk)) continue;
+    if (yearFilter && !mk.startsWith(`${yearFilter}-`)) continue;
+    const otPay =
+      ot.overtimePay !== undefined
+        ? Math.max(0, roundCurrency(ot.overtimePay))
+        : computeOvertimePay(ot.overtimeHours ?? 0);
+    const cur = totalsByMonth.get(mk) || { earned: 0, paid: 0 };
+    cur.earned = roundCurrency(cur.earned + otPay);
     totalsByMonth.set(mk, cur);
   }
 

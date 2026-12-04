@@ -63,6 +63,7 @@ export type CustomOrderRow = {
   customer_id: string | null;
   order_code: string;
   client_name: string;
+  team_name?: string;
   client_contact: string;
   sublimation_type: string;
   design_details: string;
@@ -794,6 +795,51 @@ export type Database = {
       };
       mark_owner_auth_email_verified: {
         Args: { p_method_id: string };
+        Returns: Json;
+      };
+      get_auth_limit_status: {
+        Args: { p_identifier: string; p_purpose?: string };
+        Returns: Json;
+      };
+      record_verification_send_success: {
+        Args: { p_identifier: string; p_purpose?: string };
+        Returns: Json;
+      };
+      record_auth_attempt_outcome: {
+        Args: { p_identifier: string; p_scope: string; p_succeeded: boolean };
+        Returns: Json;
+      };
+      create_auth_handoff_request: {
+        Args: {
+          p_email: string;
+          p_device_nonce: string;
+          p_flow_type?: string;
+        };
+        Returns: Json;
+      };
+      cancel_auth_handoff_request: {
+        Args: { p_handoff_id: string; p_device_nonce?: string | null };
+        Returns: Json;
+      };
+      poll_auth_handoff_status: {
+        Args: { p_handoff_id: string; p_device_nonce: string };
+        Returns: Json;
+      };
+      approve_auth_handoff_from_device: {
+        Args: { p_handoff_id: string };
+        Returns: Json;
+      };
+      claim_auth_handoff_on_origin: {
+        Args: {
+          p_handoff_id: string;
+          p_device_nonce: string;
+          p_pairing_code: string;
+          p_email: string;
+        };
+        Returns: Json;
+      };
+      complete_same_device_handoff: {
+        Args: { p_handoff_id: string; p_device_nonce: string };
         Returns: Json;
       };
     };

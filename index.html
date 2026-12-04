@@ -89,7 +89,86 @@
             <span class="btn-spinner" aria-hidden="true"></span>
             <span class="btn-text">Sign In</span>
           </button>
+
+          <div class="handoff-toggle-row">
+            <button type="button" id="toggleHandoffPanelBtn" class="handoff-toggle-link">
+              Verify via Email Link (PC or Mobile Gmail)
+            </button>
+          </div>
         </form>
+
+        <!-- Cross-Device / Same-Device Email Verification Handoff Panel -->
+        <div id="emailHandoffPanel" class="handoff-panel" hidden>
+          <div class="handoff-panel-head">
+            <span class="handoff-panel-title">Email Link Verification (PC &amp; Mobile)</span>
+            <button type="button" id="closeHandoffPanelBtn" class="handoff-mini-btn">Hide</button>
+          </div>
+          <p class="handoff-panel-desc">
+            Send a verification link to your Owner Gmail. You may open the link on this PC or in your mobile Gmail app — this PC will securely complete sign-in without sharing tokens.
+          </p>
+
+          <div class="input-group">
+            <label for="handoffEmailInput">Owner Gmail Address</label>
+            <input
+              type="email"
+              id="handoffEmailInput"
+              placeholder="owner@gmail.com"
+              autocomplete="email"
+            />
+            <span class="error-msg" id="handoffEmailError"></span>
+          </div>
+
+          <div id="handoffStatusBox" class="handoff-status-box" hidden></div>
+          <div id="handoffCooldownNote" class="handoff-cooldown-note" hidden></div>
+
+          <div class="handoff-actions-row">
+            <button type="button" id="sendHandoffLinkBtn" class="login-btn handoff-send-btn">
+              <span class="btn-spinner" aria-hidden="true"></span>
+              <span class="btn-text">Send Verification Link</span>
+            </button>
+            <button type="button" id="cancelHandoffBtn" class="secondary-btn handoff-cancel-btn" hidden>
+              Cancel Request
+            </button>
+          </div>
+
+          <!-- Shown automatically when Mobile Gmail approves the PC login request -->
+          <div id="pcPairingBox" class="pc-pairing-box" hidden>
+            <div class="pc-pairing-badge">Mobile Approval Confirmed</div>
+            <p class="handoff-panel-desc" style="margin-bottom: 0.65rem;">
+              Enter the single-use 6-character pairing code shown on your phone and your Owner Password to establish your session on this PC.
+            </p>
+            <div class="input-group">
+              <label for="pcPairingCodeInput">Single-Use Mobile Pairing Code</label>
+              <input
+                type="text"
+                id="pcPairingCodeInput"
+                class="pairing-code-input"
+                maxlength="7"
+                placeholder="e.g., K7M-9Q4"
+                autocomplete="one-time-code"
+              />
+            </div>
+            <div class="input-group" style="margin-top: 0.5rem;">
+              <label for="pcPairingPasswordInput">Owner Password</label>
+              <input
+                type="password"
+                id="pcPairingPasswordInput"
+                placeholder="Enter your owner password"
+                autocomplete="current-password"
+              />
+            </div>
+            <span class="error-msg" id="pcPairingError"></span>
+            <div class="handoff-actions-row" style="margin-top: 0.5rem;">
+              <button type="button" id="pcClaimHandoffBtn" class="login-btn handoff-send-btn">
+                <span class="btn-spinner" aria-hidden="true"></span>
+                <span class="btn-text">Complete PC Sign-In</span>
+              </button>
+              <button type="button" id="pcCancelPairingBtn" class="secondary-btn handoff-cancel-btn">
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
 
         <!-- Owner Account Creation Form -->
         <form id="registerOwnerForm" novalidate hidden>
@@ -215,6 +294,7 @@
           </div>
 
           <div id="recoverySuccess" class="status-banner status-success" hidden></div>
+          <div id="recoveryCooldownNote" class="handoff-cooldown-note" hidden></div>
 
           <div class="modal-actions">
             <button type="button" id="cancelForgotBtn" class="secondary-btn">Cancel</button>
@@ -273,6 +353,54 @@
             </button>
           </div>
         </form>
+      </div>
+    </div>
+
+    <!-- Mobile Cross-Device Approval Modal (Shown ONLY when opening a PC email link on a separate device) -->
+    <div id="mobileHandoffBackdrop" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="mobileHandoffTitle" hidden>
+      <div class="modal-card mobile-handoff-card">
+        <div class="modal-header">
+          <h3 id="mobileHandoffTitle">Approve PC Sign-In</h3>
+          <button type="button" id="closeMobileHandoffBtn" class="modal-close-btn" aria-label="Close modal">&times;</button>
+        </div>
+
+        <p class="modal-desc">
+          You opened a JM Maker verification link requested from another device (PC) for:
+          <strong id="mobileHandoffEmail" class="mobile-handoff-email"></strong>
+        </p>
+
+        <div id="mobileHandoffStatus" class="status-banner" hidden></div>
+
+        <div id="mobileHandoffConfirmStep">
+          <div class="handoff-security-note">
+            Only approve this request if <strong>you</strong> initiated sign-in on your PC browser. For security, this phone's temporary link session will sign out automatically after generating your single-use code.
+          </div>
+          <div class="modal-actions" style="margin-top: 1rem;">
+            <button type="button" id="mobileDenyHandoffBtn" class="secondary-btn">
+              Deny &amp; Cancel
+            </button>
+            <button type="button" id="mobileApproveHandoffBtn" class="login-btn modal-submit-btn">
+              <span class="btn-spinner" aria-hidden="true"></span>
+              <span class="btn-text">Approve PC Sign-In</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="mobilePairingResultBox" class="mobile-pairing-result" hidden>
+          <div class="mobile-pairing-label">Single-Use PC Pairing Code</div>
+          <div id="mobilePairingCodeValue" class="mobile-pairing-code">--- ---</div>
+          <p id="mobilePairingExpiryText" class="mobile-pairing-meta">
+            Expires in 5 minutes &bull; Single-use only
+          </p>
+          <p class="handoff-security-note" style="margin-top: 0.75rem;">
+            Return to your <strong>PC browser</strong> and enter this code along with your Owner Password. This mobile device's temporary session has been signed out automatically.
+          </p>
+          <div class="modal-actions" style="margin-top: 1rem;">
+            <button type="button" id="mobileHandoffDoneBtn" class="secondary-btn">
+              Done
+            </button>
+          </div>
+        </div>
       </div>
     </div>
 

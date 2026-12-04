@@ -1315,11 +1315,68 @@ body,
 }
 
 /* ================= STAFF MONITORING DIAGRAM LAYOUT (PHOTOS 2 & 3) ================= */
+.staff-quick-nav {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+}
+
+.staff-quick-nav-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  margin-right: 2px;
+}
+
+.staff-quick-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.staff-quick-pill:hover {
+  border-color: var(--brand-red);
+  color: var(--brand-red);
+  background: var(--brand-red-soft);
+}
+
+.staff-quick-pill.is-highlight {
+  border-color: var(--brand-red);
+  background: rgba(198, 40, 40, 0.1);
+  color: var(--brand-red);
+}
+
+.staff-compact-table th,
+.staff-compact-table td {
+  padding: 7px 7px !important;
+  font-size: 0.79rem;
+}
+
 .staff-diagram-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.02fr) minmax(0, 1.25fr);
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1.2fr);
   gap: 12px;
   align-items: stretch;
+}
+
+@media (max-width: 1180px) {
+  .staff-diagram-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .staff-diagram-left {

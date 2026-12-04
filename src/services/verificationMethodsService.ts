@@ -23,11 +23,11 @@ import {
 
 export const MAX_VERIFICATION_EMAILS = 3;
 export const MAX_VERIFICATION_PHONES = 3;
-export const VERIFICATION_OTP_EXPIRY_MS = 10 * 60 * 1000;
-export const VERIFICATION_RESEND_COOLDOWN_MS = 30 * 1000;
+export const VERIFICATION_OTP_EXPIRY_MS = 30 * 60 * 1000; // 30 minutes
+export const VERIFICATION_RESEND_COOLDOWN_MS = 30 * 60 * 1000; // 30 minutes
 export const VERIFICATION_MAX_ATTEMPTS = 5;
 export const VERIFICATION_MAX_REQUESTS_PER_WINDOW = 5;
-export const VERIFICATION_RATE_WINDOW_MS = 15 * 60 * 1000;
+export const VERIFICATION_RATE_WINDOW_MS = 2 * 60 * 60 * 1000;
 
 interface LocalChallengeRecord {
   code: string;
@@ -461,7 +461,7 @@ export async function startVerificationMethodChallenge(params: {
         deliveryMode: "server_otp_pending_gateway",
         expiresAt: rpcRes.data.expiresAt,
         cooldownSeconds: rpcRes.data.cooldownSeconds,
-        notice: `Salted SHA-256 OTP challenge created in PostgreSQL (valid 10 min, 30s cooldown, max 5 attempts). Note: ${providerLabel} is not connected to this Supabase Free tier project yet — connect an SMS/SMTP dispatcher to deliver the code automatically, then submit the 6-digit code below.`,
+        notice: `Salted SHA-256 OTP challenge created in PostgreSQL (valid 30 min, 30-minute resend cooldown, max 5 attempts). You can enter your code anytime while the cooldown counts down. Note: ${providerLabel} is not connected to this Supabase Free tier project yet.`,
       },
     };
   }
@@ -476,9 +476,12 @@ export async function startVerificationMethodChallenge(params: {
     const waitSec = Math.ceil(
       (VERIFICATION_RESEND_COOLDOWN_MS - (now - prev.sentAtMs)) / 1000
     );
+    const waitMins = Math.floor(waitSec / 60);
+    const waitRem = waitSec % 60;
+    const waitText = waitMins > 0 ? `${waitMins}m ${waitRem}s` : `${waitSec}s`;
     return {
       success: false,
-      error: `Please wait ${waitSec}s before requesting another verification code.`,
+      error: `Please wait ${waitText} before requesting another verification code. You can still submit your already-issued code.`,
     };
   }
 
@@ -514,9 +517,9 @@ export async function startVerificationMethodChallenge(params: {
       deliveryMode: "local_offline_otp",
       challengeCode: code,
       expiresAt: new Date(expiresAtMs).toISOString(),
-      cooldownSeconds: 30,
+      cooldownSeconds: 1800,
       notice:
-        "Offline local mode: enter the 6-digit test code below within 10 minutes to verify this contact.",
+        "Offline local mode: enter the 6-digit test code below within 30 minutes to verify this contact (30-minute resend cooldown active).",
     },
   };
 }

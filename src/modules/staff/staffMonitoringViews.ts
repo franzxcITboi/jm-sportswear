@@ -253,16 +253,6 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
     monthlySummary.perStaff.map((r) => [r.staffMemberId, r])
   );
 
-  // Latest weekly salary record per staff
-  const latestWeeklyByStaff = new Map<string, StaffSalaryRecord>();
-  for (const rec of [...salaryRecords].sort((a, b) =>
-    (b.periodEnd || b.periodLabel).localeCompare(a.periodEnd || a.periodLabel)
-  )) {
-    if (!latestWeeklyByStaff.has(rec.staffMemberId)) {
-      latestWeeklyByStaff.set(rec.staffMemberId, rec);
-    }
-  }
-
   const staffOverviewRows =
     staffList.length > 0
       ? staffList
@@ -273,7 +263,6 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
               approvedPay: 0,
             };
             const mRow = monthlyPerStaffMap.get(s.id);
-            const wRec = latestWeeklyByStaff.get(s.id);
             const isSelected = s.id === selectedStaffId;
             const basis =
               s.payBasis ||
@@ -281,8 +270,15 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
 
             return `<tr class="${isSelected ? "staff-row-selected" : ""}">
               <td>
-                <strong>${escapeHtml(s.fullName)}</strong>
-                <div style="font-size:0.72rem;color:var(--text-muted);">${escapeHtml(
+                <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                  <strong>${escapeHtml(s.fullName)}</strong>
+                  <span class="status-pill ${
+                    s.accountStatus === "Active" ? "status-available" : "status-out"
+                  }" style="font-size:0.65rem;padding:1px 6px;">${escapeHtml(
+              s.accountStatus
+            )}</span>
+                </div>
+                <div style="font-size:0.71rem;color:var(--text-muted);">${escapeHtml(
                   s.staffCode
                 )} &bull; ${escapeHtml(s.positionTitle)}${
               s.age ? ` &bull; Age ${s.age}` : ""
@@ -290,28 +286,23 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
               </td>
               <td>
                 <strong>${formatPeso(s.salaryRate || 0, true)}</strong>
-                <div style="font-size:0.71rem;color:var(--text-muted);">${escapeHtml(
+                <div style="font-size:0.7rem;color:var(--text-muted);">${escapeHtml(
                   basis
                 )}</div>
+                ${
+                  otStat.approvedHrs > 0
+                    ? `<div style="font-size:0.7rem;font-weight:700;color:var(--brand-red);">+${otStat.approvedHrs}h OT (${formatPeso(
+                        otStat.approvedPay,
+                        true
+                      )})</div>`
+                    : ""
+                }
               </td>
               <td>
                 <span style="color:var(--green-text);font-weight:700;">${attStat.present}d Present</span>
-                <div style="font-size:0.71rem;color:${
+                <div style="font-size:0.7rem;color:${
                   attStat.absent > 0 ? "var(--brand-red)" : "var(--text-muted)"
                 };">${attStat.absent} Absent</div>
-              </td>
-              <td>
-                <strong>${otStat.approvedHrs}h</strong>
-                <div style="font-size:0.71rem;color:var(--text-muted);">${formatPeso(
-                  otStat.approvedPay,
-                  true
-                )}</div>
-              </td>
-              <td>
-                <strong>${formatPeso(wRec?.totalEarned || 0, true)}</strong>
-                <div style="font-size:0.71rem;color:var(--text-muted);">${
-                  wRec ? escapeHtml(wRec.periodLabel) : "No payroll yet"
-                }</div>
               </td>
               <td>
                 <strong>${formatPeso(mRow?.totalEarned || 0, true)}</strong>
@@ -323,9 +314,6 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
                     : `<span class="status-pill status-pending">No Payroll</span>`
                 }</div>
               </td>
-              <td><span class="status-pill ${
-                s.accountStatus === "Active" ? "status-available" : "status-out"
-              }">${escapeHtml(s.accountStatus)}</span></td>
               <td>
                 <div style="display:flex;gap:4px;flex-wrap:wrap;">
                   <button type="button" class="btn ${
@@ -336,13 +324,13 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
                   )}">Edit</button>
                   <button type="button" class="btn btn-danger-outline btn-sm" data-del-staff-id="${escapeHtml(
                     s.id
-                  )}">Delete</button>
+                  )}">Del</button>
                 </div>
               </td>
             </tr>`;
           })
           .join("")
-      : `<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:18px;">No staff members registered yet. Click <strong>+ Add Staff</strong> to register your team.</td></tr>`;
+      : `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:18px;">No staff members registered yet. Click <strong>+ Add Staff</strong> to register your team.</td></tr>`;
 
   // Inline Selected Staff Profile Card
   const selectedStaff = staffList.find((s) => s.id === selectedStaffId) || staffList[0];
@@ -420,10 +408,15 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
             <span class="staff-meta-label">${escapeHtml(monthLabel)} Summary</span>
             <span class="staff-meta-val">${selAtt.present}d Present &bull; ${
       selAtt.absent
-    } Absent &bull; ${selOt.approvedHrs}h OT (${formatPeso(
+    } Absent</span>
+            <div style="font-size:0.73rem;color:var(--text-secondary);margin-top:2px;">
+              Reg ${formatPeso(selMonth?.regularSalary || 0, true)} + OT ${
+      selOt.approvedHrs
+    }h (${formatPeso(selOt.approvedPay, true)}) = <strong>${formatPeso(
       selMonth?.totalEarned || 0,
       true
-    )})</span>
+    )}</strong>
+            </div>
           </div>
         </div>
 
@@ -463,7 +456,7 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
               <td>
                 <select class="toolbar-input att-status-sel" data-att-status="${escapeHtml(
                   staff.id
-                )}" style="width:auto;min-width:112px;">
+                )}" style="width:94px;min-width:90px;padding:5px 6px;">
                   ${ATTENDANCE_STATUSES.map(
                     (st) =>
                       `<option value="${st}" ${
@@ -474,15 +467,15 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
               </td>
               <td><input type="time" class="toolbar-input" data-att-in="${escapeHtml(
                 staff.id
-              )}" value="${escapeHtml(curTimeIn)}" style="width:112px;" /></td>
+              )}" value="${escapeHtml(curTimeIn)}" style="width:94px;padding:5px 5px;" /></td>
               <td><input type="time" class="toolbar-input" data-att-out="${escapeHtml(
                 staff.id
-              )}" value="${escapeHtml(curTimeOut)}" style="width:112px;" /></td>
+              )}" value="${escapeHtml(curTimeOut)}" style="width:94px;padding:5px 5px;" /></td>
               <td><input type="text" class="toolbar-input" data-att-remarks="${escapeHtml(
                 staff.id
               )}" value="${escapeHtml(
               curRemarks
-            )}" placeholder="Optional note" style="min-width:120px;" /></td>
+            )}" placeholder="Note" style="width:100%;min-width:74px;padding:5px 7px;" /></td>
               <td>
                 <button type="button" class="btn ${
                   isMarked ? "btn-light" : "btn-red"
@@ -562,6 +555,13 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
                       : ""
                   }
                   ${
+                    !isLocked && ot.approvalStatus === "Approved"
+                      ? `<button type="button" class="btn btn-danger-outline btn-sm" data-discard-ot-id="${escapeHtml(
+                          ot.id
+                        )}" title="Immediately remove this OT pay from Monthly Salary Earned">Discard</button>`
+                      : ""
+                  }
+                  ${
                     !isLocked && ot.approvalStatus === "Pending"
                       ? `<button type="button" class="btn btn-light btn-sm" data-reject-ot-id="${escapeHtml(
                           ot.id
@@ -637,11 +637,32 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
     <div id="staffPanel1View" ${
       activePanel !== "staff-attendance" ? "hidden" : ""
     } style="display:${activePanel === "staff-attendance" ? "flex" : "none"};flex-direction:column;gap:12px;">
+      <!-- Clean Quick-Jump Sub-Navigation Bar for Panel 1 -->
+      <div class="staff-quick-nav" aria-label="Quick section jump">
+        <span class="staff-quick-nav-label">Jump to:</span>
+        <button type="button" class="staff-quick-pill" data-staff-jump="staffProfilesSection">
+          Staff Profiles (${staffList.length})
+        </button>
+        <button type="button" class="staff-quick-pill" data-staff-jump="staffDailyAttendanceSection">
+          Daily Attendance (${presentToday}/${activeStaff.length})
+        </button>
+        <button type="button" class="staff-quick-pill ${
+          pendingOtCount > 0 ? "is-highlight" : ""
+        }" data-staff-jump="staffOvertimeSection">
+          Overtime \u20B1${OVERTIME_HOURLY_RATE}/hr (${
+    pendingOtCount > 0 ? `${pendingOtCount} Pending` : `${overtimeAll.length}`
+  })
+        </button>
+        <button type="button" class="staff-quick-pill" data-staff-jump="staffAttendanceLogSection">
+          Attendance Log (${filteredAttHistory.length})
+        </button>
+      </div>
+
       <!-- SUPPLIED DIAGRAM LAYOUT: Left [Staff Overview + Overtime] | Right [Daily Staff Attendance] -->
       <div class="staff-diagram-grid">
         <div class="staff-diagram-left">
           <!-- 1A. Staff Overview & Inline Profile -->
-          <section class="module-card staff-overview-card">
+          <section class="module-card staff-overview-card" id="staffProfilesSection">
             <div class="module-top">
               <div class="title-with-tip">
                 <h2>Staff Overview &amp; Profiles (${staffList.length})</h2>
@@ -655,16 +676,13 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
             </div>
 
             <div class="table-scroll">
-              <table class="clean-table">
+              <table class="clean-table staff-compact-table">
                 <thead>
                   <tr>
                     <th>Staff Member</th>
-                    <th>Pay Arrangement</th>
-                    <th>Attendance (${escapeHtml(monthLabel)})</th>
-                    <th>Approved OT</th>
-                    <th>Latest Payroll</th>
+                    <th>Pay &amp; OT</th>
+                    <th>Attendance</th>
                     <th>Monthly Earned</th>
-                    <th>Status</th>
                     <th>Actions</th>
                   </tr>
                 </thead>
@@ -730,7 +748,7 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
 
         <div class="staff-diagram-right">
           <!-- 1B. Daily Staff Attendance (Right Column Panel matching Diagram) -->
-          <section class="module-card staff-attendance-card">
+          <section class="module-card staff-attendance-card" id="staffDailyAttendanceSection">
             <div class="module-top">
               <div class="title-with-tip">
                 <h2>Daily Staff Attendance</h2>
@@ -749,11 +767,11 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
             </div>
 
             <div class="table-scroll">
-              <table class="clean-table">
+              <table class="clean-table staff-compact-table">
                 <thead>
                   <tr>
                     <th>Staff Member</th>
-                    <th>Attendance Status</th>
+                    <th>Status</th>
                     <th>Time In</th>
                     <th>Time Out</th>
                     <th>Remarks</th>
@@ -768,7 +786,7 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
       </div>
 
       <!-- 1D. Attendance Records History (Full-Width Bottom Panel matching Diagram) -->
-      <section class="module-card staff-records-card">
+      <section class="module-card staff-records-card" id="staffAttendanceLogSection">
         <div class="module-top">
           <button type="button" id="toggleAttHistoryBtn" class="collapsible-section-toggle">
             <div class="title-with-tip">
@@ -836,7 +854,8 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
 
   const expenseSeries = buildMonthlyPayrollExpenseSeries(
     salaryRecords,
-    Number(selYearStr) || undefined
+    Number(selYearStr) || undefined,
+    overtimeAll
   );
   const expenseChartHtml = renderBarChartSvg(expenseSeries, {
     height: 185,

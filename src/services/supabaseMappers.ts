@@ -163,6 +163,7 @@ export function mapOrderRowToDomain(
         ? customerUuidToCode.get(row.customer_id)
         : undefined,
     clientName: row.client_name,
+    teamName: row.team_name || "",
     clientContact: row.client_contact || "",
     sublimationType: row.sublimation_type,
     designDetails: row.design_details || "",

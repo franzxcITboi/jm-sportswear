@@ -88,6 +88,7 @@ export function buildVerificationRedirectUrl(options?: {
   originPath?: string | null;
   returnPage?: PageId | null;
   purpose?: MagicLinkPurpose;
+  handoffId?: string | null;
 }): string {
   const baseUrl = getAppBaseUrl();
   const purpose = options?.purpose || "login_gate";
@@ -107,6 +108,9 @@ export function buildVerificationRedirectUrl(options?: {
   const safePath = sanitizeSafeInternalPath(currentPath);
   const targetPath = safePath === "/dashboard.html" ? "/" : safePath;
   const params = new URLSearchParams({ verify_flow: purpose });
+  if (options?.handoffId) {
+    params.set("handoff", options.handoffId);
+  }
   return `${baseUrl}${targetPath}?${params.toString()}`;
 }
 

@@ -784,6 +784,7 @@ async function syncSystemStateToSupabase(
         : null,
       order_code: o.id,
       client_name: o.clientName,
+      team_name: o.teamName || "",
       client_contact: o.clientContact || "",
       sublimation_type: o.sublimationType,
       design_details: o.designDetails || "",
@@ -820,10 +821,10 @@ async function syncSystemStateToSupabase(
 
     if (
       ordersErr &&
-      /fulfillment_edit_history|column/i.test(ordersErr.message || "")
+      /fulfillment_edit_history|team_name|column/i.test(ordersErr.message || "")
     ) {
       const legacyOrders = orderPayloads.map(
-        ({ fulfillment_edit_history: _feh, ...rest }) => rest
+        ({ fulfillment_edit_history: _feh, team_name: _tn, ...rest }) => rest
       );
       const retry = await supabase
         .from("custom_orders")

@@ -14,6 +14,7 @@ import {
   DEFAULT_LOGO_PATH,
 } from "../config/constants";
 import { getOwnerSession, saveOwnerSession } from "../services/authService";
+import { formatDurationCompact } from "../services/authRateLimitService";
 import {
   getOwner2FASettings,
   saveOwner2FASettings,
@@ -130,6 +131,43 @@ export function initAvatarCustomizationModal(
   let activeChallenge: VerificationChallengeStartResult | null = null;
   let challengeCodeInput = "";
   let challengeErrorMsg = "";
+  let challengeCooldownUntilMs = 0;
+  let challengeCooldownTimerId: number | null = null;
+
+  function stopChallengeCooldownTimer(): void {
+    if (challengeCooldownTimerId !== null) {
+      window.clearInterval(challengeCooldownTimerId);
+      challengeCooldownTimerId = null;
+    }
+  }
+
+  function startChallengeCooldownTimer(seconds: number): void {
+    stopChallengeCooldownTimer();
+    const safeSec = Math.max(0, Math.ceil(seconds));
+    if (safeSec <= 0) {
+      challengeCooldownUntilMs = 0;
+      return;
+    }
+    challengeCooldownUntilMs = Date.now() + safeSec * 1000;
+    challengeCooldownTimerId = window.setInterval(() => {
+      const btn = document.getElementById("vmResendOtpBtn") as HTMLButtonElement | null;
+      const rem = Math.max(0, Math.ceil((challengeCooldownUntilMs - Date.now()) / 1000));
+      if (rem <= 0) {
+        challengeCooldownUntilMs = 0;
+        stopChallengeCooldownTimer();
+        if (btn) {
+          btn.disabled = isBusyMethodAction;
+          btn.textContent =
+            activeChallenge?.deliveryMode === "supabase_email_link"
+              ? "Resend Email Link"
+              : "Resend";
+        }
+      } else if (btn) {
+        btn.disabled = true;
+        btn.textContent = `Resend (${formatDurationCompact(rem)})`;
+      }
+    }, 1000);
+  }
 
   function getActiveOwnerIdentity(): { ownerId?: string; primaryEmail: string } {
     const sess = getOwnerSession();
@@ -300,6 +338,11 @@ export function initAvatarCustomizationModal(
         </div>`
       : "";
 
+    const resendRemSec =
+      challengeCooldownUntilMs > Date.now()
+        ? Math.ceil((challengeCooldownUntilMs - Date.now()) / 1000)
+        : 0;
+
     const challengePanelHtml = activeChallenge
       ? `<div class="verif-challenge-box">
           <div class="verif-form-head">
@@ -316,7 +359,7 @@ export function initAvatarCustomizationModal(
                   Offline Test Verification Code: <code>${escapeHtml(
                     activeChallenge.challengeCode
                   )}</code>
-                  <span style="font-size:0.72rem;color:var(--text-muted);">(Expires in 10 min &bull; Max 5 attempts)</span>
+                  <span style="font-size:0.72rem;color:var(--text-muted);">(Expires in 30 min &bull; 30m resend cooldown &bull; Max 5 attempts)</span>
                 </div>`
               : ""
           }
@@ -337,13 +380,21 @@ export function initAvatarCustomizationModal(
                     isBusyMethodAction ? "disabled" : ""
                   }>Confirm Verification</button>
                   <button type="button" class="btn btn-light btn-sm" id="vmResendOtpBtn" ${
-                    isBusyMethodAction ? "disabled" : ""
-                  }>Resend</button>
+                    isBusyMethodAction || resendRemSec > 0 ? "disabled" : ""
+                  }>${
+                    resendRemSec > 0
+                      ? `Resend (${formatDurationCompact(resendRemSec)})`
+                      : "Resend"
+                  }</button>
                 </div>`
               : `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
                   <button type="button" class="btn btn-light btn-sm" id="vmResendOtpBtn" ${
-                    isBusyMethodAction ? "disabled" : ""
-                  }>Resend Email Link</button>
+                    isBusyMethodAction || resendRemSec > 0 ? "disabled" : ""
+                  }>${
+                    resendRemSec > 0
+                      ? `Resend (${formatDurationCompact(resendRemSec)})`
+                      : "Resend Email Link"
+                  }</button>
                 </div>`
           }
           ${
@@ -449,6 +500,8 @@ export function initAvatarCustomizationModal(
     showMethodForm = false;
     editingMethodId = null;
     formErrorMsg = "";
+    stopChallengeCooldownTimer();
+    challengeCooldownUntilMs = 0;
     activeChallenge = null;
     challengeCodeInput = "";
     challengeErrorMsg = "";
@@ -529,6 +582,7 @@ export function initAvatarCustomizationModal(
   }
 
   function closeModal(): void {
+    stopChallengeCooldownTimer();
     if (modal) modal.hidden = true;
   }
 
@@ -730,7 +784,10 @@ export function initAvatarCustomizationModal(
         } else {
           activeChallenge = res.data;
           challengeCodeInput = "";
-          showToast("Verification challenge initiated.");
+          if (res.data.cooldownSeconds > 0) {
+            startChallengeCooldownTimer(res.data.cooldownSeconds);
+          }
+          showToast("Verification challenge initiated (30-minute resend cooldown active).");
         }
       } finally {
         isBusyMethodAction = false;
@@ -740,6 +797,8 @@ export function initAvatarCustomizationModal(
     }
 
     if (target.closest("#vmDismissChallengeBtn")) {
+      stopChallengeCooldownTimer();
+      challengeCooldownUntilMs = 0;
       activeChallenge = null;
       challengeCodeInput = "";
       challengeErrorMsg = "";
@@ -768,7 +827,10 @@ export function initAvatarCustomizationModal(
         }
         activeChallenge = res.data;
         challengeCodeInput = "";
-        showToast("Fresh verification code issued.");
+        if (res.data.cooldownSeconds > 0) {
+          startChallengeCooldownTimer(res.data.cooldownSeconds);
+        }
+        showToast("Fresh verification code issued (30-minute resend cooldown active).");
       } finally {
         isBusyMethodAction = false;
         renderVerificationMethodsUi();

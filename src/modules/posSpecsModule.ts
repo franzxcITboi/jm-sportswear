@@ -29,6 +29,7 @@ import {
   appendAuditLog,
   appendLogbookEntry,
   createEmptyFulfillmentChecklist,
+  findOrCreateCustomer,
   getSelectedOrder,
   hasDuplicatePaymentReference,
   normalizePaymentRef,
@@ -74,7 +75,9 @@ import {
 import type { ModuleContext } from "./moduleTypes";
 
 interface OrderFormDraft {
+  customerId?: string;
   clientName: string;
+  teamName: string;
   clientContact: string;
   sublimationType: string;
   designDetails: string;
@@ -92,7 +95,9 @@ interface OrderFormDraft {
 
 function createBlankDraft(): OrderFormDraft {
   return {
+    customerId: undefined,
     clientName: "",
+    teamName: "",
     clientContact: "",
     sublimationType: ORDER_PACKAGE_OPTIONS[0].label,
     designDetails: "",
@@ -111,7 +116,9 @@ function createBlankDraft(): OrderFormDraft {
 
 function createDraftFromOrder(order: CustomOrder): OrderFormDraft {
   return {
+    customerId: order.customerId,
     clientName: order.clientName,
+    teamName: order.teamName || "",
     clientContact: order.clientContact || "",
     sublimationType: order.sublimationType,
     designDetails: order.designDetails || "",
@@ -204,7 +211,12 @@ function buildOfficialReceiptHtml(
         <div class="rcpt-kv-row"><span class="rcpt-k">Order Number</span><strong class="rcpt-v">#${escapeHtml(order.id)}</strong></div>
         <div class="rcpt-kv-row"><span class="rcpt-k">Transaction Date</span><strong class="rcpt-v">${escapeHtml(txnDate)}</strong></div>
         <div class="rcpt-kv-row"><span class="rcpt-k">Sales Category</span><strong class="rcpt-v">Custom Order</strong></div>
-        <div class="rcpt-kv-row"><span class="rcpt-k">Customer / Team</span><strong class="rcpt-v">${escapeHtml(order.clientName)}</strong></div>
+        <div class="rcpt-kv-row"><span class="rcpt-k">Customer Name</span><strong class="rcpt-v">${escapeHtml(order.clientName)}</strong></div>
+        ${
+          order.teamName
+            ? `<div class="rcpt-kv-row"><span class="rcpt-k">Team / Organization</span><strong class="rcpt-v">${escapeHtml(order.teamName)}</strong></div>`
+            : ""
+        }
         ${
           order.clientContact
             ? `<div class="rcpt-kv-row"><span class="rcpt-k">Contact Number</span><strong class="rcpt-v">${escapeHtml(order.clientContact)}</strong></div>`
@@ -369,6 +381,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
   let posSalesCategory: SalesCategory = "custom_orders";
   let formMode: "create" | "edit" = "create";
   let draft: OrderFormDraft = createBlankDraft();
+  let customerNameErrorMsg = "";
   let contactErrorMsg = "";
   let receiptModalOrderId: string | null = null;
   let manualPayMethod: PaymentMethod = "Cash";
@@ -568,7 +581,13 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
               <p class="spec-client">Order <strong>#${escapeHtml(activeOrder.id)} — ${escapeHtml(
           activeOrder.clientName
-        )}</strong></p>
+        )}</strong>${
+          activeOrder.teamName
+            ? ` <span class="module-tag tag-blue" style="margin-left:4px;">${escapeHtml(
+                activeOrder.teamName
+              )}</span>`
+            : ""
+        }</p>
               ${
                 activeOrder.jerseyTemplateImage
                   ? `<button type="button" class="proof-inline-chip" data-preview-src="${escapeHtml(activeOrder.jerseyTemplateImage)}" data-preview-title="Template — Order #${escapeHtml(activeOrder.id)}">
@@ -1016,25 +1035,58 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
               </div>
             </div>
 
-            <div class="form-grid-2">
-              <div class="field">
-                <label for="posClientInput">Customer / Team Name *</label>
-                <input type="text" id="posClientInput" value="${escapeHtml(
-                  draft.clientName
-                )}" placeholder="e.g., Cabuyao Eagles" required />
-              </div>
-              <div class="field">
-                <label for="posClientContactInput">Philippine Mobile *</label>
+            <!-- DEDICATED CUSTOMER INFORMATION PANEL -->
+            <div class="size-matrix-box" style="margin-bottom:8px;">
+              <span class="matrix-title">Customer Information</span>
+              <div class="field" style="margin-bottom:8px;">
+                <label for="posClientInput">Customer Name *</label>
                 <input
-                  type="tel"
-                  id="posClientContactInput"
-                  value="${escapeHtml(draft.clientContact)}"
-                  maxlength="13"
-                  placeholder="${PH_MOBILE_EXAMPLE}"
-                  class="${contactErrorMsg ? "input-error" : ""}"
+                  type="text"
+                  id="posClientInput"
+                  list="posKnownCustomersList"
+                  value="${escapeHtml(draft.clientName)}"
+                  placeholder="Enter customer full name (e.g., Juan Dela Cruz)"
+                  class="${customerNameErrorMsg ? "input-error" : ""}"
+                  autocomplete="name"
                   required
                 />
-                <span id="posClientContactError" class="field-error-text">${escapeHtml(contactErrorMsg)}</span>
+                <datalist id="posKnownCustomersList">
+                  ${(ctx.state.customers || [])
+                    .map(
+                      (c) =>
+                        `<option value="${escapeHtml(c.fullName)}">${escapeHtml(
+                          c.organization
+                            ? `${c.organization} • ${c.contactNumber || ""}`
+                            : c.contactNumber || c.customerCode
+                        )}</option>`
+                    )
+                    .join("")}
+                </datalist>
+                <span id="posClientNameError" class="field-error-text">${escapeHtml(customerNameErrorMsg)}</span>
+              </div>
+              <div class="form-grid-2">
+                <div class="field" style="margin-bottom:0;">
+                  <label for="posTeamNameInput">Team / Organization (Optional)</label>
+                  <input
+                    type="text"
+                    id="posTeamNameInput"
+                    value="${escapeHtml(draft.teamName)}"
+                    placeholder="e.g., Cabuyao Eagles"
+                  />
+                </div>
+                <div class="field" style="margin-bottom:0;">
+                  <label for="posClientContactInput">Philippine Mobile *</label>
+                  <input
+                    type="tel"
+                    id="posClientContactInput"
+                    value="${escapeHtml(draft.clientContact)}"
+                    maxlength="13"
+                    placeholder="${PH_MOBILE_EXAMPLE}"
+                    class="${contactErrorMsg ? "input-error" : ""}"
+                    required
+                  />
+                  <span id="posClientContactError" class="field-error-text">${escapeHtml(contactErrorMsg)}</span>
+                </div>
               </div>
             </div>
 
@@ -1161,8 +1213,43 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
   // ---------------- Event Listeners ----------------
   container?.addEventListener("input", (e) => {
     const target = e.target as HTMLInputElement;
-    if (target.id === "posClientInput") draft.clientName = target.value;
-    else if (target.id === "posClientContactInput") {
+    if (target.id === "posClientInput") {
+      draft.clientName = target.value;
+      const trimmed = target.value.trim();
+      customerNameErrorMsg =
+        trimmed.length === 0
+          ? ""
+          : trimmed.length < 2
+          ? "Customer name must be at least 2 characters."
+          : "";
+      target.classList.toggle("input-error", Boolean(customerNameErrorMsg));
+      const nameErrEl = document.getElementById("posClientNameError");
+      if (nameErrEl) nameErrEl.textContent = customerNameErrorMsg;
+
+      // Auto-link & prefill contact/team when selecting an existing customer record
+      const matchedCust = (ctx.state.customers || []).find(
+        (c) => c.fullName.trim().toLowerCase() === trimmed.toLowerCase()
+      );
+      if (matchedCust) {
+        draft.customerId = matchedCust.id;
+        if (!draft.clientContact && matchedCust.contactNumber) {
+          draft.clientContact = matchedCust.contactNumber;
+          const contactEl = document.getElementById(
+            "posClientContactInput"
+          ) as HTMLInputElement | null;
+          if (contactEl) contactEl.value = matchedCust.contactNumber;
+        }
+        if (!draft.teamName && matchedCust.organization) {
+          draft.teamName = matchedCust.organization;
+          const teamEl = document.getElementById(
+            "posTeamNameInput"
+          ) as HTMLInputElement | null;
+          if (teamEl) teamEl.value = matchedCust.organization;
+        }
+      }
+    } else if (target.id === "posTeamNameInput") {
+      draft.teamName = target.value;
+    } else if (target.id === "posClientContactInput") {
       const sanitized = sanitizePhMobileInput(target.value);
       if (sanitized !== target.value) target.value = sanitized;
       draft.clientContact = sanitized;
@@ -1425,7 +1512,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
         : `TO PAY (${formatPeso(fin.remainingBalance, true)})`;
       const summary = [
         `JM MAKER SPORTSWEAR — OFFICIAL RECEIPT`,
-        `Order #${ord.id} | Customer: ${ord.clientName}`,
+        `Order #${ord.id} | Customer: ${ord.clientName}${ord.teamName ? ` (${ord.teamName})` : ""}`,
         `Item: ${ord.sublimationType} (${ord.totalQty} pcs: ${formatSizeSummary(ord.sizes)})`,
         `Total: ${formatPeso(fin.totalAmount, true)} | Verified Paid: ${formatPeso(fin.verifiedPaid, true)}`,
         `Remaining Balance: ${formatPeso(fin.remainingBalance, true)} | Status: ${status}`,
@@ -1732,10 +1819,15 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
     if (isSubmittingOrder) return;
 
     const clientName = draft.clientName.trim();
-    if (!clientName) {
-      ctx.showToast("Please enter the customer / team name.");
+    if (clientName.length < 2) {
+      customerNameErrorMsg =
+        "Please enter the customer's full name (at least 2 characters).";
+      render();
+      ctx.showToast(customerNameErrorMsg);
       return;
     }
+    customerNameErrorMsg = "";
+    const teamName = draft.teamName.trim();
 
     // Strict Philippine +63 mobile number validation (Requirement 16)
     const phoneCheck = validatePhMobileNumber(draft.clientContact, true);
@@ -1781,7 +1873,16 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
         });
         if (!confirmed) return;
 
+        const linkedCustomer = findOrCreateCustomer(ctx.state, {
+          customerId: existing.customerId || draft.customerId,
+          fullName: clientName,
+          contactNumber: validPhone,
+          organization: teamName,
+        });
+
+        existing.customerId = linkedCustomer?.id || existing.customerId;
         existing.clientName = clientName;
+        existing.teamName = teamName;
         existing.clientContact = validPhone;
         existing.sublimationType = draft.sublimationType;
         existing.designDetails = draft.designDetails.trim();
@@ -1864,10 +1965,19 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
       });
       if (!confirmed) return;
 
+      const linkedCustomer = findOrCreateCustomer(ctx.state, {
+        customerId: draft.customerId,
+        fullName: clientName,
+        contactNumber: validPhone,
+        organization: teamName,
+      });
+
       const newId = generateNextFourDigitOrderId(ctx.state);
       const newOrder: CustomOrder = {
         id: newId,
+        customerId: linkedCustomer?.id,
         clientName,
+        teamName,
         clientContact: validPhone,
         sublimationType: draft.sublimationType,
         designDetails: draft.designDetails.trim(),
@@ -1899,6 +2009,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
           remBal === 0 ? "Full Payment" : "Downpayment";
         appendLogbookEntry(ctx.state, {
           orderId: `#${newOrder.id}`,
+          customerId: newOrder.customerId,
           clientName: newOrder.clientName,
           particulars: `${newOrder.sublimationType} (${formatSizeSummary(
             newOrder.sizes

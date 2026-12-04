@@ -1,11 +1,33 @@
 // ============================================================================
-// JM MAKER SPORTSWEAR — OWNER LOGIN, REGISTRATION & PASSWORD RECOVERY CONTROLLER
-// Direct Email + Password authentication powered by Supabase Auth
-// (`signInWithPassword`, `signUp`, `resetPasswordForEmail`, `updateUser`).
-// Works seamlessly when Magic Link is turned OFF in Supabase Auth settings.
+// JM MAKER SPORTSWEAR — OWNER LOGIN, RATE LIMITING, PROGRESSIVE LOCKOUT &
+// CROSS-DEVICE AUTHENTICATION HANDOFF CONTROLLER
+//
+// Features:
+//   - Direct Email + Password Auth (works immediately when Magic Link is OFF)
+//   - Server-enforced 30-minute verification resend cooldown (separate from lockout,
+//     survives refreshes, never triggered on failed sends, never blocks valid codes)
+//   - Server-enforced progressive lockout (1m -> 5m -> 10m -> 15m -> 30m cap)
+//   - Secure Cross-Device Authentication Handoff (PC <-> Mobile Gmail):
+//     Zero token sharing across devices; single-use hashed 6-char pairing code;
+//     mobile temporary link session signed out immediately upon approval;
+//     PC establishes its own genuine Supabase Auth session.
 // ============================================================================
 
 import { isSupabaseConfigured, supabase } from "../lib/supabaseClient";
+import {
+  approveCrossDeviceHandoffFromMobile,
+  cancelCrossDeviceHandoff,
+  claimCrossDeviceHandoffOnOrigin,
+  clearPcHandoffContext,
+  completeSameDeviceHandoff,
+  createCrossDeviceHandoff,
+  fetchAuthLimitStatus,
+  formatDurationCompact,
+  loadPcHandoffContext,
+  type PcHandoffSessionContext,
+  pollCrossDeviceHandoffStatus,
+  recordAuthAttemptOutcome,
+} from "../services/authRateLimitService";
 import {
   clearOwnerSession,
   completePasswordRecoveryAsync,
@@ -40,8 +62,8 @@ import type {
 import { formatTimeNow } from "../utils/formatters";
 import { bindLivePhMobileValidation } from "../utils/phoneValidation";
 
-const MAX_FAILED_ATTEMPTS = 5;
-const LOCKOUT_SECONDS = 15;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const HANDOFF_POLL_INTERVAL_MS = 3000;
 
 export interface LoginControllerCallbacks {
   onAuthenticated: (session: OwnerSession) => void;
@@ -68,6 +90,14 @@ function bindPasswordToggle(
   });
 }
 
+function formatPairingCodeDisplay(raw: string): string {
+  const clean = raw.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+  if (clean.length === 6) {
+    return `${clean.slice(0, 3)}-${clean.slice(3)}`;
+  }
+  return clean;
+}
+
 export function initLoginController(
   callbacks: LoginControllerCallbacks
 ): LoginControllerAPI {
@@ -90,6 +120,80 @@ export function initLoginController(
     document.querySelector<HTMLSpanElement>("#passwordError");
   const loginBtn = document.querySelector<HTMLButtonElement>("#loginBtn");
   const loginBtnText = loginBtn?.querySelector<HTMLSpanElement>(".btn-text");
+
+  // ---------------- Cross-Device Email Link Handoff (PC Panel) ----------------
+  const toggleHandoffPanelBtn = document.querySelector<HTMLButtonElement>(
+    "#toggleHandoffPanelBtn"
+  );
+  const emailHandoffPanel =
+    document.querySelector<HTMLDivElement>("#emailHandoffPanel");
+  const closeHandoffPanelBtn = document.querySelector<HTMLButtonElement>(
+    "#closeHandoffPanelBtn"
+  );
+  const handoffEmailInput =
+    document.querySelector<HTMLInputElement>("#handoffEmailInput");
+  const handoffEmailError =
+    document.querySelector<HTMLSpanElement>("#handoffEmailError");
+  const handoffStatusBox =
+    document.querySelector<HTMLDivElement>("#handoffStatusBox");
+  const handoffCooldownNote = document.querySelector<HTMLDivElement>(
+    "#handoffCooldownNote"
+  );
+  const sendHandoffLinkBtn = document.querySelector<HTMLButtonElement>(
+    "#sendHandoffLinkBtn"
+  );
+  const cancelHandoffBtn =
+    document.querySelector<HTMLButtonElement>("#cancelHandoffBtn");
+
+  const pcPairingBox = document.querySelector<HTMLDivElement>("#pcPairingBox");
+  const pcPairingCodeInput = document.querySelector<HTMLInputElement>(
+    "#pcPairingCodeInput"
+  );
+  const pcPairingPasswordInput = document.querySelector<HTMLInputElement>(
+    "#pcPairingPasswordInput"
+  );
+  const pcPairingError =
+    document.querySelector<HTMLSpanElement>("#pcPairingError");
+  const pcClaimHandoffBtn =
+    document.querySelector<HTMLButtonElement>("#pcClaimHandoffBtn");
+  const pcCancelPairingBtn = document.querySelector<HTMLButtonElement>(
+    "#pcCancelPairingBtn"
+  );
+
+  // ---------------- Mobile Cross-Device Approval Modal ----------------
+  const mobileHandoffBackdrop = document.querySelector<HTMLDivElement>(
+    "#mobileHandoffBackdrop"
+  );
+  const closeMobileHandoffBtn = document.querySelector<HTMLButtonElement>(
+    "#closeMobileHandoffBtn"
+  );
+  const mobileHandoffEmail = document.querySelector<HTMLElement>(
+    "#mobileHandoffEmail"
+  );
+  const mobileHandoffStatus = document.querySelector<HTMLDivElement>(
+    "#mobileHandoffStatus"
+  );
+  const mobileHandoffConfirmStep = document.querySelector<HTMLDivElement>(
+    "#mobileHandoffConfirmStep"
+  );
+  const mobileApproveHandoffBtn = document.querySelector<HTMLButtonElement>(
+    "#mobileApproveHandoffBtn"
+  );
+  const mobileDenyHandoffBtn = document.querySelector<HTMLButtonElement>(
+    "#mobileDenyHandoffBtn"
+  );
+  const mobilePairingResultBox = document.querySelector<HTMLDivElement>(
+    "#mobilePairingResultBox"
+  );
+  const mobilePairingCodeValue = document.querySelector<HTMLDivElement>(
+    "#mobilePairingCodeValue"
+  );
+  const mobilePairingExpiryText = document.querySelector<HTMLParagraphElement>(
+    "#mobilePairingExpiryText"
+  );
+  const mobileHandoffDoneBtn = document.querySelector<HTMLButtonElement>(
+    "#mobileHandoffDoneBtn"
+  );
 
   // ---------------- Owner Account Creation Form ----------------
   const registerForm =
@@ -151,6 +255,9 @@ export function initLoginController(
     document.querySelector<HTMLSpanElement>("#recoveryError");
   const recoverySuccess =
     document.querySelector<HTMLDivElement>("#recoverySuccess");
+  const recoveryCooldownNote = document.querySelector<HTMLDivElement>(
+    "#recoveryCooldownNote"
+  );
   const sendRecoveryBtn =
     document.querySelector<HTMLButtonElement>("#sendRecoveryBtn");
 
@@ -181,10 +288,15 @@ export function initLoginController(
   const updatePasswordBtn =
     document.querySelector<HTMLButtonElement>("#updatePasswordBtn");
 
-  // ---------------- State ----------------
+  // ---------------- Controller State ----------------
   let isRegisterMode = false;
-  let failedAttempts = 0;
   let isLockedOut = false;
+  let signinLockoutTimerId: number | null = null;
+  let pcHandoffPollTimerId: number | null = null;
+  let mobileExpiryTimerId: number | null = null;
+  let activeMobileHandoffId: string | null = null;
+  let activeMobileSessionOpen = false;
+  let verifiedHandoffEmailInMemory: string | null = null;
 
   bindLivePhMobileValidation(regMobileInput, regMobileError, true);
 
@@ -203,6 +315,42 @@ export function initLoginController(
     }
   }
 
+  function setHandoffStatus(
+    message: string,
+    tone: "info" | "success" | "error" = "info"
+  ): void {
+    if (!handoffStatusBox) return;
+    if (!message) {
+      handoffStatusBox.hidden = true;
+      handoffStatusBox.textContent = "";
+      handoffStatusBox.className = "handoff-status-box";
+      return;
+    }
+    handoffStatusBox.textContent = message;
+    handoffStatusBox.className =
+      tone === "success"
+        ? "handoff-status-box is-success"
+        : tone === "error"
+        ? "handoff-status-box is-error"
+        : "handoff-status-box";
+    handoffStatusBox.hidden = false;
+  }
+
+  function setMobileHandoffStatus(
+    message: string,
+    type: "error" | "success" | ""
+  ): void {
+    if (!mobileHandoffStatus) return;
+    if (!message || !type) {
+      mobileHandoffStatus.hidden = true;
+      mobileHandoffStatus.textContent = "";
+      return;
+    }
+    mobileHandoffStatus.textContent = message;
+    mobileHandoffStatus.className = `status-banner status-${type}`;
+    mobileHandoffStatus.hidden = false;
+  }
+
   function clearErrors(): void {
     [
       emailError,
@@ -212,6 +360,8 @@ export function initLoginController(
       regMobileError,
       regPasswordError,
       regConfirmPasswordError,
+      handoffEmailError,
+      pcPairingError,
     ].forEach((el) => {
       if (el) el.textContent = "";
     });
@@ -238,38 +388,409 @@ export function initLoginController(
     if (labelSpan) labelSpan.textContent = isLoading ? loadingLabel : defaultLabel;
   }
 
+  // ---------------- 30-Minute Server-Synced Resend Cooldown Timer ----------------
+  // Strictly SEPARATE from progressive lockout — only disables the resend button,
+  // never disables entering an existing pairing code, OTP, or password.
   const cooldownTimers = new Map<HTMLButtonElement, number>();
-  function startResendCooldown(
+
+  function clearResendCooldown(
     btn: HTMLButtonElement | null,
-    seconds: number,
-    defaultLabel: string
+    defaultLabel: string,
+    noteEl?: HTMLElement | null
   ): void {
     if (!btn) return;
     const prev = cooldownTimers.get(btn);
     if (prev) window.clearInterval(prev);
-    let left = Math.max(1, seconds);
+    cooldownTimers.delete(btn);
+    btn.disabled = false;
     const labelSpan = btn.querySelector<HTMLSpanElement>(".btn-text");
-    btn.disabled = true;
-    if (labelSpan) labelSpan.textContent = `Resend Link (${left}s)`;
-    else btn.textContent = `Resend Link (${left}s)`;
+    if (labelSpan) labelSpan.textContent = defaultLabel;
+    else btn.textContent = defaultLabel;
+    if (noteEl) {
+      noteEl.hidden = true;
+      noteEl.textContent = "";
+    }
+  }
 
+  function startResendCooldown(
+    btn: HTMLButtonElement | null,
+    seconds: number,
+    defaultLabel: string,
+    noteEl?: HTMLElement | null,
+    notePrefix = "Next resend available in"
+  ): void {
+    if (!btn) return;
+    const prev = cooldownTimers.get(btn);
+    if (prev) window.clearInterval(prev);
+
+    let left = Math.max(0, Math.ceil(seconds));
+    if (left <= 0) {
+      clearResendCooldown(btn, defaultLabel, noteEl);
+      return;
+    }
+
+    const labelSpan = btn.querySelector<HTMLSpanElement>(".btn-text");
+    const renderTick = (): void => {
+      const compact = formatDurationCompact(left);
+      btn.disabled = true;
+      if (labelSpan) labelSpan.textContent = `Resend (${compact})`;
+      else btn.textContent = `Resend (${compact})`;
+      if (noteEl) {
+        noteEl.textContent = `${notePrefix} ${compact}. You can still use the verification email or pairing code already sent.`;
+        noteEl.hidden = false;
+      }
+    };
+
+    renderTick();
     const id = window.setInterval(() => {
       left -= 1;
       if (left <= 0) {
-        window.clearInterval(id);
-        cooldownTimers.delete(btn);
-        btn.disabled = false;
-        if (labelSpan) labelSpan.textContent = defaultLabel;
-        else btn.textContent = defaultLabel;
-      } else if (labelSpan) {
-        labelSpan.textContent = `Resend Link (${left}s)`;
+        clearResendCooldown(btn, defaultLabel, noteEl);
       } else {
-        btn.textContent = `Resend Link (${left}s)`;
+        renderTick();
       }
     }, 1000);
     cooldownTimers.set(btn, id);
   }
 
+  // ---------------- Progressive Temporary Lockout Timer (1m -> 30m) ----------------
+  function stopSigninLockoutTimer(): void {
+    if (signinLockoutTimerId !== null) {
+      window.clearInterval(signinLockoutTimerId);
+      signinLockoutTimerId = null;
+    }
+    isLockedOut = false;
+    if (loginBtn) loginBtn.disabled = false;
+    if (loginBtnText) loginBtnText.textContent = "Sign In";
+  }
+
+  function startProgressiveLockoutCountdown(seconds: number): void {
+    stopSigninLockoutTimer();
+    let remaining = Math.max(1, Math.ceil(seconds));
+    isLockedOut = true;
+    if (loginBtn) loginBtn.disabled = true;
+
+    const renderTick = (): void => {
+      const compact = formatDurationCompact(remaining);
+      if (loginBtnText) loginBtnText.textContent = `Locked (${compact})`;
+      showStatusMessage(
+        `Too many failed sign-in attempts. Please wait ${compact} before trying again.`,
+        "error"
+      );
+    };
+
+    renderTick();
+    signinLockoutTimerId = window.setInterval(() => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        stopSigninLockoutTimer();
+        hideStatusBanner();
+      } else {
+        renderTick();
+      }
+    }, 1000);
+  }
+
+  async function syncPersistedLimitsForEmail(
+    rawEmail: string,
+    options?: {
+      checkSigninLockout?: boolean;
+      checkHandoffCooldown?: boolean;
+      checkRecoveryCooldown?: boolean;
+    }
+  ): Promise<void> {
+    const clean = rawEmail.trim().toLowerCase();
+    if (!EMAIL_PATTERN.test(clean)) return;
+
+    if (options?.checkSigninLockout || options?.checkHandoffCooldown) {
+      const status = await fetchAuthLimitStatus(clean, "login_gate");
+      if (options?.checkSigninLockout) {
+        if (status.signinLockedSeconds > 0) {
+          startProgressiveLockoutCountdown(status.signinLockedSeconds);
+        } else if (isLockedOut) {
+          stopSigninLockoutTimer();
+        }
+      }
+      if (options?.checkHandoffCooldown) {
+        if (status.cooldownRemainingSeconds > 0) {
+          startResendCooldown(
+            sendHandoffLinkBtn,
+            status.cooldownRemainingSeconds,
+            "Send Verification Link",
+            handoffCooldownNote,
+            "30-minute resend cooldown active — next verification link available in"
+          );
+        } else {
+          clearResendCooldown(
+            sendHandoffLinkBtn,
+            "Send Verification Link",
+            handoffCooldownNote
+          );
+        }
+      }
+    }
+
+    if (options?.checkRecoveryCooldown) {
+      const recStatus = await fetchAuthLimitStatus(clean, "password_reset");
+      if (recStatus.cooldownRemainingSeconds > 0) {
+        startResendCooldown(
+          sendRecoveryBtn,
+          recStatus.cooldownRemainingSeconds,
+          "Send Reset Link",
+          recoveryCooldownNote,
+          "30-minute resend cooldown active — next password reset link available in"
+        );
+      } else {
+        clearResendCooldown(
+          sendRecoveryBtn,
+          "Send Reset Link",
+          recoveryCooldownNote
+        );
+      }
+    }
+  }
+
+  // ---------------- PC Cross-Device Handoff Polling ----------------
+  function stopPcHandoffPolling(): void {
+    if (pcHandoffPollTimerId !== null) {
+      window.clearInterval(pcHandoffPollTimerId);
+      pcHandoffPollTimerId = null;
+    }
+  }
+
+  function showPcPairingBox(ctx: PcHandoffSessionContext): void {
+    if (emailHandoffPanel) emailHandoffPanel.hidden = false;
+    if (handoffEmailInput && !handoffEmailInput.value) {
+      handoffEmailInput.value = ctx.email;
+    }
+    if (cancelHandoffBtn) cancelHandoffBtn.hidden = true;
+    if (pcPairingBox) pcPairingBox.hidden = false;
+    if (pcPairingError) pcPairingError.textContent = "";
+    setHandoffStatus(
+      "Mobile verification approved! Enter the 6-character pairing code shown on your phone and your Owner Password below to complete sign-in on this PC.",
+      "success"
+    );
+    pcPairingCodeInput?.focus();
+  }
+
+  async function pollActivePcHandoffOnce(): Promise<void> {
+    const ctx = loadPcHandoffContext();
+    if (!ctx) {
+      stopPcHandoffPolling();
+      return;
+    }
+
+    const res = await pollCrossDeviceHandoffStatus(
+      ctx.handoffId,
+      ctx.deviceNonce
+    );
+
+    if (res.status === "mobile_verified") {
+      stopPcHandoffPolling();
+      showPcPairingBox(ctx);
+      return;
+    }
+
+    if (res.status === "completed") {
+      stopPcHandoffPolling();
+      clearPcHandoffContext();
+      if (pcPairingBox) pcPairingBox.hidden = true;
+      if (cancelHandoffBtn) cancelHandoffBtn.hidden = true;
+      if (emailInput && !emailInput.value) emailInput.value = ctx.email;
+      setHandoffStatus(
+        "Email verification completed! Sign in with your Owner Password above.",
+        "success"
+      );
+      return;
+    }
+
+    if (res.status === "cancelled") {
+      stopPcHandoffPolling();
+      clearPcHandoffContext();
+      verifiedHandoffEmailInMemory = null;
+      if (pcPairingBox) pcPairingBox.hidden = true;
+      if (cancelHandoffBtn) cancelHandoffBtn.hidden = true;
+      setHandoffStatus(
+        "Verification request was cancelled. You may sign in directly with your Owner Password above.",
+        "error"
+      );
+      return;
+    }
+
+    if (res.status === "expired" || res.status === "invalid") {
+      stopPcHandoffPolling();
+      clearPcHandoffContext();
+      verifiedHandoffEmailInMemory = null;
+      if (pcPairingBox) pcPairingBox.hidden = true;
+      if (cancelHandoffBtn) cancelHandoffBtn.hidden = true;
+      setHandoffStatus(
+        "This verification request has expired. Please sign in with your password or start a new request when available.",
+        "error"
+      );
+    }
+  }
+
+  function startPcHandoffPolling(ctx: PcHandoffSessionContext): void {
+    stopPcHandoffPolling();
+    if (emailHandoffPanel) emailHandoffPanel.hidden = false;
+    if (handoffEmailInput) handoffEmailInput.value = ctx.email;
+    if (cancelHandoffBtn) cancelHandoffBtn.hidden = false;
+    setHandoffStatus(
+      `Waiting for Gmail verification for ${ctx.email}. Open the link on this PC or in your mobile Gmail app — this PC updates automatically.`,
+      "info"
+    );
+    void pollActivePcHandoffOnce();
+    pcHandoffPollTimerId = window.setInterval(() => {
+      void pollActivePcHandoffOnce();
+    }, HANDOFF_POLL_INTERVAL_MS);
+  }
+
+  // Trigger an instant status poll whenever the owner switches back to the PC browser tab
+  window.addEventListener("focus", () => {
+    if (loadPcHandoffContext() && pcHandoffPollTimerId !== null) {
+      void pollActivePcHandoffOnce();
+    }
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (
+      document.visibilityState === "visible" &&
+      loadPcHandoffContext() &&
+      pcHandoffPollTimerId !== null
+    ) {
+      void pollActivePcHandoffOnce();
+    }
+  });
+
+  // ---------------- Mobile Cross-Device Approval Modal ----------------
+  function stopMobileExpiryTimer(): void {
+    if (mobileExpiryTimerId !== null) {
+      window.clearInterval(mobileExpiryTimerId);
+      mobileExpiryTimerId = null;
+    }
+  }
+
+  async function signOutTemporaryMobileLinkSession(): Promise<void> {
+    activeMobileSessionOpen = false;
+    if (isSupabaseConfigured() && supabase) {
+      try {
+        await supabase.auth.signOut({ scope: "local" });
+      } catch {
+        // ignore
+      }
+    }
+    clearOwnerSession();
+  }
+
+  function openMobileHandoffApprovalModal(
+    handoffId: string,
+    verifiedEmail: string
+  ): void {
+    activeMobileHandoffId = handoffId;
+    activeMobileSessionOpen = true;
+    stopMobileExpiryTimer();
+    if (mobileHandoffEmail) mobileHandoffEmail.textContent = verifiedEmail;
+    if (mobileHandoffConfirmStep) mobileHandoffConfirmStep.hidden = false;
+    if (mobilePairingResultBox) mobilePairingResultBox.hidden = true;
+    setMobileHandoffStatus("", "");
+    if (mobileHandoffBackdrop) mobileHandoffBackdrop.hidden = false;
+  }
+
+  async function closeMobileHandoffModal(): Promise<void> {
+    stopMobileExpiryTimer();
+    if (activeMobileSessionOpen) {
+      await signOutTemporaryMobileLinkSession();
+    }
+    activeMobileHandoffId = null;
+    if (mobileHandoffBackdrop) mobileHandoffBackdrop.hidden = true;
+  }
+
+  closeMobileHandoffBtn?.addEventListener("click", () => {
+    void closeMobileHandoffModal();
+  });
+  mobileHandoffDoneBtn?.addEventListener("click", () => {
+    void closeMobileHandoffModal();
+  });
+
+  mobileApproveHandoffBtn?.addEventListener("click", async () => {
+    if (!activeMobileHandoffId) return;
+    setMobileHandoffStatus("", "");
+    setButtonLoading(
+      mobileApproveHandoffBtn,
+      true,
+      "Approving...",
+      "Approve PC Sign-In"
+    );
+
+    const res = await approveCrossDeviceHandoffFromMobile(activeMobileHandoffId);
+
+    // Security requirement: immediately sign out this mobile device's temporary
+    // magic-link session so both devices are NOT silently left signed in.
+    await signOutTemporaryMobileLinkSession();
+
+    setButtonLoading(
+      mobileApproveHandoffBtn,
+      false,
+      "Approving...",
+      "Approve PC Sign-In"
+    );
+
+    if (!res.success || !res.pairingCode) {
+      setMobileHandoffStatus(
+        res.error ||
+          "Unable to approve this PC sign-in request. It may have expired or been cancelled.",
+        "error"
+      );
+      return;
+    }
+
+    if (mobileHandoffConfirmStep) mobileHandoffConfirmStep.hidden = true;
+    if (mobilePairingResultBox) mobilePairingResultBox.hidden = false;
+    if (mobilePairingCodeValue) {
+      mobilePairingCodeValue.textContent = formatPairingCodeDisplay(
+        res.pairingCode
+      );
+    }
+
+    const expMs = res.pairingExpiresAt
+      ? new Date(res.pairingExpiresAt).getTime()
+      : Date.now() + 5 * 60 * 1000;
+    const renderExpiry = (): void => {
+      const remSec = Math.max(0, Math.ceil((expMs - Date.now()) / 1000));
+      if (!mobilePairingExpiryText) return;
+      if (remSec <= 0) {
+        stopMobileExpiryTimer();
+        mobilePairingExpiryText.textContent =
+          "Pairing code expired. Request a new verification link on your PC.";
+      } else {
+        mobilePairingExpiryText.textContent = `Expires in ${formatDurationCompact(
+          remSec
+        )} • Single-use only`;
+      }
+    };
+    renderExpiry();
+    mobileExpiryTimerId = window.setInterval(renderExpiry, 1000);
+    setMobileHandoffStatus(
+      "PC sign-in approved! Enter this single-use code on your PC browser.",
+      "success"
+    );
+  });
+
+  mobileDenyHandoffBtn?.addEventListener("click", async () => {
+    if (activeMobileHandoffId) {
+      await cancelCrossDeviceHandoff(activeMobileHandoffId);
+    }
+    await signOutTemporaryMobileLinkSession();
+    if (mobileHandoffConfirmStep) mobileHandoffConfirmStep.hidden = true;
+    setMobileHandoffStatus(
+      "Sign-in request denied and cancelled. Your PC request has been revoked and this phone has been signed out.",
+      "success"
+    );
+    window.setTimeout(() => {
+      void closeMobileHandoffModal();
+    }, 1600);
+  });
+
+  // ---------------- Forgot Password Modal Helpers ----------------
   function openForgotModal(mode: "request" | "complete" = "request"): void {
     if (!forgotModal) return;
     const saved = getOwner2FASettings();
@@ -297,8 +818,16 @@ export function initLoginController(
     if (completeRecoverySuccess) completeRecoverySuccess.hidden = true;
 
     forgotModal.hidden = false;
-    if (mode === "complete") recoveryNewPasswordInput?.focus();
-    else recoveryEmailInput?.focus();
+    if (mode === "complete") {
+      recoveryNewPasswordInput?.focus();
+    } else {
+      recoveryEmailInput?.focus();
+      if (recoveryEmailInput?.value) {
+        void syncPersistedLimitsForEmail(recoveryEmailInput.value, {
+          checkRecoveryCooldown: true,
+        });
+      }
+    }
   }
 
   function closeForgotModal(): void {
@@ -308,7 +837,7 @@ export function initLoginController(
   // Always show the direct Owner Login view immediately (works with Magic Link OFF)
   if (authView) authView.hidden = false;
 
-  // Handle returning Password Recovery / Signup Email Confirmation links cleanly
+  // ---------------- Handle Returning Supabase Callbacks (Same PC / Mobile / Recovery) ----------------
   const rawHash = typeof window !== "undefined" ? window.location.hash || "" : "";
   const rawSearch =
     typeof window !== "undefined" ? window.location.search || "" : "";
@@ -326,6 +855,7 @@ export function initLoginController(
     searchParams.get("error_description") ||
     "";
   const verifyFlowParam = (searchParams.get("verify_flow") || "").toLowerCase();
+  const handoffParam = (searchParams.get("handoff") || "").trim();
   const isRecoveryCallback =
     /type=recovery/i.test(rawHash) ||
     searchParams.get("type") === "recovery" ||
@@ -336,6 +866,7 @@ export function initLoginController(
     (Boolean(callbackErrorDesc) ||
       Boolean(callbackErrorCode) ||
       Boolean(verifyFlowParam) ||
+      Boolean(handoffParam) ||
       /access_token=|type=magiclink|type=signup|type=recovery|type=email/i.test(
         rawHash
       ) ||
@@ -344,18 +875,18 @@ export function initLoginController(
   function formatCallbackError(code: string, desc: string): string {
     const cleanDesc = desc.replace(/\+/g, " ").trim();
     if (code.includes("expired") || /expired/i.test(cleanDesc)) {
-      return "This link has expired. You can sign in directly with your password or request a new reset link.";
+      return "This verification link has expired. You can sign in directly with your password or request a new link once available.";
     }
     if (
       code.includes("invalid") ||
       code.includes("access_denied") ||
       /invalid|already|used/i.test(cleanDesc)
     ) {
-      return "This link is invalid or has already been used. Please sign in with your password below.";
+      return "This verification link is invalid or has already been used. Please sign in with your password below.";
     }
     return cleanDesc
       ? `${cleanDesc}. Please sign in with your password below.`
-      : "Link expired or invalid. Please sign in with your password below.";
+      : "Verification link expired or invalid. Please sign in with your password below.";
   }
 
   if (hasSupabaseCallback) {
@@ -414,21 +945,13 @@ export function initLoginController(
                   retry.data.session?.user?.email?.trim().toLowerCase() || "",
                   detectedRecovery
                 );
-              }, 1600);
+              }, 1800);
             }
           );
           verifiedEmail = res.email;
           detectedRecovery = res.recovery || detectedRecovery;
         }
         recoverySub?.subscription.unsubscribe();
-
-        // For signup confirmation, sign out the temporary confirmation session so
-        // the owner signs in explicitly with password; keep recovery session active
-        // momentarily so updateUser() succeeds.
-        if (verifiedEmail && !detectedRecovery) {
-          await supabase.auth.signOut({ scope: "local" });
-          clearOwnerSession();
-        }
       }
 
       try {
@@ -437,43 +960,84 @@ export function initLoginController(
         // ignore
       }
 
-      if (verifiedEmail) {
-        markLogin2FAVerified(verifiedEmail);
-        saveOwner2FASettings({
-          preferredMethod: "gmail",
-          gmailAddress: verifiedEmail,
-          enabled: true,
-        });
-        if (emailInput) emailInput.value = verifiedEmail;
-
-        if (detectedRecovery) {
-          openForgotModal("complete");
-          showStatusMessage(
-            "Password reset link verified! Please set your new password.",
-            "success"
-          );
-        } else {
-          showStatusMessage(
-            "Owner account email confirmed! Please sign in with your password to continue.",
-            "success"
-          );
-        }
-      } else {
+      if (!verifiedEmail) {
         showStatusMessage(
-          "This confirmation or reset link is expired or already used. Please sign in with your password.",
+          "This verification or reset link is expired or has already been used. Please sign in directly with your password.",
           "error"
         );
+        return;
       }
-    })();
-  } else if (isSupabaseConfigured()) {
-    // If the owner already has an active Supabase session, proceed directly to dashboard
-    void (async () => {
-      const existing = await hydrateOwnerSessionAsync();
-      if (isSessionAuthenticated(existing) && existing) {
-        markLogin2FAVerified(existing.email);
-        callbacks.onAuthenticated(existing);
+
+      markLogin2FAVerified(verifiedEmail);
+      saveOwner2FASettings({
+        preferredMethod: "gmail",
+        gmailAddress: verifiedEmail,
+        enabled: true,
+      });
+      if (emailInput) emailInput.value = verifiedEmail;
+
+      if (detectedRecovery) {
+        openForgotModal("complete");
+        showStatusMessage(
+          "Password reset link verified! Please set your new owner password.",
+          "success"
+        );
+        return;
       }
+
+      // Cross-device vs Same-device handoff discrimination using originating PC's private device_nonce
+      if (handoffParam) {
+        const localPcCtx = loadPcHandoffContext();
+        const isOriginatingPc =
+          Boolean(localPcCtx) && localPcCtx?.handoffId === handoffParam;
+
+        if (isOriginatingPc && localPcCtx) {
+          await completeSameDeviceHandoff(handoffParam, localPcCtx.deviceNonce);
+          clearPcHandoffContext();
+          await signOutTemporaryMobileLinkSession();
+          showStatusMessage(
+            "Email verified on this PC! Enter your Owner Password below to sign in.",
+            "success"
+          );
+          passwordInput?.focus();
+          return;
+        }
+
+        // Separate Device (e.g., Mobile Gmail app): show explicit approval card
+        // and keep the temporary session ONLY until Approve / Deny is clicked.
+        openMobileHandoffApprovalModal(handoffParam, verifiedEmail);
+        return;
+      }
+
+      // Standard email confirmation callback (non-handoff): sign out temp session
+      await signOutTemporaryMobileLinkSession();
+      showStatusMessage(
+        "Owner email confirmed! Please sign in with your password to continue.",
+        "success"
+      );
+      passwordInput?.focus();
     })();
+  } else {
+    // Check if an active PC handoff request exists in sessionStorage (survives page refresh)
+    const existingPcHandoff = loadPcHandoffContext();
+    if (existingPcHandoff) {
+      startPcHandoffPolling(existingPcHandoff);
+      void syncPersistedLimitsForEmail(existingPcHandoff.email, {
+        checkSigninLockout: true,
+        checkHandoffCooldown: true,
+      });
+    }
+
+    // If the owner already has a genuine active Supabase session, open dashboard directly
+    if (isSupabaseConfigured()) {
+      void (async () => {
+        const existing = await hydrateOwnerSessionAsync();
+        if (isSessionAuthenticated(existing) && existing) {
+          markLogin2FAVerified(existing.email);
+          callbacks.onAuthenticated(existing);
+        }
+      })();
+    }
   }
 
   // ---------------- LOGIN & ACCOUNT MODE SWITCHING ----------------
@@ -482,6 +1046,9 @@ export function initLoginController(
     clearErrors();
     if (loginForm) loginForm.hidden = registerMode;
     if (registerForm) registerForm.hidden = !registerMode;
+    if (registerMode && emailHandoffPanel) {
+      emailHandoffPanel.hidden = true;
+    }
 
     if (authSwitchPrompt && toggleAuthModeLink) {
       if (registerMode) {
@@ -496,37 +1063,44 @@ export function initLoginController(
     }
   }
 
-  function startLockoutCountdown(): void {
-    isLockedOut = true;
-    let remaining = LOCKOUT_SECONDS;
-    if (loginBtn) loginBtn.disabled = true;
-
-    const tick = (): void => {
-      if (loginBtnText) loginBtnText.textContent = `Locked (${remaining}s)`;
-      showStatusMessage(
-        `Too many failed sign-in attempts. Please wait ${remaining} seconds.`,
-        "error"
-      );
-
-      if (remaining <= 0) {
-        isLockedOut = false;
-        failedAttempts = 0;
-        if (loginBtn) loginBtn.disabled = false;
-        if (loginBtnText) loginBtnText.textContent = "Sign In";
-        hideStatusBanner();
-        return;
-      }
-      remaining -= 1;
-      window.setTimeout(tick, 1000);
-    };
-    tick();
-  }
-
   const savedEmail = getRememberedEmail();
   if (savedEmail && emailInput && rememberMeCheckbox && !emailInput.value) {
     emailInput.value = savedEmail;
     rememberMeCheckbox.checked = true;
   }
+
+  // Restore server-persisted lockout & cooldown across page refreshes for remembered email
+  if (emailInput?.value) {
+    void syncPersistedLimitsForEmail(emailInput.value, {
+      checkSigninLockout: true,
+      checkHandoffCooldown: true,
+    });
+  }
+
+  emailInput?.addEventListener("blur", () => {
+    if (emailInput.value.trim()) {
+      void syncPersistedLimitsForEmail(emailInput.value, {
+        checkSigninLockout: true,
+        checkHandoffCooldown: true,
+      });
+    }
+  });
+
+  handoffEmailInput?.addEventListener("blur", () => {
+    if (handoffEmailInput.value.trim()) {
+      void syncPersistedLimitsForEmail(handoffEmailInput.value, {
+        checkHandoffCooldown: true,
+      });
+    }
+  });
+
+  recoveryEmailInput?.addEventListener("blur", () => {
+    if (recoveryEmailInput.value.trim()) {
+      void syncPersistedLimitsForEmail(recoveryEmailInput.value, {
+        checkRecoveryCooldown: true,
+      });
+    }
+  });
 
   bindPasswordToggle(passwordInput, togglePasswordBtn);
   bindPasswordToggle(regPasswordInput, toggleRegPasswordBtn);
@@ -563,7 +1137,329 @@ export function initLoginController(
     setAuthMode(!isRegisterMode);
   });
 
-  // ---------------- DIRECT EMAIL + PASSWORD SIGN-IN ----------------
+  // ---------------- CROSS-DEVICE EMAIL LINK HANDOFF PANEL EVENTS ----------------
+  toggleHandoffPanelBtn?.addEventListener("click", () => {
+    if (!emailHandoffPanel) return;
+    const willOpen = emailHandoffPanel.hidden;
+    emailHandoffPanel.hidden = !willOpen;
+    if (willOpen) {
+      const prefill =
+        emailInput?.value.trim() ||
+        getOwner2FASettings().gmailAddress ||
+        getRememberedEmail() ||
+        "";
+      if (handoffEmailInput && !handoffEmailInput.value && prefill) {
+        handoffEmailInput.value = prefill;
+      }
+      if (handoffEmailInput?.value) {
+        void syncPersistedLimitsForEmail(handoffEmailInput.value, {
+          checkHandoffCooldown: true,
+        });
+      }
+      handoffEmailInput?.focus();
+    }
+  });
+
+  closeHandoffPanelBtn?.addEventListener("click", () => {
+    if (emailHandoffPanel) emailHandoffPanel.hidden = true;
+  });
+
+  pcPairingCodeInput?.addEventListener("input", () => {
+    const clean = pcPairingCodeInput.value
+      .replace(/[^A-Za-z0-9]/g, "")
+      .toUpperCase()
+      .slice(0, 6);
+    pcPairingCodeInput.value =
+      clean.length > 3 ? `${clean.slice(0, 3)}-${clean.slice(3)}` : clean;
+    if (pcPairingError) pcPairingError.textContent = "";
+  });
+
+  sendHandoffLinkBtn?.addEventListener("click", async () => {
+    if (!handoffEmailInput) return;
+    if (handoffEmailError) handoffEmailError.textContent = "";
+    setHandoffStatus("", "info");
+
+    const cleanEmail = handoffEmailInput.value.trim().toLowerCase();
+    if (!EMAIL_PATTERN.test(cleanEmail)) {
+      if (handoffEmailError) {
+        handoffEmailError.textContent =
+          "Please enter a valid Gmail address (e.g., owner@gmail.com).";
+      }
+      return;
+    }
+
+    setButtonLoading(
+      sendHandoffLinkBtn,
+      true,
+      "Sending Link...",
+      "Send Verification Link"
+    );
+
+    const handoffRes = await createCrossDeviceHandoff(cleanEmail, "login_gate");
+    if (!handoffRes.success || !handoffRes.context) {
+      setButtonLoading(
+        sendHandoffLinkBtn,
+        false,
+        "Sending Link...",
+        "Send Verification Link"
+      );
+      if (handoffRes.reason === "cooldown" && handoffRes.cooldownRemainingSeconds) {
+        startResendCooldown(
+          sendHandoffLinkBtn,
+          handoffRes.cooldownRemainingSeconds,
+          "Send Verification Link",
+          handoffCooldownNote,
+          "30-minute resend cooldown active — next verification link available in"
+        );
+      }
+      setHandoffStatus(
+        handoffRes.error || "Unable to create verification link request.",
+        "error"
+      );
+      return;
+    }
+
+    const linkRes = await requestMagicLink({
+      email: cleanEmail,
+      purpose: "login_gate",
+      originPath: window.location.pathname,
+      handoffId: handoffRes.context.handoffId,
+    });
+
+    setButtonLoading(
+      sendHandoffLinkBtn,
+      false,
+      "Sending Link...",
+      "Send Verification Link"
+    );
+
+    if (!linkRes.success) {
+      // Delivery failed -> cancel pending handoff so NO false cooldown or stale request remains
+      await cancelCrossDeviceHandoff(
+        handoffRes.context.handoffId,
+        handoffRes.context.deviceNonce
+      );
+      clearPcHandoffContext();
+      if (linkRes.cooldownRemainingSeconds) {
+        startResendCooldown(
+          sendHandoffLinkBtn,
+          linkRes.cooldownRemainingSeconds,
+          "Send Verification Link",
+          handoffCooldownNote,
+          "30-minute resend cooldown active — next verification link available in"
+        );
+      }
+      setHandoffStatus(
+        linkRes.error || "Unable to send email verification link.",
+        "error"
+      );
+      return;
+    }
+
+    // Success -> start 30-minute server-enforced resend cooldown & 3s PC status polling
+    startResendCooldown(
+      sendHandoffLinkBtn,
+      linkRes.cooldownRemainingSeconds || MAGIC_LINK_RESEND_COOLDOWN_SECONDS,
+      "Send Verification Link",
+      handoffCooldownNote,
+      "30-minute resend cooldown active — next verification link available in"
+    );
+    startPcHandoffPolling(handoffRes.context);
+  });
+
+  async function handleCancelPcHandoff(): Promise<void> {
+    stopPcHandoffPolling();
+    const ctx = loadPcHandoffContext();
+    if (ctx) {
+      await cancelCrossDeviceHandoff(ctx.handoffId, ctx.deviceNonce);
+    }
+    clearPcHandoffContext();
+    verifiedHandoffEmailInMemory = null;
+    if (pcPairingBox) pcPairingBox.hidden = true;
+    if (cancelHandoffBtn) cancelHandoffBtn.hidden = true;
+    if (pcPairingCodeInput) pcPairingCodeInput.value = "";
+    if (pcPairingPasswordInput) pcPairingPasswordInput.value = "";
+    if (pcPairingError) pcPairingError.textContent = "";
+    setHandoffStatus("Verification request cancelled.", "info");
+  }
+
+  cancelHandoffBtn?.addEventListener("click", () => {
+    void handleCancelPcHandoff();
+  });
+  pcCancelPairingBtn?.addEventListener("click", () => {
+    void handleCancelPcHandoff();
+  });
+
+  pcClaimHandoffBtn?.addEventListener("click", async () => {
+    if (!pcPairingCodeInput || !pcPairingPasswordInput) return;
+    if (pcPairingError) pcPairingError.textContent = "";
+
+    const ctx = loadPcHandoffContext();
+    const targetEmail = (
+      ctx?.email ||
+      verifiedHandoffEmailInMemory ||
+      handoffEmailInput?.value ||
+      ""
+    )
+      .trim()
+      .toLowerCase();
+
+    const cleanCode = pcPairingCodeInput.value
+      .replace(/[^A-Za-z0-9]/g, "")
+      .toUpperCase();
+    const password = pcPairingPasswordInput.value;
+
+    if (!targetEmail) {
+      if (pcPairingError) {
+        pcPairingError.textContent =
+          "No active PC verification request found. Please start a new request.";
+      }
+      return;
+    }
+
+    if (verifiedHandoffEmailInMemory !== targetEmail && cleanCode.length !== 6) {
+      if (pcPairingError) {
+        pcPairingError.textContent =
+          "Enter the 6-character pairing code shown on your mobile device.";
+      }
+      pcPairingCodeInput.focus();
+      return;
+    }
+
+    if (!password.trim()) {
+      if (pcPairingError) {
+        pcPairingError.textContent =
+          "Enter your Owner Password to establish your PC session.";
+      }
+      pcPairingPasswordInput.focus();
+      return;
+    }
+
+    // Check server-side sign-in progressive lockout before attempting sign-in
+    const limits = await fetchAuthLimitStatus(targetEmail, "signin");
+    if (limits.signinLockedSeconds > 0) {
+      startProgressiveLockoutCountdown(limits.signinLockedSeconds);
+      if (pcPairingError) {
+        pcPairingError.textContent = `Too many failed sign-in attempts. Please wait ${formatDurationCompact(
+          limits.signinLockedSeconds
+        )} before trying again.`;
+      }
+      return;
+    }
+
+    setButtonLoading(
+      pcClaimHandoffBtn,
+      true,
+      "Completing Sign-In...",
+      "Complete PC Sign-In"
+    );
+
+    // Step 1: Atomically verify & consume the single-use pairing code bound to THIS PC's device_nonce
+    if (verifiedHandoffEmailInMemory !== targetEmail) {
+      if (!ctx) {
+        setButtonLoading(
+          pcClaimHandoffBtn,
+          false,
+          "Completing Sign-In...",
+          "Complete PC Sign-In"
+        );
+        if (pcPairingError) {
+          pcPairingError.textContent =
+            "PC session context expired. Please request a fresh verification link.";
+        }
+        return;
+      }
+
+      const claimRes = await claimCrossDeviceHandoffOnOrigin({
+        handoffId: ctx.handoffId,
+        deviceNonce: ctx.deviceNonce,
+        pairingCode: cleanCode,
+        email: targetEmail,
+      });
+
+      if (!claimRes.success) {
+        setButtonLoading(
+          pcClaimHandoffBtn,
+          false,
+          "Completing Sign-In...",
+          "Complete PC Sign-In"
+        );
+        if (pcPairingError) {
+          pcPairingError.textContent =
+            claimRes.locked && claimRes.lockedRemainingSeconds
+              ? `Too many invalid verification attempts. Please wait ${formatDurationCompact(
+                  claimRes.lockedRemainingSeconds
+                )} before trying again.`
+              : claimRes.error || "Invalid or expired pairing code.";
+        }
+        shakeEl(pcPairingBox);
+        return;
+      }
+
+      // Single-use pairing code consumed cleanly; hold verified email in-tab so a password typo doesn't waste it
+      verifiedHandoffEmailInMemory = targetEmail;
+      clearPcHandoffContext();
+    }
+
+    // Step 2: Establish THIS PC's own genuine Supabase Auth JWT session directly
+    const signInResult = await signInOwnerAsync({
+      email: targetEmail,
+      password,
+      rememberMe: rememberMeCheckbox?.checked ?? true,
+    });
+
+    setButtonLoading(
+      pcClaimHandoffBtn,
+      false,
+      "Completing Sign-In...",
+      "Complete PC Sign-In"
+    );
+
+    if (!signInResult.authenticated || !signInResult.session) {
+      const outcome = await recordAuthAttemptOutcome(targetEmail, "signin", false);
+      shakeEl(pcPairingBox);
+      if (outcome.locked && outcome.lockedRemainingSeconds > 0) {
+        startProgressiveLockoutCountdown(outcome.lockedRemainingSeconds);
+        if (pcPairingError) {
+          pcPairingError.textContent = `Too many failed sign-in attempts. Please wait ${formatDurationCompact(
+            outcome.lockedRemainingSeconds
+          )} before trying again.`;
+        }
+      } else if (pcPairingError) {
+        pcPairingError.textContent =
+          "Invalid owner password. Your mobile pairing code is already verified — re-enter your password to continue.";
+      }
+      return;
+    }
+
+    verifiedHandoffEmailInMemory = null;
+    await recordAuthAttemptOutcome(targetEmail, "signin", true);
+    stopSigninLockoutTimer();
+    markLogin2FAVerified(signInResult.session.email);
+    saveRememberedEmail(targetEmail, rememberMeCheckbox?.checked ?? true);
+    saveOwnerSession(signInResult.session);
+
+    const sysState = loadSystemState();
+    appendAuditLog(
+      sysState,
+      "Authentication",
+      `${signInResult.session.ownerName} signed in on PC via cross-device mobile email verification at ${formatTimeNow()}.`,
+      {
+        actorName: signInResult.session.ownerName,
+        actorRole: "owner_manager",
+        actionType: "login",
+      }
+    );
+    saveSystemState(sysState);
+
+    showStatusMessage(
+      `PC sign-in verified! Welcome back, ${signInResult.session.ownerName}. Opening dashboard...`,
+      "success"
+    );
+    window.setTimeout(() => callbacks.onAuthenticated(signInResult.session!), 300);
+  });
+
+  // ---------------- DIRECT EMAIL + PASSWORD SIGN-IN (Works with Magic Link OFF) ----------------
   loginForm?.addEventListener("submit", async (e: SubmitEvent) => {
     e.preventDefault();
     if (isLockedOut || !emailInput || !passwordInput) return;
@@ -588,28 +1484,45 @@ export function initLoginController(
       return;
     }
 
+    const cleanEmail = formData.email.trim().toLowerCase();
+
+    // Check server-side progressive lockout FIRST (persists across refreshes & tabs)
+    const preLimit = await fetchAuthLimitStatus(cleanEmail, "login_gate");
+    if (preLimit.signinLockedSeconds > 0) {
+      startProgressiveLockoutCountdown(preLimit.signinLockedSeconds);
+      shakeEl(loginCard);
+      return;
+    }
+
     setButtonLoading(loginBtn, true, "Signing In...", "Sign In");
     const result = await signInOwnerAsync(formData);
     setButtonLoading(loginBtn, false, "Signing In...", "Sign In");
 
     if (!result.authenticated || !result.session) {
-      failedAttempts += 1;
+      const outcome = await recordAuthAttemptOutcome(cleanEmail, "signin", false);
       shakeEl(loginCard);
-      if (failedAttempts >= MAX_FAILED_ATTEMPTS) {
-        startLockoutCountdown();
+
+      if (outcome.locked && outcome.lockedRemainingSeconds > 0) {
+        startProgressiveLockoutCountdown(outcome.lockedRemainingSeconds);
         return;
       }
-      const attemptsLeft = MAX_FAILED_ATTEMPTS - failedAttempts;
+
+      // Never expose whether an account exists; preserve operational messages (e.g., network/unconfirmed)
+      const isOperationalErr = /not confirmed|not configured|connect|network/i.test(
+        result.error || ""
+      );
       showStatusMessage(
-        `${result.error || "Invalid credentials."} (${attemptsLeft} attempt${
-          attemptsLeft === 1 ? "" : "s"
-        } left)`,
+        isOperationalErr && result.error
+          ? result.error
+          : "Invalid email or password. Please check your credentials and try again.",
         "error"
       );
       return;
     }
 
-    failedAttempts = 0;
+    // Successful sign-in resets progressive lockout counter to 0 cleanly
+    await recordAuthAttemptOutcome(cleanEmail, "signin", true);
+    stopSigninLockoutTimer();
     markLogin2FAVerified(result.session.email);
     saveRememberedEmail(formData.email, Boolean(formData.rememberMe));
     saveOwnerSession(result.session);
@@ -740,7 +1653,7 @@ export function initLoginController(
     }
   });
 
-  // Mode A: Request Password Reset Email (uses Supabase resetPasswordForEmail)
+  // Mode A: Request Password Reset Email (30-minute server-side resend cooldown)
   forgotForm?.addEventListener("submit", async (e: SubmitEvent) => {
     e.preventDefault();
     if (!recoveryEmailInput) return;
@@ -774,7 +1687,9 @@ export function initLoginController(
         startResendCooldown(
           sendRecoveryBtn,
           res.cooldownRemainingSeconds,
-          "Resend Reset Link"
+          "Send Reset Link",
+          recoveryCooldownNote,
+          "30-minute resend cooldown active — next password reset link available in"
         );
       }
       return;
@@ -788,8 +1703,10 @@ export function initLoginController(
     }
     startResendCooldown(
       sendRecoveryBtn,
-      MAGIC_LINK_RESEND_COOLDOWN_SECONDS,
-      "Resend Reset Link"
+      res.cooldownRemainingSeconds || MAGIC_LINK_RESEND_COOLDOWN_SECONDS,
+      "Send Reset Link",
+      recoveryCooldownNote,
+      "30-minute resend cooldown active — next password reset link available in"
     );
   });
 

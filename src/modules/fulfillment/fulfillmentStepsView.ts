@@ -301,6 +301,11 @@ export function renderActiveFulfillmentWorkspace(
       <div class="module-top">
         <div class="title-with-tip">
           <h2>Order #${escapeHtml(order.id)} &mdash; ${escapeHtml(order.clientName)}</h2>
+          ${
+            order.teamName
+              ? `<span class="module-tag tag-blue">${escapeHtml(order.teamName)}</span>`
+              : ""
+          }
           ${renderInfoTip("Track step-by-step fulfillment progress. Click any step box or Edit Steps to correct a status or note.")}
         </div>
         <div class="toolbar-group">
