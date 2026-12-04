@@ -218,7 +218,7 @@
         <header class="doc-header">
           <h1 class="doc-title">JM Maker Sportswear — Website System Flowchart and Database Schema</h1>
           <p class="doc-subtitle">
-            Point-of-Sale (POS) and Business Management System &bull; Updated System Documentation (22 PostgreSQL Tables, 3 Views, 13 Migrations, Gmail SMTP 6-Digit OTP)
+            Point-of-Sale (POS) and Business Management System &bull; Updated System Documentation (22 Plural PostgreSQL Tables, 3 Views, 14 Migrations, Gmail SMTP 6-Digit OTP)
           </p>
         </header>
 
@@ -474,7 +474,7 @@
             <rect x="46" y="432" width="258" height="44" fill="#ffffff" stroke="#222222" stroke-width="1.2" />
             <text x="175" y="449" text-anchor="middle" class="n-title">record_order_payment RPC</text>
             <text x="175" y="462" text-anchor="middle" class="n-sub">Update amount_paid, remaining_balance</text>
-            <text x="175" y="472" text-anchor="middle" class="n-sub">&amp; Insert Verified sales_logbook Row</text>
+            <text x="175" y="472" text-anchor="middle" class="n-sub">&amp; Insert Verified sales_transactions Row</text>
 
             <!-- RIGHT PATH: Buyer Token Link & Owner Proof Review -->
             <polygon points="402,284 660,284 648,320 390,320" fill="#ffffff" stroke="#222222" stroke-width="1.2" />
@@ -533,7 +533,7 @@
             <path d="M110,670 C110,662 590,662 590,670 L590,715 C590,723 110,723 110,715 Z" fill="#f5f5f5" stroke="#222222" stroke-width="1.2" />
             <ellipse cx="350" cy="670" rx="240" ry="8" fill="#f5f5f5" stroke="#222222" stroke-width="1.2" />
             <text x="350" y="693" text-anchor="middle" class="n-title">Supabase PostgreSQL &amp; Realtime Sync</text>
-            <text x="350" y="707" text-anchor="middle" class="n-sub">customers, custom_orders, order_size_items, order_fulfillment_checklists, payment_verification_links, payment_proof_submissions, sales_logbook</text>
+            <text x="350" y="707" text-anchor="middle" class="n-sub">customers, custom_orders, order_size_items, order_fulfillment_checklists, payment_verification_links, payment_proof_submissions, sales_transactions</text>
           </svg>
           <p class="caption">Figure 2. Custom Order Creation (with Customer Name), Payment Proof Verification, Receipt Generation, and Order Fulfillment Flow.</p>
         </div>
@@ -583,7 +583,7 @@
             <rect x="284" y="95" width="220" height="46" fill="#ffffff" stroke="#222222" stroke-width="1.2" />
             <text x="394" y="112" text-anchor="middle" class="n-title">record_walk_in_stock_sale RPC</text>
             <text x="394" y="125" text-anchor="middle" class="n-sub">Verify Stock &ge; Qty, Deduct Stock, Fire Low/Out</text>
-            <text x="394" y="135" text-anchor="middle" class="n-sub">Alert &amp; Log sales_logbook ('finished_goods')</text>
+            <text x="394" y="135" text-anchor="middle" class="n-sub">Alert &amp; Log sales_transactions ('finished_goods')</text>
 
             <!-- Connect to Verified Sales Reports -->
             <line x1="504" y1="118" x2="532" y2="118" stroke="#222" stroke-width="1.2" marker-end="url(#arr3)" />
@@ -615,7 +615,7 @@
             <path d="M24,186 C24,179 286,179 286,186 L286,232 C286,239 24,239 24,232 Z" fill="#f5f5f5" stroke="#222222" stroke-width="1.2" />
             <ellipse cx="155" cy="186" rx="131" ry="7" fill="#f5f5f5" stroke="#222222" stroke-width="1.2" />
             <text x="155" y="208" text-anchor="middle" class="n-title">Inventory &amp; Sales Tables</text>
-            <text x="155" y="221" text-anchor="middle" class="n-sub">inventory_items, inventory_movements, sales_logbook</text>
+            <text x="155" y="221" text-anchor="middle" class="n-sub">inventory_items, inventory_movements, sales_transactions</text>
             <polyline points="424,66 424,80 155,80 155,178" fill="none" stroke="#222" stroke-width="1.1" marker-end="url(#arr3)" />
           </svg>
           <p class="caption">Figure 3. Finished Goods Inventory Management, Direct Stock Sales, and Verified Reporting / Excel (.xlsx) Export Flow.</p>
@@ -754,33 +754,33 @@
             <text x="198" y="145" class="n-sub" style="font-style:italic;">custom_orders 1:N sizes</text>
 
             <!-- Domain 3: Inventory, Payments & Sales -->
-            <rect x="368" y="12" width="154" height="145" fill="#ffffff" stroke="#222222" stroke-width="1.2" />
-            <rect x="368" y="12" width="154" height="22" fill="#f2f2f2" stroke="#222222" stroke-width="1.2" />
-            <text x="445" y="26" text-anchor="middle" class="n-title">Inventory &amp; Sales (5)</text>
-            <text x="376" y="49" class="n-sub">10. inventory_items</text>
-            <text x="376" y="65" class="n-sub">11. inventory_movements</text>
-            <text x="376" y="81" class="n-sub">12. payment_verification_links</text>
-            <text x="376" y="97" class="n-sub">13. payment_proof_submissions</text>
-            <text x="376" y="113" class="n-sub">14. sales_logbook</text>
-            <text x="376" y="133" class="n-sub" style="font-style:italic;">links 1:N proof_submissions</text>
-            <text x="376" y="145" class="n-sub" style="font-style:italic;">proof 0..1:0..1 sales_logbook</text>
+            <rect x="366" y="12" width="152" height="145" fill="#ffffff" stroke="#222222" stroke-width="1.2" />
+            <rect x="366" y="12" width="152" height="22" fill="#f2f2f2" stroke="#222222" stroke-width="1.2" />
+            <text x="442" y="26" text-anchor="middle" class="n-title">Inventory &amp; Sales (5)</text>
+            <text x="373" y="49" class="n-sub">10. inventory_items</text>
+            <text x="373" y="65" class="n-sub">11. inventory_movements</text>
+            <text x="373" y="81" class="n-sub">12. payment_verification_links</text>
+            <text x="373" y="97" class="n-sub">13. payment_proof_submissions</text>
+            <text x="373" y="113" class="n-sub">14. sales_transactions</text>
+            <text x="373" y="133" class="n-sub" style="font-style:italic;">links 1:N proof_submissions</text>
+            <text x="373" y="145" class="n-sub" style="font-style:italic;">proof 0..1:0..1 sales_trans.</text>
 
             <!-- Domain 4: Staff & Payroll -->
-            <rect x="538" y="12" width="148" height="145" fill="#ffffff" stroke="#222222" stroke-width="1.2" />
-            <rect x="538" y="12" width="148" height="22" fill="#f2f2f2" stroke="#222222" stroke-width="1.2" />
-            <text x="612" y="26" text-anchor="middle" class="n-title">Staff &amp; Payroll (6)</text>
-            <text x="546" y="49" class="n-sub">15. staff_members</text>
-            <text x="546" y="65" class="n-sub">16. staff_attendance</text>
-            <text x="546" y="81" class="n-sub">17. staff_overtime_records</text>
-            <text x="546" y="97" class="n-sub">18. staff_salary_records</text>
-            <text x="546" y="113" class="n-sub">19. staff_salary_payments</text>
-            <text x="546" y="129" class="n-sub">20. staff_tasks</text>
-            <text x="546" y="145" class="n-sub" style="font-style:italic;">salary 1:N payments &amp; OT</text>
+            <rect x="532" y="12" width="154" height="145" fill="#ffffff" stroke="#222222" stroke-width="1.2" />
+            <rect x="532" y="12" width="154" height="22" fill="#f2f2f2" stroke="#222222" stroke-width="1.2" />
+            <text x="609" y="26" text-anchor="middle" class="n-title">Staff &amp; Payroll (6)</text>
+            <text x="538" y="49" class="n-sub">15. staff_members</text>
+            <text x="538" y="65" class="n-sub">16. staff_attendance_records</text>
+            <text x="538" y="81" class="n-sub">17. staff_overtime_records</text>
+            <text x="538" y="97" class="n-sub">18. staff_salary_records</text>
+            <text x="538" y="113" class="n-sub">19. staff_salary_payments</text>
+            <text x="538" y="129" class="n-sub">20. staff_tasks</text>
+            <text x="538" y="145" class="n-sub" style="font-style:italic;">salary 1:N payments &amp; OT</text>
 
             <!-- Connectors between domains -->
             <line x1="174" y1="60" x2="188" y2="60" stroke="#222" stroke-width="1.1" marker-end="url(#arr5)" />
-            <line x1="352" y1="60" x2="366" y2="60" stroke="#222" stroke-width="1.1" marker-end="url(#arr5)" />
-            <line x1="522" y1="60" x2="536" y2="60" stroke="#222" stroke-width="1.1" marker-end="url(#arr5)" />
+            <line x1="352" y1="60" x2="364" y2="60" stroke="#222" stroke-width="1.1" marker-end="url(#arr5)" />
+            <line x1="518" y1="60" x2="530" y2="60" stroke="#222" stroke-width="1.1" marker-end="url(#arr5)" />
 
             <!-- Bottom Shared Governance Box -->
             <rect x="14" y="176" width="672" height="58" fill="#f9f9f9" stroke="#222222" stroke-width="1.2" />
@@ -844,9 +844,9 @@
           <tbody>
             <tr><td>12</td><td><code>payment_verification_links</code></td><td>12</td><td>Tokenized buyer payment upload URLs (<code>token UNIQUE</code>, expiry, active/revoked status; auto-revoked when order paid).</td></tr>
             <tr><td>13</td><td><code>payment_proof_submissions</code></td><td>25</td><td>Buyer receipt screenshots, normalized active-unique reference numbers, pending/approved/rejected status &amp; rejection reason.</td></tr>
-            <tr><td>14</td><td><code>sales_logbook</code></td><td>26</td><td>Verified financial ledger (<code>sales_category</code> IN <code>custom_orders | finished_goods</code>, <code>is_verified</code>, unique <code>payment_proof_id</code>).</td></tr>
+            <tr><td>14</td><td><code>sales_transactions</code></td><td>26</td><td>Verified financial ledger (<code>sales_category</code> IN <code>custom_orders | finished_goods</code>, <code>is_verified</code>, unique <code>payment_proof_id</code>).</td></tr>
             <tr><td>15</td><td><code>staff_members</code></td><td>26</td><td>Staff profiles including <code>age</code>, complete Philippine <code>address</code>, <code>registered_date</code>, <code>contact_number</code>, <code>pay_basis</code>, <code>salary_rate</code>, status.</td></tr>
-            <tr><td>16</td><td><code>staff_attendance</code></td><td>10</td><td>Daily attendance entries (<code>Present</code>, <code>Late</code>, <code>Half Day</code>, <code>Absent</code>, <code>On Leave</code>, time in/out, remarks).</td></tr>
+            <tr><td>16</td><td><code>staff_attendance_records</code></td><td>10</td><td>Daily attendance entries (<code>Present</code>, <code>Late</code>, <code>Half Day</code>, <code>Absent</code>, <code>On Leave</code>, time in/out, remarks).</td></tr>
             <tr><td>17</td><td><code>staff_overtime_records</code></td><td>17</td><td>Overtime entries fixed at &#8369;100/hr (<code>overtime_hours</code>, <code>overtime_pay</code>, <code>approval_status</code>, <code>salary_record_id</code>, <code>edit_history</code>).</td></tr>
             <tr><td>18</td><td><code>staff_salary_records</code></td><td>29</td><td>Weekly payroll snapshots (<code>period_start/end</code>, <code>attribution_month</code>, <code>regular_salary</code>, <code>overtime_pay</code>, <code>adjustments</code>, <code>remaining_balance</code>).</td></tr>
             <tr><td>19</td><td><code>staff_salary_payments</code></td><td>16</td><td>Partial and full staff salary payouts with <code>idempotency_key</code> duplicate-submission protection.</td></tr>
@@ -861,7 +861,7 @@
         <ul style="margin: 4px 0 10px 18px; padding: 0; font-size: 8.3pt; line-height: 1.5; color: #222222;">
           <li><strong>100% Row Level Security (RLS):</strong> Enabled across all 22 tables; operational rows require <code>owner_id = (SELECT auth.uid())</code>, while security tables (<code>auth_email_otp_challenges</code>, <code>auth_rate_limits</code>, <code>auth_handoff_requests</code>) are accessible only to <code>service_role</code> and hardened RPCs.</li>
           <li><strong>Zero Plaintext OTP Storage:</strong> Six-digit Gmail SMTP codes are generated with a CSPRNG, hashed with per-challenge random salt (SHA-256), valid for 5 minutes, and single-use (<code>consumed_at</code>).</li>
-          <li><strong>Duplicate Payment &amp; Overpayment Prevention:</strong> Active payment reference numbers are unique per owner, buyer proof approval enforces <code>remaining_balance</code> checks, and <code>sales_logbook.payment_proof_id</code> is unique.</li>
+          <li><strong>Duplicate Payment &amp; Overpayment Prevention:</strong> Active payment reference numbers are unique per owner, buyer proof approval enforces <code>remaining_balance</code> checks, and <code>sales_transactions.payment_proof_id</code> is unique.</li>
           <li><strong>Immediate Overtime &amp; Payroll Consistency:</strong> Approving or discarding &#8369;100/hr overtime immediately updates any covering unfinalized weekly payroll record; weekly payroll is attributed strictly to the week-end month to prevent double-counting across month boundaries.</li>
           <li><strong>Immutable Audit History:</strong> <code>trg_audit_logs_immutable</code> prevents modification or deletion of historical security and transaction audit records.</li>
         </ul>
@@ -902,7 +902,7 @@
           </tbody>
         </table>
 
-        <h3 style="margin: 12px 0 4px; font-size: 9.8pt;">Chronological Database Migrations Applied (0001 – 0013)</h3>
+        <h3 style="margin: 10px 0 4px; font-size: 9.8pt;">Chronological Database Migrations Applied (0001 – 0014)</h3>
         <table class="plain-table">
           <thead>
             <tr>
@@ -911,14 +911,13 @@
             </tr>
           </thead>
           <tbody>
-            <tr><td><code>0001 – 0003</code></td><td>Initial core schema (<code>owner_profiles</code>, <code>custom_orders</code>, <code>order_size_items</code>, <code>order_fulfillment_checklists</code>, <code>inventory_items</code>, buyer payment links/proofs, <code>sales_logbook</code>, <code>notifications</code>, <code>audit_logs</code>), RLS policies, and core transactional RPCs.</td></tr>
+            <tr><td><code>0001 – 0003</code></td><td>Initial core schema (<code>owner_profiles</code>, <code>custom_orders</code>, <code>order_size_items</code>, <code>order_fulfillment_checklists</code>, <code>inventory_items</code>, buyer payment links/proofs, sales ledger, <code>notifications</code>, <code>audit_logs</code>), RLS policies, and core RPCs.</td></tr>
             <tr><td><code>0004 – 0005</code></td><td>Added <code>staff_members</code>, <code>staff_tasks</code>, <code>customers</code>, <code>inventory_movements</code>, <code>record_order_payment()</code>, and immutable audit log trigger (<code>trg_audit_logs_immutable</code>).</td></tr>
-            <tr><td><code>0006 – 0007</code></td><td>Added <code>staff_attendance</code>, <code>staff_salary_records</code>, <code>staff_salary_payments</code>, <code>v_staff_monthly_salary_summary</code>, and <code>fulfillment_edit_history</code> JSONB audit log on custom orders.</td></tr>
+            <tr><td><code>0006 – 0007</code></td><td>Added daily attendance table, <code>staff_salary_records</code>, <code>staff_salary_payments</code>, <code>v_staff_monthly_salary_summary</code>, and <code>fulfillment_edit_history</code> JSONB audit log on custom orders.</td></tr>
             <tr><td><code>0008 – 0009</code></td><td>Hardened <code>search_path</code> on all PostgreSQL functions, enforced <code>security_invoker = true</code> on views, and optimized RLS policies (InitPlan caching + covering foreign-key indexes).</td></tr>
-            <tr><td><code>0010</code></td><td>Added <code>staff_overtime_records</code> (&#8369;100/hr), extended staff profiles (<code>age</code>, <code>address</code>, <code>registered_date</code>), weekly/monthly payroll RPCs, <code>sales_category</code>, <code>remaining_balance</code>, and <code>payment_status</code>.</td></tr>
-            <tr><td><code>0011</code></td><td>Added <code>owner_verification_methods</code> supporting up to 3 emails and 3 PH mobile numbers with DB limit triggers, SHA-256 OTP hashes, and last-verified deletion protection.</td></tr>
-            <tr><td><code>0012</code></td><td>Added dedicated <code>custom_orders.team_name</code> column, <code>auth_rate_limits</code> (30-min resend cooldown + 1m–30m progressive lockout), <code>auth_handoff_requests</code>, and immediate OT payroll sync in <code>approve_staff_overtime</code>.</td></tr>
-            <tr><td><code>0013</code></td><td>Added <code>auth_email_otp_challenges</code> (<code>service_role</code>-only salted SHA-256 6-digit SMTP OTP table) and <code>find_auth_user_by_email_for_otp()</code> powering the Gmail SMTP <code>auth-otp</code> Edge Function.</td></tr>
+            <tr><td><code>0010 – 0011</code></td><td>Added <code>staff_overtime_records</code> (&#8369;100/hr), extended staff profiles, weekly/monthly payroll RPCs, <code>sales_category</code>, <code>remaining_balance</code>, <code>payment_status</code>, and <code>owner_verification_methods</code> (max 3 emails / 3 phones).</td></tr>
+            <tr><td><code>0012 – 0013</code></td><td>Added <code>custom_orders.team_name</code>, <code>auth_rate_limits</code> (30m cooldown + 1m–30m lockout), <code>auth_handoff_requests</code>, immediate OT payroll sync, and <code>auth_email_otp_challenges</code> for Gmail SMTP 6-digit OTPs.</td></tr>
+            <tr><td><code>0014</code></td><td>Standardized all 22 tables to lowercase plural <code>snake_case</code> (<code>sales_logbook</code> &rarr; <code>sales_transactions</code>, <code>staff_attendance</code> &rarr; <code>staff_attendance_records</code>), renaming constraints, indexes, RLS policies, triggers, and RPCs.</td></tr>
           </tbody>
         </table>
 

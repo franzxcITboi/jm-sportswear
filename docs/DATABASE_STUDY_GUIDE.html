@@ -273,7 +273,7 @@
         <header class="doc-header">
           <h1 class="doc-title">JM Maker Sportswear — Database Tables &amp; Connections Study Guide</h1>
           <p class="doc-subtitle">
-            Supabase PostgreSQL Reference Manual &bull; All 22 Normalized Tables, 52 Foreign Key Links, 3 Views &amp; Module Walkthroughs
+            Supabase PostgreSQL Reference Manual &bull; All 22 Plural <code>snake_case</code> Tables, 52 Foreign Key Links, 3 Views &amp; Module Walkthroughs
           </p>
         </header>
 
@@ -304,7 +304,7 @@
             </tr>
             <tr>
               <td><strong>ON DELETE Rules</strong></td>
-              <td><code>CASCADE</code> deletes dependent child rows automatically; <code>SET NULL</code> keeps historical rows (like <code>sales_logbook</code> or <code>audit_logs</code>) while clearing the deleted reference; <code>RESTRICT</code> blocks deleting a link that already has submitted payment proofs.</td>
+              <td><code>CASCADE</code> deletes dependent child rows automatically; <code>SET NULL</code> keeps historical rows (like <code>sales_transactions</code> or <code>audit_logs</code>) while clearing the deleted reference; <code>RESTRICT</code> blocks deleting a link that already has submitted payment proofs.</td>
             </tr>
             <tr>
               <td><strong>RLS (Row Level Security)</strong></td>
@@ -408,7 +408,7 @@
             <line x1="346" y1="238" x2="354" y2="238" stroke="#222" stroke-width="1.1" marker-end="url(#ar)" />
 
             <rect x="252" y="276" width="198" height="38" fill="#ffffff" stroke="#222" stroke-width="1.3" />
-            <text x="351" y="292" text-anchor="middle" class="n-title">14. sales_logbook (Master Ledger)</text>
+            <text x="351" y="292" text-anchor="middle" class="n-title">14. sales_transactions (Ledger)</text>
             <text x="351" y="305" text-anchor="middle" class="n-sub">Links Order, Customer, Stock &amp; Proof</text>
 
             <line x1="299" y1="204" x2="299" y2="213" stroke="#222" stroke-width="0" />
@@ -430,9 +430,9 @@
             <line x1="628" y1="188" x2="628" y2="206" stroke="#222" stroke-width="1.1" marker-end="url(#ar)" />
 
             <rect x="484" y="208" width="92" height="44" fill="#ffffff" stroke="#444" stroke-width="1" />
-            <text x="530" y="224" text-anchor="middle" class="n-title">16. staff_</text>
-            <text x="530" y="235" text-anchor="middle" class="n-title">attendance</text>
-            <text x="530" y="246" text-anchor="middle" class="n-sub">Daily logs</text>
+            <text x="530" y="222" text-anchor="middle" class="n-title">16. staff_atten-</text>
+            <text x="530" y="233" text-anchor="middle" class="n-title">dance_records</text>
+            <text x="530" y="245" text-anchor="middle" class="n-sub">Daily logs</text>
 
             <rect x="584" y="208" width="92" height="44" fill="#ffffff" stroke="#444" stroke-width="1" />
             <text x="630" y="224" text-anchor="middle" class="n-title">17. staff_over-</text>
@@ -459,7 +459,7 @@
             <rect x="14" y="346" width="672" height="20" fill="#f2f2f2" stroke="#222222" stroke-width="1.2" />
             <text x="350" y="359" text-anchor="middle" class="n-title">E. Cross-Cutting Alerts, Immutable Audit Log &amp; Dynamic Reporting Views (2 Tables + 3 Views)</text>
             <text x="350" y="381" text-anchor="middle" class="n-sub"><tspan font-weight="700">21. notifications</tspan> (links to custom_orders, inventory_items &amp; payment_proof_submissions)  &#8226;  <tspan font-weight="700">22. audit_logs</tspan> (links to orders, staff &amp; tasks; immutable)</text>
-            <text x="350" y="399" text-anchor="middle" class="n-sub"><tspan font-weight="700">Reporting Views (security_invoker = true):</tspan> V1. v_monthly_sales_summary (reads sales_logbook)  |  V2. v_staff_monthly_salary_summary (reads staff_salary_records)</text>
+            <text x="350" y="399" text-anchor="middle" class="n-sub"><tspan font-weight="700">Reporting Views (security_invoker = true):</tspan> V1. v_monthly_sales_summary (reads sales_transactions)  |  V2. v_staff_monthly_salary_summary (reads staff_salary_records)</text>
             <text x="350" y="414" text-anchor="middle" class="n-sub">V3. v_staff_performance_summary (joins staff_members, staff_tasks, custom_orders &amp; audit_logs)</text>
 
             <!-- Vertical lines to Domain E -->
@@ -574,7 +574,7 @@
             <p><span class="lbl">Function:</span> Reusable customer directory that stores each client's full name, Philippine mobile number, optional email, and team/organization name so repeat clients are reused automatically instead of creating duplicate customer rows.</p>
             <p><span class="lbl">Key Columns:</span> <code>customer_code</code> (unique per owner), <code>full_name</code>, <code>contact_number</code> (<code>+63</code> format), <code>email</code>, <code>organization</code>, <code>notes</code>.</p>
             <p><span class="lbl">Connects To (Parent FK):</span> <code>owner_id -&gt; owner_profiles(id)</code> [N:1, <code>CASCADE</code>].</p>
-            <p><span class="lbl">Connected From (Children):</span> <code>custom_orders.customer_id</code> [0..1:N, <code>SET NULL</code>] and <code>sales_logbook.customer_id</code> [0..1:N, <code>SET NULL</code>] — deleting a customer preserves historical orders and sales entries.</p>
+            <p><span class="lbl">Connected From (Children):</span> <code>custom_orders.customer_id</code> [0..1:N, <code>SET NULL</code>] and <code>sales_transactions.customer_id</code> [0..1:N, <code>SET NULL</code>] — deleting a customer preserves historical orders and sales entries.</p>
             <p><span class="lbl">Used By:</span> Custom Orders &amp; POS (auto-match or create on order submit), Receipts, and Sales History.</p>
           </div>
         </div>
@@ -594,7 +594,7 @@
               <code>inventory_movements.related_order_id</code> [0..1:N, <code>SET NULL</code>],
               <code>payment_verification_links</code> [0..1:N, <code>SET NULL</code>],
               <code>payment_proof_submissions</code> [0..1:N, <code>SET NULL</code>],
-              <code>sales_logbook</code> [0..1:N, <code>SET NULL</code>],
+              <code>sales_transactions</code> [0..1:N, <code>SET NULL</code>],
               <code>staff_tasks</code> [0..1:N, <code>SET NULL</code>],
               <code>notifications</code> [0..1:N, <code>SET NULL</code>],
               <code>audit_logs</code> [0..1:N, <code>SET NULL</code>].
@@ -653,7 +653,7 @@
             <p><span class="lbl">Function:</span> Tracks ready-to-sell finished sportswear (<code>Stock Apparel</code>) and completed custom sets staged for customer pickup (<code>Completed Custom</code>). Raw production materials are intentionally excluded by capstone scope.</p>
             <p><span class="lbl">Key Columns:</span> <code>sku_code</code>, <code>item_name</code>, <code>category</code>, <code>qty</code>, <code>unit_price</code>, <code>low_stock_threshold</code>, <code>status</code> (<code>In Stock | Low Stock | Out of Stock</code>), <code>linked_order_id</code>.</p>
             <p><span class="lbl">Connects To (Parent FKs):</span> <code>owner_id -&gt; owner_profiles(id)</code> [<code>CASCADE</code>]; <code>linked_order_id -&gt; custom_orders(id)</code> [0..1:0..1, <code>CASCADE</code>] for completed custom pickup staging.</p>
-            <p><span class="lbl">Connected From (Children):</span> <code>inventory_movements</code> [0..1:N, <code>SET NULL</code>], <code>sales_logbook</code> [0..1:N, <code>SET NULL</code>], <code>staff_tasks</code> [0..1:N, <code>SET NULL</code>], <code>notifications</code> [0..1:N, <code>SET NULL</code>].</p>
+            <p><span class="lbl">Connected From (Children):</span> <code>inventory_movements</code> [0..1:N, <code>SET NULL</code>], <code>sales_transactions</code> [0..1:N, <code>SET NULL</code>], <code>staff_tasks</code> [0..1:N, <code>SET NULL</code>], <code>notifications</code> [0..1:N, <code>SET NULL</code>].</p>
             <p><span class="lbl">Used By:</span> Finished Goods Inventory module, POS Finished Goods walk-in sale tab, and Dashboard stock monitor.</p>
           </div>
         </div>
@@ -692,14 +692,14 @@
           <div class="tbl-body">
             <p><span class="lbl">Function:</span> Stores buyer-submitted receipt screenshots, claimed payment amounts, payment channels, and active-unique reference numbers awaiting owner review (<code>Pending Verification | Approved | Rejected</code>). Unapproved proofs never count as sales revenue.</p>
             <p><span class="lbl">Connects To (Parent FKs):</span> <code>owner_id -&gt; owner_profiles(id)</code> [<code>CASCADE</code>]; <code>verification_link_id -&gt; payment_verification_links(id)</code> [<code>RESTRICT</code>]; <code>order_id -&gt; custom_orders(id)</code> [<code>SET NULL</code>]; <code>verified_by_id -&gt; owner_profiles(id)</code> [<code>SET NULL</code>].</p>
-            <p><span class="lbl">Connected From (Children):</span> <code>sales_logbook.payment_proof_id</code> [0..1:0..1, <code>SET NULL</code>, <code>UNIQUE</code> — guarantees a proof can only be credited once!] and <code>notifications.linked_payment_proof_id</code> [0..1:N, <code>SET NULL</code>].</p>
+            <p><span class="lbl">Connected From (Children):</span> <code>sales_transactions.payment_proof_id</code> [0..1:0..1, <code>SET NULL</code>, <code>UNIQUE</code> — guarantees a proof can only be credited once!] and <code>notifications.linked_payment_proof_id</code> [0..1:N, <code>SET NULL</code>].</p>
             <p><span class="lbl">Used By:</span> Buyer Portal (<code>submit_tokenized_payment_proof</code>) and Payment Proofs module (<code>approve_payment_proof</code>, <code>reject_payment_proof</code>).</p>
           </div>
         </div>
 
         <div class="tbl-entry">
           <div class="tbl-head">
-            <span class="tbl-name">14. <code>sales_logbook</code></span>
+            <span class="tbl-name">14. <code>sales_transactions</code></span>
             <span class="tbl-meta">26 Columns &bull; PK: <code>id</code> &bull; RLS: Owner-Only</span>
           </div>
           <div class="tbl-body">
@@ -733,14 +733,14 @@
           <div class="tbl-body">
             <p><span class="lbl">Function:</span> Master directory of JM Maker employees storing name, staff code, age, complete Philippine address, registration date, <code>+63</code> mobile number, job title, shift schedule, pay arrangement (<code>pay_basis</code>: Fixed Weekly or Daily Rate + <code>salary_rate</code>), and active/inactive status.</p>
             <p><span class="lbl">Connects To (Parent FKs):</span> <code>owner_id -&gt; owner_profiles(id)</code> [<code>CASCADE</code>]; <code>auth_user_id -&gt; auth.users(id)</code> [0..1:0..1, <code>SET NULL</code> — optional future auth linkage].</p>
-            <p><span class="lbl">Connected From (Children — 7 Tables):</span> <code>staff_attendance</code> [1:N, <code>CASCADE</code>], <code>staff_overtime_records</code> [1:N, <code>CASCADE</code>], <code>staff_salary_records</code> [1:N, <code>CASCADE</code>], <code>staff_salary_payments</code> [1:N, <code>CASCADE</code>], <code>staff_tasks</code> [1:N, <code>CASCADE</code>], <code>custom_orders.assigned_staff_id</code> [0..1:N, <code>SET NULL</code>], and <code>audit_logs.staff_member_id</code> [0..1:N, <code>SET NULL</code>].</p>
+            <p><span class="lbl">Connected From (Children — 7 Tables):</span> <code>staff_attendance_records</code> [1:N, <code>CASCADE</code>], <code>staff_overtime_records</code> [1:N, <code>CASCADE</code>], <code>staff_salary_records</code> [1:N, <code>CASCADE</code>], <code>staff_salary_payments</code> [1:N, <code>CASCADE</code>], <code>staff_tasks</code> [1:N, <code>CASCADE</code>], <code>custom_orders.assigned_staff_id</code> [0..1:N, <code>SET NULL</code>], and <code>audit_logs.staff_member_id</code> [0..1:N, <code>SET NULL</code>].</p>
             <p><span class="lbl">Used By:</span> Staff Monitoring Panel 1 (Staff Overview &amp; Profiles) and Panel 2 (Payroll &amp; Salary Monitoring).</p>
           </div>
         </div>
 
         <div class="tbl-entry">
           <div class="tbl-head">
-            <span class="tbl-name">16. <code>staff_attendance</code></span>
+            <span class="tbl-name">16. <code>staff_attendance_records</code></span>
             <span class="tbl-meta">10 Columns &bull; PK: <code>id</code> &bull; RLS: Owner-Only</span>
           </div>
           <div class="tbl-body">
@@ -759,7 +759,7 @@
           <div class="tbl-body">
             <p><span class="lbl">Function:</span> Tracks owner-recorded overtime hours at a fixed rate of <strong>&#8369;100.00/hour</strong>. Approving or discarding an overtime entry via <code>approve_staff_overtime</code> immediately adds or subtracts its pay from Monthly Salary Earned, Remaining Unpaid, and any covering unfinalized weekly payroll record.</p>
             <p><span class="lbl">Key Columns:</span> <code>overtime_code</code>, <code>overtime_date</code>, <code>overtime_hours</code>, <code>hourly_rate</code> (100.00), <code>overtime_pay</code>, <code>approval_status</code> (<code>Pending | Approved | Rejected</code>), <code>reason</code>, <code>edit_history</code>.</p>
-            <p><span class="lbl">Connects To (Parent FKs):</span> <code>owner_id -&gt; owner_profiles(id)</code> [<code>CASCADE</code>]; <code>staff_member_id -&gt; staff_members(id)</code> [<code>CASCADE</code>]; <code>attendance_id -&gt; staff_attendance(id)</code> [<code>SET NULL</code>]; <code>salary_record_id -&gt; staff_salary_records(id)</code> [<code>SET NULL</code>]; <code>approved_by_id -&gt; owner_profiles(id)</code> [<code>SET NULL</code>].</p>
+            <p><span class="lbl">Connects To (Parent FKs):</span> <code>owner_id -&gt; owner_profiles(id)</code> [<code>CASCADE</code>]; <code>staff_member_id -&gt; staff_members(id)</code> [<code>CASCADE</code>]; <code>attendance_id -&gt; staff_attendance_records(id)</code> [<code>SET NULL</code>]; <code>salary_record_id -&gt; staff_salary_records(id)</code> [<code>SET NULL</code>]; <code>approved_by_id -&gt; owner_profiles(id)</code> [<code>SET NULL</code>].</p>
             <p><span class="lbl">Used By:</span> Staff Monitoring Panel 1 (Overtime Recording &amp; Approval) and <code>approve_staff_overtime</code> RPC.</p>
           </div>
         </div>
@@ -857,7 +857,7 @@
           <tbody>
             <tr>
               <td><strong>V1.</strong> <code>v_monthly_sales_summary</code></td>
-              <td><code>sales_logbook</code></td>
+              <td><code>sales_transactions</code></td>
               <td>Groups verified transactions by month to compute total verified revenue, custom vs. finished-goods split, and monthly transaction counts.</td>
             </tr>
             <tr>
@@ -903,9 +903,9 @@
           <ol class="trace-steps">
             <li><code>customers</code> is searched by Customer Name / mobile to reuse an existing client (or insert a new customer row).</li>
             <li><code>custom_orders</code> saves the order header (with separate <code>client_name</code> and optional <code>team_name</code>); <code>order_size_items</code> saves XS–XXL rows; <code>order_fulfillment_checklists</code> creates the 1:1 checklist; <code>payment_verification_links</code> generates the unique buyer URL token.</li>
-            <li>If an initial payment is given, <code>sales_logbook</code> logs it immediately as verified income.</li>
+            <li>If an initial payment is given, <code>sales_transactions</code> logs it immediately as verified income.</li>
             <li>When the buyer uploads a GCash screenshot on <code>buyer.html?token=...</code>, <code>payment_proof_submissions</code> stores it as <em>Pending Verification</em> (not counted in revenue yet) and inserts an alert into <code>notifications</code>.</li>
-            <li>When the owner clicks Approve, <code>approve_payment_proof</code> updates <code>payment_proof_submissions</code> to <em>Approved</em>, inserts one unique row into <code>sales_logbook</code>, reduces <code>custom_orders.remaining_balance</code>, revokes <code>payment_verification_links</code> if balance hits &#8369;0, and logs the action in <code>audit_logs</code>.</li>
+            <li>When the owner clicks Approve, <code>approve_payment_proof</code> updates <code>payment_proof_submissions</code> to <em>Approved</em>, inserts one unique row into <code>sales_transactions</code>, reduces <code>custom_orders.remaining_balance</code>, revokes <code>payment_verification_links</code> if balance hits &#8369;0, and logs the action in <code>audit_logs</code>.</li>
           </ol>
         </div>
 
@@ -914,14 +914,14 @@
           <ol class="trace-steps">
             <li><code>record_walk_in_stock_sale</code> checks <code>inventory_items.qty</code>, deducts the sold pieces, and updates stock status (<code>In Stock / Low Stock / Out of Stock</code>).</li>
             <li><code>inventory_movements</code> appends the exact before/after stock deduction; if low/out of stock, <code>notifications</code> alerts the owner.</li>
-            <li><code>sales_logbook</code> logs the verified revenue tagged <code>sales_category = 'finished_goods'</code>; <code>v_monthly_sales_summary</code> reflects it immediately.</li>
+            <li><code>sales_transactions</code> logs the verified revenue tagged <code>sales_category = 'finished_goods'</code>; <code>v_monthly_sales_summary</code> reflects it immediately.</li>
           </ol>
         </div>
 
         <div class="trace-box">
           <p class="trace-title">Trace 4: Staff Daily Attendance &rarr; Approve &#8369;100/hr Overtime &rarr; Weekly Payroll &amp; Payout</p>
           <ol class="trace-steps">
-            <li>Owner registers staff in <code>staff_members</code> and logs daily shifts in <code>staff_attendance</code>.</li>
+            <li>Owner registers staff in <code>staff_members</code> and logs daily shifts in <code>staff_attendance_records</code>.</li>
             <li>Owner records overtime in <code>staff_overtime_records</code> (&#8369;100/hr). Clicking Approve or Discard runs <code>approve_staff_overtime</code>, immediately syncing the overtime pay into any covering unfinalized <code>staff_salary_records</code> row and monthly KPI cards.</li>
             <li>Panel 2 saves weekly payroll snapshots in <code>staff_salary_records</code> (attributed to <code>period_end</code>'s month) and records partial/full payouts in <code>staff_salary_payments</code> with duplicate-submit protection (<code>idempotency_key</code>), all logged in <code>audit_logs</code>.</li>
           </ol>
@@ -942,10 +942,10 @@
             </tr>
             <tr>
               <td>How do you prevent duplicate buyer payments or double-counted sales?</td>
-              <td><code>payment_proof_submissions</code> enforces active-unique reference numbers, <code>sales_logbook.payment_proof_id</code> is <code>UNIQUE</code>, and unverified proofs are never added to <code>sales_logbook</code>.</td>
+              <td><code>payment_proof_submissions</code> enforces active-unique reference numbers, <code>sales_transactions.payment_proof_id</code> is <code>UNIQUE</code>, and unverified proofs are never added to <code>sales_transactions</code>.</td>
             </tr>
             <tr>
-              <td>Why use <code>SET NULL</code> on <code>sales_logbook</code> and <code>audit_logs</code> instead of <code>CASCADE</code>?</td>
+              <td>Why use <code>SET NULL</code> on <code>sales_transactions</code> and <code>audit_logs</code> instead of <code>CASCADE</code>?</td>
               <td>Financial and audit records must stay intact even if a customer or staff record is removed later, preserving accurate historical reports.</td>
             </tr>
             <tr>

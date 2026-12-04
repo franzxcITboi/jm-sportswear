@@ -86,8 +86,8 @@ flowchart TD
     CO_SAVE["Save custom_orders + order_size_items\nAuto-Generate Tokenized Buyer Link"]
     CO_PAY[/"Record Manual Payment\n(Cash / GCash / Bank / Maya)"/]
     CO_PAY_OK{"Amount > 0, <= Remaining\n& Unique Ref #?"}
-    CO_RPC["record_order_payment RPC\nUpdate Balance, Status & sales_logbook"]
-    CO_DB[("Supabase DB\ncustomers, custom_orders,\norder_size_items, sales_logbook")]
+    CO_RPC["record_order_payment RPC\nUpdate Balance, Status & sales_transactions"]
+    CO_DB[("Supabase DB\ncustomers, custom_orders,\norder_size_items, sales_transactions")]
 
     POS_CAT -- "Custom Orders" --> CO_FORM --> CO_VAL
     CO_VAL -- "No" --> CO_FORM
@@ -107,7 +107,7 @@ flowchart TD
     OWNER_REV["Owner Reviews Proof in Payment Proofs"]
     OWNER_DEC{"Approve or Reject?"}
     PROOF_REJ["reject_payment_proof RPC\nRecord Reason & Re-Activate Link"]
-    PROOF_APP["approve_payment_proof RPC\nCredit Balance, Revoke Paid Link,\nLog Verified Sale in sales_logbook"]
+    PROOF_APP["approve_payment_proof RPC\nCredit Balance, Revoke Paid Link,\nLog Verified Sale in sales_transactions"]
 
     CO_SAVE -. "Share Link" .-> BUYER_OPEN
     BUYER_OPEN --> BUYER_VALID
@@ -131,7 +131,7 @@ flowchart TD
     INV_ACT{"Finished Goods Action\n(Raw Materials Excluded)"}
     INV_RESTOCK[/"Restock / Adjust Finished Goods Modal"/]
     INV_SALE[/"Record Finished Goods Sale\n(From Inventory or POS Tab)"/]
-    INV_RPC["record_walk_in_stock_sale RPC\nDeduct Qty, Update Status,\nLog inventory_movements & sales_logbook"]
+    INV_RPC["record_walk_in_stock_sale RPC\nDeduct Qty, Update Status,\nLog inventory_movements & sales_transactions"]
     INV_DB[("Supabase DB\ninventory_items, inventory_movements")]
 
     POS_CAT -- "Finished Goods" --> INV_SALE
@@ -166,7 +166,7 @@ flowchart TD
     ST_OT_DIS["Discard / Reject OT:\nImmediately Subtract from Monthly Earned\n& Covering Unfinalized Payroll"]
     ST_P2["Panel 2: Payroll & Salary Monitoring\nWeekly Payroll = Regular + Approved OT + Adjustments\nCross-Month Weeks Attributed to period_end Month"]
     ST_PAY["record_staff_salary_payment_v2 RPC\nIdempotent Partial/Full Payouts & History"]
-    ST_DB[("Supabase DB\nstaff_members, staff_attendance,\nstaff_overtime_records, staff_salary_records,\nstaff_salary_payments")]
+    ST_DB[("Supabase DB\nstaff_members, staff_attendance_records,\nstaff_overtime_records, staff_salary_records,\nstaff_salary_payments")]
 
     ST_TAB -- "Panel 1" --> ST_P1 --> ST_OT
     ST_OT -- "Approve" --> ST_OT_APP --> ST_DB

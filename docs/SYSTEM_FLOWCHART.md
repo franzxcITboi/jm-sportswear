@@ -1,6 +1,6 @@
 # JM Maker Sportswear — Updated Website System Flowcharts
 
-This document presents the updated system flowcharts for the **JM Maker Point-of-Sale (POS) and Business Management System**, reflecting the live architecture deployed on Vercel (`jm-maker-sportswear-ph.vercel.app`) and Supabase PostgreSQL (`22` tables, `3` reporting views, `13` migrations, and the `auth-otp` Gmail SMTP Edge Function).
+This document presents the updated system flowcharts for the **JM Maker Point-of-Sale (POS) and Business Management System**, reflecting the live architecture deployed on Vercel (`jm-maker-sportswear-ph.vercel.app`) and Supabase PostgreSQL (`22` lowercase plural `snake_case` tables, `3` reporting views, `14` migrations, and the `auth-otp` Gmail SMTP Edge Function).
 
 ---
 
@@ -61,7 +61,7 @@ flowchart LR
     subgraph Inventory ["Finished Goods & Verified Reports"]
       Inv["Finished Goods Only<br/>(Raw Materials Excluded)"] --> InvAct{"Restock or Sale?"}
       InvAct -- "Restock" --> Rst["Update Qty & inventory_movements"]
-      InvAct -- "Walk-In Sale" --> WSale["record_walk_in_stock_sale RPC<br/>Deduct Stock & Log sales_logbook"]
+      InvAct -- "Walk-In Sale" --> WSale["record_walk_in_stock_sale RPC<br/>Deduct Stock & Log sales_transactions"]
       WSale --> Rep["Verified Sales Reports<br/>(Category Units Filter + 4-Sheet Excel .xlsx)"]
     end
 

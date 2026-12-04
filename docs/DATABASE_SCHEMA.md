@@ -1,6 +1,6 @@
 # JM Maker Sportswear — Supabase PostgreSQL Database Schema Documentation
 
-This document reflects the live, normalized **Supabase PostgreSQL** database schema (`sarlozgvoktmwrksxnst`) powering the **JM Maker Point-of-Sale (POS) and Business Management System**: **22 normalized tables** (100% Row Level Security enabled), **3 security-invoker reporting views**, **37 database functions/RPCs**, **13 chronological SQL migrations (`0001`–`0013`)**, and **1 Supabase Edge Function (`auth-otp`)** for Gmail SMTP six-digit OTP delivery.
+This document reflects the live, normalized **Supabase PostgreSQL** database schema (`sarlozgvoktmwrksxnst`) powering the **JM Maker Point-of-Sale (POS) and Business Management System**: **22 normalized tables** (100% lowercase plural `snake_case`, 100% Row Level Security enabled), **3 security-invoker reporting views**, **37 database functions/RPCs**, **14 chronological SQL migrations (`0001`–`0014`)**, and **1 Supabase Edge Function (`auth-otp`)** for Gmail SMTP six-digit OTP delivery.
 
 ---
 
@@ -15,7 +15,7 @@ This document reflects the live, normalized **Supabase PostgreSQL** database sch
    - **Progressive Temporary Lockout (1m → 5m → 10m → 15m → 30m cap)**: Tracked separately under `signin` and `verify_attempt` scopes; persists across refreshes/tabs; resets to `0` on successful authentication.
 4. **Cross-Module Synchronization**:
    - **Customer Reuse**: `custom_orders.customer_id -> customers(id)` + `custom_orders.team_name` separate the customer's full name from optional team/organization and reuse existing customer records without duplicates.
-   - **Payment Integrity**: `custom_orders.remaining_balance` and `payment_status` (`PAID` / `PARTIALLY PAID` / `TO PAY`) sync automatically with `sales_logbook` and `payment_proof_submissions`; duplicate references and overpayments are blocked atomically.
+   - **Payment Integrity**: `custom_orders.remaining_balance` and `payment_status` (`PAID` / `PARTIALLY PAID` / `TO PAY`) sync automatically with `sales_transactions` and `payment_proof_submissions`; duplicate references and overpayments are blocked atomically.
    - **Immediate Overtime & Payroll Sync**: `staff_overtime_records` (`₱100/hr`) sync immediately into covering unfinalized `staff_salary_records` via `approve_staff_overtime`, with cross-month week-end attribution (`attribution_month`) preventing double-counting.
 5. **Immutable Audit Trail (`audit_logs`)**: Protected by `trg_audit_logs_immutable` blocking `UPDATE` and `DELETE`.
 
@@ -36,9 +36,9 @@ erDiagram
     OWNER_PROFILES ||--o{ INVENTORY_MOVEMENTS : "1:N stock ledger"
     OWNER_PROFILES ||--o{ PAYMENT_VERIFICATION_LINKS : "1:N tokenized buyer links"
     OWNER_PROFILES ||--o{ PAYMENT_PROOF_SUBMISSIONS : "1:N buyer payment proofs"
-    OWNER_PROFILES ||--o{ SALES_LOGBOOK : "1:N verified sales ledger"
+    OWNER_PROFILES ||--o{ SALES_TRANSACTIONS : "1:N verified sales ledger"
     OWNER_PROFILES ||--o{ STAFF_MEMBERS : "1:N staff profiles"
-    OWNER_PROFILES ||--o{ STAFF_ATTENDANCE : "1:N daily attendance"
+    OWNER_PROFILES ||--o{ STAFF_ATTENDANCE_RECORDS : "1:N daily attendance"
     OWNER_PROFILES ||--o{ STAFF_OVERTIME_RECORDS : "1:N overtime entries"
     OWNER_PROFILES ||--o{ STAFF_SALARY_RECORDS : "1:N weekly payroll"
     OWNER_PROFILES ||--o{ STAFF_SALARY_PAYMENTS : "1:N salary payouts"
@@ -47,7 +47,7 @@ erDiagram
     OWNER_PROFILES ||--o{ AUDIT_LOGS : "1:N immutable audit trail"
 
     CUSTOMERS |o--o{ CUSTOM_ORDERS : "0..1:N places orders"
-    CUSTOMERS |o--o{ SALES_LOGBOOK : "0..1:N payment history"
+    CUSTOMERS |o--o{ SALES_TRANSACTIONS : "0..1:N payment history"
 
     CUSTOM_ORDERS ||--|{ ORDER_SIZE_ITEMS : "1:N XS-XXL breakdown"
     CUSTOM_ORDERS ||--|| ORDER_FULFILLMENT_CHECKLISTS : "1:1 fulfillment checks"
@@ -55,29 +55,29 @@ erDiagram
     CUSTOM_ORDERS |o--o{ INVENTORY_MOVEMENTS : "0..1:N staging/release logs"
     CUSTOM_ORDERS |o--o{ PAYMENT_VERIFICATION_LINKS : "0..1:N payment links"
     CUSTOM_ORDERS |o--o{ PAYMENT_PROOF_SUBMISSIONS : "0..1:N proof uploads"
-    CUSTOM_ORDERS |o--o{ SALES_LOGBOOK : "0..1:N order payments"
+    CUSTOM_ORDERS |o--o{ SALES_TRANSACTIONS : "0..1:N order payments"
     CUSTOM_ORDERS |o--o{ STAFF_TASKS : "0..1:N order tasks"
     CUSTOM_ORDERS |o--o{ NOTIFICATIONS : "0..1:N order alerts"
     CUSTOM_ORDERS |o--o{ AUDIT_LOGS : "0..1:N order activity"
 
     PAYMENT_VERIFICATION_LINKS ||--o{ PAYMENT_PROOF_SUBMISSIONS : "1:N submissions & retries"
-    PAYMENT_PROOF_SUBMISSIONS |o--o| SALES_LOGBOOK : "0..1:0..1 approved credit"
+    PAYMENT_PROOF_SUBMISSIONS |o--o| SALES_TRANSACTIONS : "0..1:0..1 approved credit"
     PAYMENT_PROOF_SUBMISSIONS |o--o{ NOTIFICATIONS : "0..1:N proof alerts"
 
     INVENTORY_ITEMS |o--o{ INVENTORY_MOVEMENTS : "0..1:N movement ledger"
-    INVENTORY_ITEMS |o--o{ SALES_LOGBOOK : "0..1:N walk-in stock sales"
+    INVENTORY_ITEMS |o--o{ SALES_TRANSACTIONS : "0..1:N walk-in stock sales"
     INVENTORY_ITEMS |o--o{ STAFF_TASKS : "0..1:N stock tasks"
     INVENTORY_ITEMS |o--o{ NOTIFICATIONS : "0..1:N low/out alerts"
 
     STAFF_MEMBERS |o--o{ CUSTOM_ORDERS : "0..1:N assigned orders"
-    STAFF_MEMBERS ||--o{ STAFF_ATTENDANCE : "1:N daily logs"
+    STAFF_MEMBERS ||--o{ STAFF_ATTENDANCE_RECORDS : "1:N daily logs"
     STAFF_MEMBERS ||--o{ STAFF_OVERTIME_RECORDS : "1:N overtime logs"
     STAFF_MEMBERS ||--o{ STAFF_SALARY_RECORDS : "1:N payroll periods"
     STAFF_MEMBERS ||--o{ STAFF_SALARY_PAYMENTS : "1:N salary payouts"
     STAFF_MEMBERS ||--o{ STAFF_TASKS : "1:N assigned tasks"
     STAFF_MEMBERS |o--o{ AUDIT_LOGS : "0..1:N attributed logs"
 
-    STAFF_ATTENDANCE |o--o{ STAFF_OVERTIME_RECORDS : "0..1:N linked shift"
+    STAFF_ATTENDANCE_RECORDS |o--o{ STAFF_OVERTIME_RECORDS : "0..1:N linked shift"
     STAFF_SALARY_RECORDS |o--o{ STAFF_OVERTIME_RECORDS : "0..1:N linked OT"
     STAFF_SALARY_RECORDS ||--o{ STAFF_SALARY_PAYMENTS : "1:N partial/full payouts"
 ```
@@ -113,14 +113,14 @@ erDiagram
 | 11 | `inventory_movements` | Yes | 14 | Append-only stock movement ledger (`movement_code`, `movement_type`, `qty_change`, `previous_qty`, `new_qty`, `reference_code`, `reason`, `actor_name`). |
 | 12 | `payment_verification_links` | Yes | 12 | Tokenized buyer upload links (`token` `UNIQUE`, `order_id`, `order_code`, `buyer_name`, `expected_amount`, `status`, `expires_at`). Auto-revoked when balance hits ₱0. |
 | 13 | `payment_proof_submissions` | Yes | 25 | Buyer receipt uploads (`submission_code`, `verification_link_id`, `order_id`, `payment_method`, `reference_number` partial `UNIQUE` active, `amount`, `proof_image_url`, `status`, `rejection_reason`, `verified_by_id`, `verified_at`). |
-| 14 | `sales_logbook` | Yes | 26 | Master verified sales transaction ledger (`log_no`, `or_number`, `transaction_date`, `customer_id`, `order_id`, `inventory_item_id`, `payment_proof_id` `UNIQUE`, **`sales_category`** IN `custom_orders | finished_goods`, `is_verified`, `verified_at`, `payment_type`, `payment_method`, `reference_number`, `amount_paid`, `balance_remaining`). |
+| 14 | `sales_transactions` | Yes | 26 | Master verified sales transaction ledger (`log_no`, `or_number`, `transaction_date`, `customer_id`, `order_id`, `inventory_item_id`, `payment_proof_id` `UNIQUE`, **`sales_category`** IN `custom_orders | finished_goods`, `is_verified`, `verified_at`, `payment_type`, `payment_method`, `reference_number`, `amount_paid`, `balance_remaining`). |
 
 ### D. Two-Panel Staff Monitoring, Overtime & Payroll (6 Tables)
 
 | # | Table Name | RLS | Columns | Purpose & Key Constraints |
 | --- | --- | --- | --- | --- |
 | 15 | `staff_members` | Yes | 26 | Staff profiles (`staff_code`, `full_name`, `age`, `address`, `registered_date`, `contact_number`, `position_title`, `shift_schedule`, `pay_basis`, `salary_rate`, `salary_period`, `account_status`, RBAC permission flags). |
-| 16 | `staff_attendance` | Yes | 10 | Daily staff attendance (`staff_member_id`, `attendance_date`, `status` IN `Present | Late | Half Day | Absent | On Leave`, `time_in`, `time_out`, `remarks`). |
+| 16 | `staff_attendance_records` | Yes | 10 | Daily staff attendance (`staff_member_id`, `attendance_date`, `status` IN `Present | Late | Half Day | Absent | On Leave`, `time_in`, `time_out`, `remarks`). |
 | 17 | `staff_overtime_records` | Yes | 17 | Owner-recorded overtime (`overtime_code`, `staff_member_id`, `attendance_id`, `salary_record_id`, `overtime_date`, `overtime_hours`, `hourly_rate = 100.00`, `overtime_pay`, `approval_status` IN `Pending | Approved | Rejected`, `approved_by_id`, `approved_at`, `reason`, `edit_history`). Unique per staff/date. |
 | 18 | `staff_salary_records` | Yes | 29 | Weekly/period payroll calculations (`record_code`, `period_start`, `period_end`, `attribution_month`, `pay_basis`, `present_days`, `absent_days`, `regular_salary`, `overtime_hours`, `overtime_pay`, `adjustments`, `total_earned`, `amount_paid`, `remaining_balance`, `status`, `is_finalized`, `edit_history`). |
 | 19 | `staff_salary_payments` | Yes | 16 | Partial and full salary payouts (`payment_code`, `salary_record_id`, `amount_paid`, `remaining_after`, `payment_date`, `payment_method`, `notes`, `idempotency_key` preventing duplicate submissions). |
@@ -132,7 +132,7 @@ erDiagram
 | --- | --- | --- | --- | --- |
 | 21 | `notifications` | Yes | 12 | Real-time owner alerts linked to orders, inventory items, or buyer payment proof submissions (`title`, `message`, `category`, `severity`, `is_read`, `target_page`). |
 | 22 | `audit_logs` | Yes | 14 | Strictly immutable append-only audit log (`trg_audit_logs_immutable` blocks `UPDATE`/`DELETE`), capturing `actor_name`, `actor_role`, `action_type`, `module`, `record_affected`, `previous_value`, `updated_value`. |
-| V1 | `v_monthly_sales_summary` | Invoker | View | Dynamic monthly revenue and unit aggregation from verified `sales_logbook` rows (`security_invoker = true`). |
+| V1 | `v_monthly_sales_summary` | Invoker | View | Dynamic monthly revenue and unit aggregation from verified `sales_transactions` rows (`security_invoker = true`). |
 | V2 | `v_staff_monthly_salary_summary` | Invoker | View | Dynamic per-staff monthly payroll rollup (`security_invoker = true`). |
 | V3 | `v_staff_performance_summary` | Invoker | View | Dynamic per-staff task completion and audit metrics (`security_invoker = true`). |
 
@@ -151,7 +151,7 @@ erDiagram
 
 ---
 
-## 5. Chronological SQL Migrations (`0001` – `0013`)
+## 5. Chronological SQL Migrations (`0001` – `0014`)
 
 1. `202611260001_initial_schema.sql` — Core tables (`owner_profiles`, `custom_orders`, `order_size_items`, `order_fulfillment_checklists`, `inventory_items`, `payment_verification_links`, `payment_proof_submissions`, `sales_logbook`, `notifications`, `audit_logs`).
 2. `202611260002_indexes_and_rls.sql` — Indexes and owner-scoped RLS policies.
@@ -166,3 +166,4 @@ erDiagram
 11. `202612030011_sales_category_payment_sync_and_verification_methods.sql` — `sales_category`, `remaining_balance`, `payment_status`, `owner_verification_methods` (max 3 emails / 3 phones + OTP challenge RPCs).
 12. `202612040012_customer_name_auth_rate_limits_and_cross_device_handoff.sql` — `custom_orders.team_name`, `auth_rate_limits` (30m cooldown + 1m–30m progressive lockout), `auth_handoff_requests`, immediate OT payroll reconciliation in `approve_staff_overtime`.
 13. `202612040013_smtp_email_otp_challenges.sql` — `auth_email_otp_challenges` (salted SHA-256 6-digit SMTP OTPs, 5m expiry, single-use), `find_auth_user_by_email_for_otp` (`service_role` only), aligned 5m expiry on `initiate_verification_method_challenge`.
+14. `202612050014_standardize_plural_table_names.sql` — Standardized all 22 PostgreSQL tables to lowercase plural `snake_case` by renaming `sales_logbook -> sales_transactions` and `staff_attendance -> staff_attendance_records`, along with constraints, indexes, RLS policies, triggers, and referencing RPCs.
