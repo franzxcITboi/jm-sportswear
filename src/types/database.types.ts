@@ -571,7 +571,7 @@ export type Database = {
         Update: Partial<PaymentProofSubmissionRow>;
         Relationships: [];
       };
-      sales_logbook: {
+      sales_transactions: {
         Row: SalesLogbookRow;
         Insert: Omit<SalesLogbookRow, "id" | "recorded_at" | "created_at"> & {
           id?: string;
@@ -600,7 +600,7 @@ export type Database = {
         Update: Partial<StaffMemberRow>;
         Relationships: [];
       };
-      staff_attendance: {
+      staff_attendance_records: {
         Row: StaffAttendanceRow;
         Insert: Omit<StaffAttendanceRow, "id" | "created_at" | "updated_at"> & {
           id?: string;

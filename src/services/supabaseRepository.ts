@@ -141,7 +141,7 @@ export async function fetchFullSystemStateFromSupabase(
       .eq("owner_id", ownerId)
       .order("created_at", { ascending: false }),
     supabase
-      .from("staff_attendance")
+      .from("staff_attendance_records")
       .select("*")
       .eq("owner_id", ownerId)
       .order("attendance_date", { ascending: false })
@@ -174,7 +174,7 @@ export async function fetchFullSystemStateFromSupabase(
       .eq("owner_id", ownerId)
       .order("submitted_at", { ascending: false }),
     supabase
-      .from("sales_logbook")
+      .from("sales_transactions")
       .select("*")
       .eq("owner_id", ownerId)
       .order("recorded_at", { ascending: false }),
@@ -218,7 +218,7 @@ export async function fetchFullSystemStateFromSupabase(
     logWarn("SupabaseRepo", "inventory_movements table not yet migrated; using empty list.", movementsRes.error);
   }
   if (attendanceRes.error) {
-    logWarn("SupabaseRepo", "staff_attendance table not yet migrated; using empty list.", attendanceRes.error);
+    logWarn("SupabaseRepo", "staff_attendance_records table not yet migrated; using empty list.", attendanceRes.error);
   }
   if (overtimeRes.error) {
     logWarn("SupabaseRepo", "staff_overtime_records table not yet migrated; using empty list.", overtimeRes.error);
@@ -471,7 +471,7 @@ async function syncSystemStateToSupabase(
 ): Promise<void> {
   if (!supabase || !ownerId) return;
 
-  // 0a. Upsert customers directory first so custom_orders and sales_logbook can reference UUIDs
+  // 0a. Upsert customers directory first so custom_orders and sales_transactions can reference UUIDs
   const customerCodeToUuid = new Map<string, string>();
   if ((state.customers || []).length > 0) {
     const custPayloads = state.customers.map((c) => ({
@@ -594,7 +594,7 @@ async function syncSystemStateToSupabase(
     await supabase.from("staff_members").delete().in("id", staffIdsToDelete);
   }
 
-  // 0c. Sync staff_attendance (Migration 006)
+  // 0c. Sync staff_attendance_records (Migrations 006 & 014)
   if ((state.staffAttendance || []).length > 0) {
     const attPayloads = state.staffAttendance
       .map((att) => {
@@ -614,12 +614,12 @@ async function syncSystemStateToSupabase(
 
     if (attPayloads.length > 0) {
       const { error: attErr } = await supabase
-        .from("staff_attendance")
+        .from("staff_attendance_records")
         .upsert(attPayloads, {
           onConflict: "owner_id,staff_member_id,attendance_date",
         });
       if (attErr) {
-        logWarn("SupabaseSync", "staff_attendance sync skipped/failed.", attErr);
+        logWarn("SupabaseSync", "staff_attendance_records sync skipped/failed.", attErr);
       }
     }
   }
@@ -1147,7 +1147,7 @@ async function syncSystemStateToSupabase(
     }
   }
 
-  // 6. Sync sales_logbook
+  // 6. Sync sales_transactions
   if (state.salesLogbook.length > 0) {
     const logPayloads = state.salesLogbook.map((entry) => {
       const cleanedCode = entry.orderId.replace(/^#/, "");
@@ -1202,7 +1202,7 @@ async function syncSystemStateToSupabase(
     });
 
     let { error: logErr } = await supabase
-      .from("sales_logbook")
+      .from("sales_transactions")
       .upsert(logPayloads, { onConflict: "owner_id,log_no" });
     if (
       logErr &&
@@ -1217,11 +1217,11 @@ async function syncSystemStateToSupabase(
         }) => rest
       );
       const retry = await supabase
-        .from("sales_logbook")
+        .from("sales_transactions")
         .upsert(legacyLogs, { onConflict: "owner_id,log_no" });
       logErr = retry.error;
     }
-    if (logErr) logWarn("SupabaseSync", "Failed syncing sales_logbook.", logErr);
+    if (logErr) logWarn("SupabaseSync", "Failed syncing sales_transactions.", logErr);
   }
 
   // 7. Sync notifications in batched queries (eliminates N+1 per-row HTTP round-trips)
@@ -2221,7 +2221,7 @@ export function subscribeToRealtimeStoreChanges(
       {
         event: "*",
         schema: "public",
-        table: "sales_logbook",
+        table: "sales_transactions",
         filter: `owner_id=eq.${ownerId}`,
       },
       triggerDebounced
