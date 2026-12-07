@@ -6,10 +6,12 @@
 // Removed the 4 upper KPI cards, description clutter, and active-order box.
 // ============================================================================
 
+import type { SalesLogbookEntry } from "../types/system.types";
 import {
   computeSalesRevenueBreakdown,
   computeStockStatus,
   getOrderFinancialSummary,
+  roundCurrency,
 } from "../utils/calculations";
 import { renderTrendLineChartSvg } from "../utils/charts";
 import { escapeHtml } from "../utils/dom";
@@ -34,9 +36,36 @@ const MONTH_SHORT = [
 
 export function initOverviewModule(ctx: ModuleContext): { render: () => void } {
   const container = document.getElementById("overviewPageContent");
-  let graphRange: "7D" | "6M" = "7D";
+  let graphRange: "7D" | "6M" | "1Y" = "7D";
 
-  function buildRevenueSeries(): Array<{ label: string; value: number }> {
+  function getYearlyVerifiedEntries(year: number): SalesLogbookEntry[] {
+    const cancelledOrderIds = new Set(
+      (ctx.state.orders || [])
+        .filter((o) => o.stage === "Cancelled")
+        .map((o) => String(o.id || "").replace(/^#/, "").trim().toUpperCase())
+    );
+    const seenLogNos = new Set<string>();
+    return (ctx.state.salesLogbook || []).filter((e) => {
+      if (e.isVerified === false) return false;
+      if (roundCurrency(e.amountPaid) <= 0) return false;
+      const orderRef = String(e.orderId || "")
+        .replace(/^#/, "")
+        .trim()
+        .toUpperCase();
+      if (orderRef && orderRef !== "STOCK" && cancelledOrderIds.has(orderRef)) {
+        return false;
+      }
+      const match = String(e.isoDate || "").match(/^(\d{4})-(0[1-9]|1[0-2])/);
+      if (!match || Number(match[1]) !== year) return false;
+      if (e.logNo && seenLogNos.has(e.logNo)) return false;
+      if (e.logNo) seenLogNos.add(e.logNo);
+      return true;
+    });
+  }
+
+  function buildRevenueSeries(
+    yearlyEntries?: SalesLogbookEntry[]
+  ): Array<{ label: string; value: number }> {
     const entries = (ctx.state.salesLogbook || []).filter(
       (e) => e.isVerified !== false
     );
@@ -64,6 +93,23 @@ export function initOverviewModule(ctx: ModuleContext): { render: () => void } {
       return days.map((d) => ({ label: d.label, value: d.value }));
     }
 
+    if (graphRange === "1Y") {
+      const months: Array<{ label: string; value: number }> = MONTH_SHORT.map(
+        (label) => ({ label, value: 0 })
+      );
+      (yearlyEntries || []).forEach((e) => {
+        const match = String(e.isoDate || "").match(/^(\d{4})-(0[1-9]|1[0-2])/);
+        if (!match) return;
+        const monthIdx = Number(match[2]) - 1;
+        if (monthIdx >= 0 && monthIdx < 12) {
+          months[monthIdx].value = roundCurrency(
+            months[monthIdx].value + Math.max(0, roundCurrency(e.amountPaid))
+          );
+        }
+      });
+      return months;
+    }
+
     // Last 6 months
     const months: Array<{ label: string; key: string; value: number }> = [];
     for (let i = 5; i >= 0; i -= 1) {
@@ -82,8 +128,15 @@ export function initOverviewModule(ctx: ModuleContext): { render: () => void } {
   function render(): void {
     if (!container) return;
 
-    const rev = computeSalesRevenueBreakdown(ctx.state.salesLogbook || []);
-    const chartData = buildRevenueSeries();
+    const today = new Date();
+    const yearlyEntries =
+      graphRange === "1Y"
+        ? getYearlyVerifiedEntries(today.getFullYear())
+        : undefined;
+    const rev = computeSalesRevenueBreakdown(
+      graphRange === "1Y" ? yearlyEntries || [] : ctx.state.salesLogbook || []
+    );
+    const chartData = buildRevenueSeries(yearlyEntries);
 
     const activeOrders = ctx.state.orders.filter(
       (o) => o.stage !== "Released" && o.stage !== "Cancelled"
@@ -201,6 +254,9 @@ export function initOverviewModule(ctx: ModuleContext): { render: () => void } {
               <button type="button" class="btn ${
                 graphRange === "6M" ? "btn-red" : "btn-light"
               } btn-sm" data-dash-range="6M">6 Months</button>
+              <button type="button" class="btn ${
+                graphRange === "1Y" ? "btn-red" : "btn-light"
+              } btn-sm" data-dash-range="1Y">Yearly</button>
             </div>
           </div>
 
@@ -216,7 +272,7 @@ export function initOverviewModule(ctx: ModuleContext): { render: () => void } {
               <span>Cash: <strong>${formatPeso(rev.cashTotal)}</strong></span>
               <span>GCash: <strong>${formatPeso(rev.gcashTotal)}</strong></span>
               <span>Bank/Maya: <strong>${formatPeso(
-                rev.bankTotal + rev.mayaTotal
+                roundCurrency(rev.bankTotal + rev.mayaTotal)
               )}</strong></span>
             </div>
           </div>
@@ -301,7 +357,7 @@ export function initOverviewModule(ctx: ModuleContext): { render: () => void } {
     const rangeBtn = target.closest("[data-dash-range]") as HTMLElement | null;
     if (rangeBtn) {
       const nextRange = rangeBtn.getAttribute("data-dash-range");
-      if (nextRange === "7D" || nextRange === "6M") {
+      if (nextRange === "7D" || nextRange === "6M" || nextRange === "1Y") {
         graphRange = nextRange;
         render();
       }

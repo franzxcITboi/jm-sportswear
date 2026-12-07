@@ -406,6 +406,19 @@ body {
   box-shadow: 0 0 0 3.5px var(--brand-red-glow);
 }
 
+.input-group input[readonly] {
+  background-color: var(--input-bg);
+  color: var(--text-secondary);
+  cursor: not-allowed;
+}
+
+.input-group input[readonly]:hover,
+.input-group input[readonly]:focus {
+  background-color: var(--input-bg);
+  border-color: var(--border-color);
+  box-shadow: none;
+}
+
 /* Error State When Error Span Has Text */
 .input-group:has(.error-msg:not(:empty)) input {
   border-color: var(--error-color);

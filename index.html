@@ -13,7 +13,7 @@
     <link rel="stylesheet" href="./src/styles/login.css" />
   </head>
   <body>
-    <!-- OWNER PORTAL: 6-DIGIT GMAIL OTP (PRIMARY) & PASSWORD SIGN-IN -->
+    <!-- OWNER PORTAL: TWO-STEP EMAIL VERIFICATION & PASSWORD SIGN-IN -->
     <div id="authView" class="login-container">
       <div class="login-card">
         <div class="logo-box">
@@ -26,34 +26,10 @@
 
         <div id="statusBanner" class="status-banner" role="status" aria-live="polite" hidden></div>
 
-        <!-- Sign-In Method Tabs (Primary: 6-Digit Gmail OTP | Secondary: Password) -->
-        <div id="signInMethodTabs" class="auth-method-tabs" role="tablist" aria-label="Sign-In Method">
-          <button
-            type="button"
-            role="tab"
-            id="tabOtpLoginBtn"
-            class="auth-method-tab active"
-            aria-selected="true"
-            data-auth-tab="otp"
-          >
-            Email Code (6-Digit OTP)
-          </button>
-          <button
-            type="button"
-            role="tab"
-            id="tabPasswordLoginBtn"
-            class="auth-method-tab"
-            aria-selected="false"
-            data-auth-tab="password"
-          >
-            Password Sign In
-          </button>
-        </div>
-
-        <!-- TAB 1 (PRIMARY): 6-DIGIT GMAIL VERIFICATION CODE SIGN-IN -->
+        <!-- STEP 1: EMAIL VERIFICATION GATEKEEPER (6-DIGIT GMAIL OTP) -->
         <form id="otpLoginForm" novalidate>
           <div class="input-group">
-            <label for="otpEmail">Owner Gmail Address</label>
+            <label for="otpEmail">Gmail Address</label>
             <div class="input-icon-wrapper">
               <span class="input-lead-icon" aria-hidden="true">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -64,7 +40,7 @@
               <input
                 type="email"
                 id="otpEmail"
-                placeholder="Enter your registered Gmail"
+                placeholder="Enter your Gmail address"
                 autocomplete="email"
               />
             </div>
@@ -95,17 +71,9 @@
             <span class="error-msg" id="otpCodeError"></span>
           </div>
 
-          <div class="form-options">
-            <label class="remember-label" for="otpRememberMe">
-              <input type="checkbox" id="otpRememberMe" />
-              <span>Remember my email</span>
-            </label>
-            <a href="#" id="otpForgotPasswordLink" class="forgot-link">Forgot Password?</a>
-          </div>
-
           <button type="submit" id="verifyLoginOtpBtn" class="login-btn" disabled>
             <span class="btn-spinner" aria-hidden="true"></span>
-            <span class="btn-text">Verify Code &amp; Sign In</span>
+            <span class="btn-text">Verify Email</span>
           </button>
 
           <p class="otp-cross-device-hint">
@@ -113,10 +81,13 @@
           </p>
         </form>
 
-        <!-- TAB 2: DIRECT EMAIL + PASSWORD SIGN-IN -->
+        <!-- STEP 2: PASSWORD SIGN-IN (UNLOCKED AFTER EMAIL VERIFICATION) -->
         <form id="loginForm" novalidate hidden>
           <div class="input-group">
-            <label for="email">Owner Gmail</label>
+            <div class="label-row">
+              <label for="email">Email Address</label>
+              <a href="#" id="changeEmailLink" class="forgot-link">Change email</a>
+            </div>
             <div class="input-icon-wrapper">
               <span class="input-lead-icon" aria-hidden="true">
                 <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -129,6 +100,7 @@
                 id="email"
                 placeholder="Enter your Gmail address"
                 autocomplete="username"
+                readonly
               />
             </div>
             <span class="error-msg" id="emailError"></span>
@@ -174,7 +146,7 @@
 
           <button type="submit" id="loginBtn" class="login-btn">
             <span class="btn-spinner" aria-hidden="true"></span>
-            <span class="btn-text">Sign In</span>
+            <span class="btn-text">SIGN IN</span>
           </button>
         </form>
 

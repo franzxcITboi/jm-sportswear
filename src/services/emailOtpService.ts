@@ -17,7 +17,6 @@ import {
   supabase,
 } from "../lib/supabaseClient";
 import type { OwnerSession } from "../types/auth.types";
-import { hydrateOwnerSessionAsync, saveOwnerSession } from "./authService";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const OTP_PATTERN = /^\d{6}$/;
@@ -163,8 +162,8 @@ export async function sendLoginEmailOtp(
 }
 
 /**
- * Validates the 6-digit login OTP server-side and immediately establishes a
- * legitimate Supabase Auth session (`access_token` + `refresh_token`) on this PC.
+ * Validates the 6-digit login OTP server-side (Step 1 gatekeeper only).
+ * Does NOT establish a Supabase Auth session — unlocks Step 2 (Password Sign In).
  */
 export async function verifyLoginEmailOtp(
   email: string,
@@ -195,7 +194,7 @@ export async function verifyLoginEmailOtp(
     code: cleanCode,
   });
 
-  if (!data.success || !data.tokenHash) {
+  if (!data.success) {
     return {
       success: false,
       locked: Boolean(data.locked),
@@ -209,31 +208,10 @@ export async function verifyLoginEmailOtp(
     };
   }
 
-  const verificationType =
-    data.verificationType === "recovery" ? "recovery" : "magiclink";
-  const { data: verifyData, error: verifyErr } = await supabase.auth.verifyOtp({
-    token_hash: String(data.tokenHash),
-    type: verificationType,
-  });
-
-  if (verifyErr || !verifyData.session) {
-    return {
-      success: false,
-      error: mapVerifyOtpSupabaseError(verifyErr?.message || ""),
-    };
-  }
-
-  const session = await hydrateOwnerSessionAsync();
-  if (!session) {
-    return {
-      success: false,
-      error:
-        "Code verified, but your owner profile could not be loaded. Please try again.",
-    };
-  }
-
-  saveOwnerSession(session);
-  return { success: true, session, email: session.email };
+  return {
+    success: true,
+    email: String(data.email || cleanEmail),
+  };
 }
 
 /** Sends a 6-digit password reset OTP to the owner's registered Gmail via SMTP. */

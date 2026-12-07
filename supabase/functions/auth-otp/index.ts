@@ -861,9 +861,29 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    // 5. Mint a genuine single-use Supabase Auth token_hash via Admin API so the
-    //    originating PC browser establishes its own authentic Supabase JWT session!
-    const linkType = purpose === "password_reset_otp" ? "recovery" : "magiclink";
+    // 5. For Step 1 login OTP, only confirm email ownership without minting a session;
+    //    for password recovery OTP, mint a single-use Supabase recovery token_hash.
+    if (purpose === "login_otp") {
+      await supabaseAdmin.rpc("record_auth_attempt_outcome", {
+        p_identifier: email,
+        p_scope: "verify_attempt",
+        p_succeeded: true,
+      });
+
+      console.info(
+        "[auth-otp] action=%s status=email_verified to=%s",
+        action,
+        maskEmail(email)
+      );
+
+      return jsonResponse(req, {
+        success: true,
+        verified: true,
+        email,
+      });
+    }
+
+    const linkType = "recovery";
     const { data: linkData, error: linkErr } =
       await supabaseAdmin.auth.admin.generateLink({
         type: linkType,
@@ -883,7 +903,7 @@ Deno.serve(async (req: Request) => {
         {
           success: false,
           error:
-            "Verification succeeded, but Supabase session creation failed. Please verify Email Auth settings in Supabase or sign in with your password.",
+            "Verification succeeded, but Supabase session creation failed. Please verify Email Auth settings in Supabase or try again.",
         },
         500
       );
