@@ -1,0 +1,738 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>JM Maker Sportswear — System Analysis &amp; Process Flowchart</title>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.min.js"></script>
+<style>
+  :root { --bg:#ffffff; --fg:#111111; --border:#888888; }
+  * { box-sizing: border-box; }
+  body { font-family:"Courier New","Consolas","Monaco",monospace; background:var(--bg); color:var(--fg); line-height:1.45; margin:0; padding:0; }
+  .page { width:210mm; min-height:297mm; padding:18mm 16mm; margin:0 auto; background:var(--bg); color:var(--fg); }
+  @media print { body{background:#fff;} .page{width:100%; min-height:auto; padding:16mm 14mm; margin:0;} .no-print{display:none!important;} .avoid-break{break-inside:avoid;} }
+  .mermaid { font-family:"Courier New","Consolas","Monaco",monospace!important; background:#ffffff!important; border:1px solid var(--border); padding:12px; margin:16px 0; break-inside:avoid; }
+  h1,h2,h3 { font-family:"Courier New","Consolas","Monaco",monospace; color:#000; }
+  h1 { font-size:20px; border-bottom:3px solid #000; padding-bottom:8px; margin:0 0 10px 0; letter-spacing:2px; text-transform:uppercase; }
+  h2 { font-size:15px; border-bottom:1.5px solid #000; padding-bottom:4px; margin:22px 0 8px 0; text-transform:uppercase; letter-spacing:1px; }
+  h3 { font-size:12.5px; margin:14px 0 6px 0; text-transform:uppercase; letter-spacing:0.5px; }
+  p { margin:6px 0; font-size:10.5px; }
+  ul,ol { margin:6px 0 6px 20px; padding:0; font-size:10.5px; }
+  li { margin:3px 0; }
+  table { width:100%; border-collapse:collapse; margin:10px 0; font-size:9.5px; break-inside:avoid; }
+  th,td { border:1px solid #000; padding:5px 7px; text-align:left; }
+  th { background:#f0f0f0; font-weight:bold; text-transform:uppercase; letter-spacing:0.5px; }
+  tr:nth-child(even) td { background:#f9f9f9; }
+  .callout { border:1.5px solid #000; background:#f5f5f5; padding:10px 12px; margin:12px 0; font-size:10px; break-inside:avoid; }
+  .toc { border:1px solid #000; background:#fafafa; padding:10px 14px; margin:12px 0; font-size:10px; break-inside:avoid; }
+  .toc ol { margin:6px 0 0 18px; }
+  .toc li { margin:3px 0; }
+  .small { font-size:9px; color:#333; }
+  .diagram-wrap { text-align:center; margin:14px 0; break-inside:avoid; }
+  .diagram-caption { font-size:9px; font-style:italic; color:#333; margin-top:4px; }
+</style>
+</head>
+<body>
+<div class="page">
+
+<h1>JM Maker Sportswear — System Analysis &amp; Process Flowchart</h1>
+<p class="small"><b>Source of truth:</b> Read-only audit of the JM Maker Sportswear codebase (Vite + TypeScript frontend, Supabase PostgreSQL database/RPCs, and the <code>auth-otp</code> Supabase Edge Function). No source files were modified.</p>
+<p class="small"><b>Layout:</b> Clean monochrome black-and-white, optimized for formal academic / thesis PDF export (print-to-PDF).</p>
+<div class="toc avoid-break">
+<h2>Contents</h2>
+<ol>
+  <li>System Overview &amp; Roles</li>
+  <li>Technology Stack &amp; Data-Flow Architecture</li>
+  <li>Entry Points &amp; Authentication Model</li>
+  <li>Workflow A — Authentication &amp; Gmail 2-Step OTP Login</li>
+  <li>Workflow B — Owner Portal &amp; Dashboard Navigation</li>
+  <li>Workflow C — Order / Client Intake (Custom Orders &amp; POS)</li>
+  <li>Workflow D — Production / Design Tracking (Fulfillment)</li>
+  <li>Workflow E — Inventory / Pricing / Quotation (Finished Goods)</li>
+  <li>Workflow F — Payment / Billing (Links, Proofs, Verification)</li>
+  <li>Workflow G — Reporting &amp; Admin Controls (Sales, Staff/Payroll, Backup)</li>
+  <li>Workflow H — Buyer Payment Proof Submission (<code>buyer.html</code>)</li>
+  <li>Supabase Database Schema (Tables, Views, RPCs)</li>
+  <li>Edge Function: <code>auth-otp</code></li>
+  <li>Comprehensive System Process Flowcharts (Mermaid)</li>
+  <li>Decision Branch Summary</li>
+</ol>
+</div>
+<h2>1. System Overview &amp; Roles</h2>
+<p>JM Maker Sportswear is a single-operator (Owner/Manager) business and inventory management system for a custom sportswear / sublimation printing shop. It runs entirely on <b>localhost</b> (Vite dev server, port 5173) with an optional Supabase cloud sync mode. When Supabase is not configured, all records persist in the browser's <code>localStorage</code>.</p>
+<h3>1.1 User / Owner Roles</h3>
+<table>
+  <tr><th>Role</th><th>Description</th><th>Access</th></tr>
+  <tr><td><b>Owner / Manager</b></td><td>Single authorized operator. Default login: <code>jmmakersportswear@gmail.com</code> / <code>jmowner2022</code>.</td><td>Full access to all 9 dashboard modules, payment link generation, proof approval/rejection, staff &amp; payroll, reports, backup/restore.</td></tr>
+  <tr><td><b>Staff</b></td><td>Registered staff members (supervisor / staff) tracked for attendance, overtime, and payroll.</td><td><b>No website login.</b> Staff are viewed and managed only by the Owner via the Staff Monitoring module.</td></tr>
+  <tr><td><b>Buyer / Customer</b></td><td>Walk-in or team customer placing a custom order or buying finished goods stock.</td><td><b>No account required.</b> Accesses a token-gated payment proof page (<code>buyer.html?token=...</code>)</td></tr>
+</table>
+<h3>1.2 Core Data Entities</h3>
+<ul>
+  <li><b>custom_orders</b> — Custom jersey orders with size breakdown (XS–XXL), package pricing, discount, stage, payment status.</li>
+  <li><b>customers</b> — Customer directory (auto-created/reused from order intake; no duplicates).</li>
+  <li><b>inventory_items</b> — Finished goods stock ("Stock Apparel") and completed custom batches staged for pickup ("Completed Custom").</li>
+  <li><b>inventory_movements</b> — Append-only stock ledger (restock, adjustment, walk-in sale, custom completed, order released).</li>
+  <li><b>sales_logbook</b> — Verified financial ledger (downpayment, partial, balance settlement, full payment, walk-in stock sale).</li>
+  <li><b>payment_verification_links</b> — Opaque token links (?token=jm_...) shared with buyers for receipt upload.</li>
+  <li><b>payment_proof_submissions</b> — Buyer receipt screenshots + reference numbers (Pending Verification / Approved / Rejected).</li>
+  <li><b>staff_members / attendance / overtime / salary_records / salary_payments / tasks</b> — Staff monitoring and payroll.</li>
+  <li><b>notifications</b> + <b>audit_logs</b> — Owner alerts and immutable operational trail.</li>
+  <li><b>owner_profiles</b> — Owner identity, theme, avatar config, store payment link, 2FA settings.</li>
+  <li><b>owner_verification_methods</b> — Up to 3 emails + 3 phones with OTP verification.</li>
+</ul>
+
+<h2>2. Technology Stack &amp; Data-Flow Architecture</h2>
+<h3>2.1 Frontend (Vite + TypeScript)</h3>
+<ul>
+  <li><b>Build tool:</b> Vite (dev server on port 5173; builds <code>index.html</code>, <code>dashboard.html</code>, <code>buyer.html</code> entry points).</li>
+  <li><b>Language:</b> TypeScript modules (<code>type: "module"</code>).</li>
+  <li><b>Backend client:</b> <code>@supabase/supabase-js</code> v2 (only dependency).</li>
+  <li><b>State:</b> Central <code>SystemStore</code> persisted to <code>localStorage</code> (key <code>jm_pos_inventory_system_v3</code>), with optional Supabase sync.</li>
+  <li><b>Modules (9):</b> Overview, POS &amp; Custom Orders, Order Fulfillment, Finished Goods Inventory, Payment Proofs, Sales Logbook, Sales Reports, Staff Monitoring, Notifications.</li>
+</ul>
+<h3>2.2 Backend (Supabase PostgreSQL + Edge Functions)</h3>
+<ul>
+  <li><b>Database:</b> Supabase PostgreSQL 15+, Row Level Security (RLS) on all tables, <code>SECURITY DEFINER</code> RPCs.</li>
+  <li><b>Auth:</b> Supabase Auth (email/password + magic link/OTP via Edge Function).</li>
+  <li><b>Edge Function:</b> <code>auth-otp</code> — SMTP 6-digit OTP delivery via Gmail (smtp.gmail.com:465), salted SHA-256 OTP storage, progressive lockout, Supabase <code>verifyOtp</code> session minting.</li>
+  <li><b>Realtime:</b> Supabase Realtime store-change subscription (cross-tab sync).</li>
+</ul>
+<h3>2.3 Data Flow (Frontend ↔ Supabase ↔ Edge Function)</h3>
+<div class="diagram-wrap">
+<div class="mermaid">
+flowchart LR
+    subgraph FE["Vite/TypeScript Frontend (localhost:5173)"]
+        direction TB
+        L[Login Page index.html]
+        D[Dashboard dashboard.html]
+        B[Buyer Page buyer.html?token=]
+        S[SystemStore localStorage]
+    end
+    subgraph SB["Supabase Cloud (optional)"]
+        direction TB
+        AU[Supabase Auth]
+        DB[(PostgreSQL 13 Tables + RLS)]
+        RF[Realtime Sync]
+        FN[RPC Functions]
+    end
+    subgraph EF["Edge Function auth-otp"]
+        direction TB
+        SMTP[Gmail SMTP SSL/TLS]
+        OTP[(Salted SHA-256 OTP Store)]
+        VK[verifyOtp Session Mint]
+    end
+    L <-->|Auth | AU
+    D <-->|CRUD + Sync| DB
+    D -.->|Realtime| RF
+    B -->|resolve token| FN
+    EF --> SMTP
+    EF --> OTP
+    EF --> VK
+    AU <-->|session| VK
+    S <-->|fallback/persist| D
+    style FE fill:#fff,stroke:#000,stroke-width:2px
+    style SB fill:#f0f0f0,stroke:#000,stroke-width:2px
+    style EF fill:#f0f0f0,stroke:#000,stroke-width:2px
+</div>
+<div class="diagram-caption">Figure 2-1: High-level data flow between frontend, Supabase, and the auth-otp Edge Function.</div>
+</div>
+
+</div>
+<h2>3. Entry Points &amp; Authentication Model</h2>
+<h3>3.1 Page Entry Points</h3>
+<table>
+  <tr><th>URL</th><th>Purpose</th><th>Auth Required</th></tr>
+  <tr><td><code>/index.html</code></td><td>Owner/Manager login, account registration, and password reset.</td><td>No (public login gate)</td></tr>
+  <tr><td><code>/dashboard.html</code></td><td>Owner/Manager workspace with 9 business modules.</td><td>Yes (owner session)</td></tr>
+  <tr><td><code>/buyer.html?token=...</code></td><td>Buyer payment proof upload (token-gated, no buyer login).</td><td>No (token-based)</td></tr>
+</table>
+<h3>3.2 Authentication Model (Two-Step)</h3>
+<p>The Owner sign-in uses <b>two sequential steps</b>. Step 1 (email verification via 6-digit Gmail OTP) must complete before Step 2 (password sign-in) is unlocked. Staff accounts have <b>no website login</b>; staff are managed by the Owner only.</p>
+<ol>
+  <li><b>Step 1 — Gmail 6-Digit OTP (primary gate):</b> Owner enters registered Gmail → system sends a 6-digit code via the <code>auth-otp</code> Edge Function (Gmail SMTP) → Owner reads code on PC or mobile and enters it in a 6-box grid → server validates the salted SHA-256 hash (5-min expiry, single-use) → email ownership confirmed, unlocks Step 2.</li>
+  <li><b>Step 2 — Password Sign-In:</b> Owner enters password (email locked to the verified address) → Supabase <code>signInWithPassword</code> → genuine Supabase Auth JWT session established on the originating PC → dashboard loads.</li>
+</ol>
+<div class="callout">
+<b>Security controls:</b> 30-minute resend cooldown (never triggered on failed SMTP delivery; never blocks verifying an already-issued valid code); progressive temporary lockout on repeated failures (1m → 5m → 10m → 15m → 30m cap, resets to 0 on success); zero plaintext OTPs stored; zero SMTP credentials in frontend code; cross-device safe (read code on phone, enter on PC; no tokens cross devices).
+</div>
+<h3>3.3 Alternative Auth Paths</h3>
+<ul>
+  <li><b>Direct Password Sign-In:</b> Available as a secondary method (Supabase email/password). Still protected by the same progressive lockout.</li>
+  <li><b>Owner Registration:</b> New owner account created via Supabase <code>signUp</code> (requires email confirmation when Supabase "Confirm email" is enabled) or localStorage fallback.</li>
+  <li><b>Password Recovery:</b> 6-digit reset OTP via Gmail SMTP → Supabase recovery token_hash → set new password.</li>
+  <li><b>Verification Methods (2FA):</b> Owner may add up to 3 emails + 3 phones; each newly added contact starts unverified and requires a 6-digit OTP challenge to mark verified. At least one verified recovery method must always remain.</li>
+</ol>
+
+<h2>4. Workflow A — Authentication &amp; Gmail 2-Step OTP Login</h2>
+<h3>4.1 Step-by-Step Process</h3>
+<table>
+  <tr><th>Step</th><th>Actor</th><th>Action</th><th>System Response</th></tr>
+  <tr><td>1</td><td>Owner</td><td>Opens <code>index.html</code>, enters registered Gmail address, clicks <b>Send Verification Code</b>.</td><td>Frontend calls <code>sendLoginEmailOtp()</code> → <code>auth-otp</code> Edge Function (<code>send_login_otp</code>).</td></tr>
+  <tr><td>2</td><td>Edge Function</td><td>Server checks progressive lockout &amp; 30-min resend cooldown (Supabase <code>get_auth_limit_status</code> RPC).</td><td>If locked/cooled down → reject with wait time. Else proceed.</td></tr>
+  <tr><td>3</td><td>Edge Function</td><td>Looks up registered Supabase Auth owner user (never creates unauthorized accounts).</td><td>If email not registered → error.</td></tr>
+  <tr><td>4</td><td>Edge Function</td><td>Generates CSPRNG 6-digit OTP; stores only salted SHA-256 hash (5-min expiry) in <code>auth_email_otp_challenges</code>; supersedes prior unconsumed challenges.</td><td>OTP hash persisted; plaintext OTP never logged/stored.</td></tr>
+  <tr><td>5</td><td>Edge Function</td><td>Delivers branded 6-digit code to Gmail via SMTP SSL/TLS (smtp.gmail.com:465).</td><td>If SMTP fails → no false cooldown recorded; error returned. If success → mark <code>sent</code> + start 30-min resend cooldown (<code>record_verification_send_success</code> RPC).</td></tr>
+  <tr><td>6</td><td>Owner</td><td>Reads 6-digit code in Gmail (PC or mobile — no mobile login needed), enters all 6 digits in PC OTP grid, clicks <b>Verify Code &amp; Sign In</b>.</td><td>Frontend calls <code>verifyLoginEmailOtp()</code> → <code>auth-otp</code> (<code>verify_login_otp</code>).</td></tr>
+  <tr><td>7</td><td>Edge Function</td><td>Constant-time SHA-256 hash comparison; single-use atomic consumption of the OTP challenge.</td><td>Invalid → increment failed attempts, progressive lockout. Expired/used → error. Success → reset lockout.</td></tr>
+  <tr><td>8</td><td>Edge Function</td><td>For login OTP: confirms email ownership only (does NOT mint a session). Returns <code>verified: true</code>.</td><td>Step 1 complete; unlocks Step 2 (Password Sign-In).</td></tr>
+  <tr><td>9</td><td>Owner</td><td>Enters password (email locked to verified address), clicks <b>SIGN IN</b>.</td><td>Frontend calls <code>signInOwnerAsync()</code> → Supabase <code>signInWithPassword</code>.</td></tr>
+  <tr><td>10</td><td>Supabase Auth</td><td>Validates credentials → establishes genuine JWT session on originating PC browser.</td><td>Owner profile loaded from <code>owner_profiles</code>; 2FA settings saved; dashboard redirects.</td></tr>
+  <tr><td>11</td><td>System</td><td>Appends <code>login</code> audit log; saves session to <code>sessionStorage</code> + <code>localStorage</code> (<code>jm_owner_session</code>).</td><td>Owner workspace loads; realtime sync subscribed if Supabase configured.</td></tr>
+</table>
+<h3>4.2 Decision Branches</h3>
+<ul>
+  <li><b>OTP sent?</b> Yes → deliver &amp; start 30-min cooldown. No (SMTP fail) → error, no false cooldown.</li>
+  <li><b>Locked out?</b> Yes (1m–30m) → show countdown, block attempts. No → allow.</li>
+  <li><b>Code valid &amp; unexpired?</b> Yes → confirm email, unlock password step. No → increment failures, progressive lockout (1m→5m→10m→15m→30m).</li>
+  <li><b>Password valid?</b> Yes → JWT session, dashboard. No → record failed sign-in attempt, possible lockout.</li>
+</ul>
+
+<h2>5. Workflow B — Owner Portal &amp; Dashboard Navigation</h2>
+<h3>5.1 Dashboard Shell</h3>
+<ul>
+  <li>After authentication, <code>dashboard.html</code> loads the owner workspace (collapsible desktop sidebar + mobile drawer).</li>
+  <li>9 modules: Overview, Custom Orders &amp; POS, Order Fulfillment, Finished Goods Inventory, Payment Proofs, Sales Logbook, Sales Reports, Staff Monitoring, Notifications.</li>
+  <li>Upper-right header shows notifications preview (urgent/warning/info/success), pending payment-proofs badge, and a Profile/Settings/Sign-Out dropdown with avatar customization.</li>
+  <li>Session guard: if Supabase is configured, the live JWT session is authoritative. On <code>SIGNED_OUT</code> or unauthenticated state → redirect to <code>index.html</code>.</li>
+  <li>Every UI change is saved to <code>localStorage</code> and debounced-synced to Supabase (350ms). Cross-tab storage events keep tabs in sync.</li>
+  <li>Restricted actions (backup restore, data reset, payment approval) require owner re-verification via Magic Link / OTP modal.</li>
+</ul>
+<h3>5.2 Navigation Decision</h3>
+<ul>
+  <li>Sidebar module selection → renders the corresponding module panel.</li>
+  <li>Notification click → marks read, navigates to the notification's <code>targetPage</code> (optional <code>linkedOrderId</code>).</li>
+  <li>Sign-out → confirmation pop-up → append <code>logout</code> audit log → flush Supabase sync → <code>signOutOwnerAsync()</code> → redirect to <code>index.html</code>.</li>
+</ul>
+
+<h2>6. Workflow C — Order / Client Intake (Custom Orders &amp; POS)</h2>
+<h3>6.1 Custom Order Creation (POS)</h3>
+<ol>
+  <li>Owner selects sale category: Custom Orders or Finished Goods.</li>
+  <li>For Custom Orders: fill the order form — jersey template upload, customer information (client name *, team/org optional, +63 mobile *), apparel package &amp; sizes (XS–XXL), discount, initial payment, order notes.</li>
+  <li>Live calculation: unit price from pricing table × total qty − discount = total amount.</li>
+  <li>Validation: client name, +63 mobile (Philippine format), qty ≥ 1 required.</li>
+  <li>Customer resolution: <code>findOrCreateCustomer()</code> reuses an existing customer by name/contact or creates a new <code>CUST-###</code> record (no duplicates).</li>
+  <li>Save: <code>custom_orders</code> + <code>order_size_items</code> (1:N size breakdown) + auto-initialized 1:1 <code>order_fulfillment_checklist</code>. Stage = Order Received, payment status = Unpaid.</li>
+  <li>Auto-generate a tokenized payment verification link (<code>jm_...</code> token, 7-day expiry) for the outstanding balance.</li>
+</ol>
+<h3>6.2 Recording Manual Order Payment</h3>
+<ol>
+  <li>Owner selects an order with a remaining balance (&gt;0, not Cancelled).</li>
+  <li>Enter amount (&gt;0 and ≤ remaining balance), payment method (Cash / GCash / Bank Transfer / Maya), date, optional reference # &amp; notes.</li>
+  <li>Validation: GCash requires reference # (≥4 chars); duplicate reference numbers are rejected.</li>
+  <li>Payment type inferred: Downpayment / Partial Payment / Balance Settlement / Full Payment based on prior paid &amp; new balance.</li>
+  <li>Update: order <code>amountPaid</code>, <code>remainingBalance</code>, <code>paymentStatus</code> (Unpaid / Partially Paid / Fully Paid).</li>
+  <li>Append verified <code>sales_logbook</code> entry (category <code>custom_orders</code>), audit log (<code>payment</code>), and notification.</li>
+  <li>If balance reaches 0 → revoke/adjust active payment links for that order.</li>
+</ol>
+
+</div>
+</body>
+<h2>7. Workflow D — Production / Design Tracking (Fulfillment)</h2>
+<h3>7.1 Fulfillment Lifecycle (5 stages)</h3>
+<ul>
+  <li>Order Received → Production → Quality Inspection → Ready for Release → Released. (Plus Cancelled.)</li>
+  <li>Each stage change requires a confirmation pop-up and records a <code>FulfillmentEditLog</code> (field, previous value, updated value, note, edited by, timestamp).</li>
+  <li>4-step checklist per order: Order Reviewed, Design Prepared, Items Produced, Quantities Verified, Quality Checked.</li>
+</ul>
+<h3>7.2 Stage Transitions</h3>
+<table>
+  <tr><th>Transition</th><th>Precondition</th><th>Inventory Effect</th></tr>
+  <tr><td>Order Received → Production</td><td>Step 1 review confirmed; specs verified.</td><td>None.</td></tr>
+  <tr><td>Production → Quality Inspection</td><td>Design prepared AND items produced checked.</td><td>Stages "Completed Custom" batch in inventory.</td></tr>
+  <tr><td>Quality Inspection → Ready for Release</td><td>Quantities verified AND quality checked.</td><td>Marks batch "Pending Release"; pushes success notification.</td></tr>
+  <tr><td>Ready for Release → Released</td><td>Balance must be Fully Paid (₱0 remaining).</td><td>Removes "Completed Custom" staging; records "Order Released" movement; sets fulfilledAt.</td></tr>
+  <tr><td>Any → Cancelled</td><td>Confirmation pop-up.</td><td>Removes staging; records cancellation.</td></tr>
+  <tr><td>Cancelled → Order Received</td><td>Restore confirmation.</td><td>Re-stages the custom batch.</td></tr>
+</table>
+<h3>7.3 Editable Fulfillment</h3>
+<p>Owner may edit stage, checklist flags, and order notes via a modal with a required "reason for modification". All edits are logged in the Fulfillment Modification History (max 30 entries) and audit log. Cannot set Released while a balance remains.</p>
+
+<h2>8. Workflow E — Inventory / Pricing / Quotation (Finished Goods)</h2>
+<h3>8.1 Finished Goods Inventory</h3>
+<ul>
+  <li>Categories: Stock Apparel (ready-to-sell) and Completed Custom (staged for pickup, linked to an order).</li>
+  <li>Fields: SKU, item name, subcategory, size info, color info, qty, unit price, low-stock threshold (default 10), image, status.</li>
+  <li>Status auto-computed: In Stock / Low Stock (≤ threshold) / Out of Stock (0).</li>
+  <li>Actions: + Restock Products (add new / restock existing with confirmation), quick +/−1 adjustment, edit, delete, upload photo.</li>
+</ul>
+<h3>8.2 Pricing / Quotation</h3>
+<ul>
+  <li>Apparel packages (Sublimation): Full Set (Jersey+Shorts) ₱800; Upper Jersey Only ₱550; Custom Team Polo ₱650; Sleeveless ₱500; Stock Blank Jersey ₱350. XXL surcharge = ₱0.</li>
+  <li>Order total = (qty × unit price) − discount. Per-piece size surcharges stored in <code>order_size_items</code>.</li>
+  <li>Quotation is effectively the order total shown on the POS and on the official receipt.</li>
+</ul>
+<h3>8.3 Finished Goods Sale (Walk-In Stock Sale)</h3>
+<ol>
+  <li>Select a Stock Apparel item with qty &gt; 0.</li>
+  <li>Enter buyer name (default "Walk-In Customer"), qty (≤ available), payment method, reference # (required for GCash/non-Cash), remarks.</li>
+  <li>Confirmation pop-up, then: deduct stock, update status, compute total.</li>
+  <li>Record verified <code>sales_logbook</code> entry (category <code>finished_goods</code>, type "Walk-In Stock Sale"), <code>inventory_movements</code> entry, audit log, and low-stock/out-of-stock notification if applicable.</li>
+</ol>
+
+<h3>14.7 Sales Reports &amp; Staff/Payroll Flowchart</h3>
+<div class="diagram-wrap">
+<div class="mermaid">
+flowchart TD
+    subgraph RPT["SALES REPORTS &amp; STAFF/PAYROLL"]
+    direction TB
+    R0[Sales Logbook: Verified Transactions Only]
+    R1{Filters: Period / Category / Type}
+    R2[Charts: Daily / Weekly / Monthly /<br/>12-Month Trend (SVG)]
+    R3[KPIs: Revenue, Transactions, Units, Payment Split]
+    R4[Export: Excel (.xlsx) / CSV / Print-PDF]
+    R5[Staff Monitoring: Attendance + Overtime (₱100/hr)]
+    R6{Overtime: Approve / Reject / Discard}
+    R7[Approve: Add OT Pay to Monthly Salary Earned]
+    R8[Reject/Discard: Remove OT Pay]
+    R9[Weekly Payroll: Attendance + OT + Adjustments]
+    R10[Monthly Salary Summary per Staff<br/>(End-Date Cross-Month Attribution)]
+    R11[Salary Payment: Partial / Full Payouts<br/>(Idempotency-Key Duplicate Protection)]
+    R12[Backup / Restore / Reset Store Data<br/>(Owner Re-Verification Required)]
+
+    R0 --> R1 --> R2 --> R3 --> R4
+    R1 --> R5 --> R6
+    R6 -- "Approve" --> R7 --> R9
+    R6 -- "Reject/Discard" --> R8 --> R9
+    R9 --> R10 --> R11
+    R1 --> R12
+    style RPT fill:#fff,stroke:#000,stroke-width:2px
+    style R0 fill:#fff,stroke:#000
+    style R12 fill:#fff,stroke:#000
+    </div>
+    <div class="diagram-caption">Figure 14-7: Sales reports, staff overtime/payroll, and backup controls.</div>
+</div>
+
+<h3>14.8 Buyer Payment Proof Submission Flowchart</h3>
+<div class="diagram-wrap">
+<div class="mermaid">
+flowchart TD
+    subgraph BUY["BUYER PAYMENT PROOF SUBMISSION (buyer.html — No Login)"]
+    direction TB
+    B0[Buyer Opens token Link<br/>(buyer.html?token=jm_...)]
+    B1[resolveVerificationLink:<br/>Active / Submitted / Revoked / Expired]
+    B2{Token Valid?}
+    B3[Show Error: Missing / Invalid /<br/>Revoked / Expired]
+    B4{Prior Pending/Approved<br/>Proof Exists?}
+    B5[Show Confirmation State<br/>(Read-Only)]
+    B6[Show Submission Form:<br/>Order Context, Amount Due]
+    B7[Buyer Uploads Receipt Screenshot<br/>+ Reference # + Notes]
+    B8[Submit Payment Proof]
+    B9[create payment_proof_submission:<br/>Status = Pending Verification]
+    B10[Link Status → Submitted<br/>Owner Notified (Urgent)]
+    B11[Owner Approves / Rejects<br/>in Dashboard]
+    B12[Buyer Page Updates Live<br/>(Cross-Tab Sync)]
+
+    B0 --> B1 --> B2
+    B2 -- "No" --> B3
+    B2 -- "Yes" --> B4
+    B4 -- "Yes" --> B5
+    B4 -- "No" --> B6 --> B7 --> B8 --> B9 --> B10 --> B11 --> B12
+    style BUY fill:#fff,stroke:#000,stroke-width:2px
+    style B0 fill:#fff,stroke:#000
+    style B12 fill:#fff,stroke:#000
+    </div>
+    <div class="diagram-caption">Figure 14-8: Buyer payment proof submission (token-gated, no buyer login).</div>
+</div>
+
+<h2>15. Decision Branch Summary</h2>
+<table>
+  <tr><th>Decision Point</th><th>Condition (Yes)</th><th>Condition (No)</th></tr>
+  <tr><td>Auth — Locked out / cooldown?</td><td>Show countdown; block attempts</td><td>Allow OTP request</td></tr>
+  <tr><td>Auth — SMTP delivery failed?</td><td>Error, no false cooldown</td><td>Send code + start 30-min cooldown</td></tr>
+  <tr><td>Auth — OTP valid &amp; unexpired?</td><td>Confirm email, unlock password step</td><td>Increment failures, progressive lockout</td></tr>
+  <tr><td>Auth — Password valid?</td><td>JWT session → dashboard</td><td>Record failed attempt, possible lockout</td></tr>
+  <tr><td>Order — Balance > 0 &amp; not Cancelled?</td><td>Allow payment recording</td><td>Block payment</td></tr>
+  <tr><td>Order — Payment amount ≤ remaining?</td><td>Accept payment</td><td>Reject (exceeds balance)</td></tr>
+  <tr><td>Order — Reference unique?</td><td>Record payment</td><td>Reject (duplicate)</td></tr>
+  <tr><td>Fulfillment — Release order?</td><td>Require Fully Paid (₱0)</td><td>Block release, show balance due</td></tr>
+  <tr><td>Payment link — Token active?</td><td>Allow buyer submission</td><td>Show error (revoked/expired)</td></tr>
+  <tr><td>Payment proof — Approve?</td><td>Credit balance, revoke links, log sale</td><td>(Reject → require reason, re-activate link)</td></tr>
+  <tr><td>Payment proof — Duplicate?</td><td>Reject crediting</td><td>Credit if first-time</td></tr>
+  <tr><td>Report / Reset — Restricted action?</td><td>Require owner re-verification (OTP/Magic Link)</td><td>Block action</td></tr>
+  <tr><td>Overtime — Inside paid payroll?</td><td>Lock record (no edit)</td><td>Allow approve/reject</td></tr>
+</table>
+
+<div class="footer-note avoid-break">
+<b>Audit Note:</b> This document was produced by a read-only static analysis of the JM Maker Sportswear codebase (Vite + TypeScript frontend, Supabase PostgreSQL database/RPCs, and the <code>auth-otp</code> Edge Function). No source files, database schemas, or Edge Functions were modified. Layout is monochrome black-and-white for formal academic / thesis PDF export. Print this HTML to PDF (Chrome/Edge: Ctrl+P → Save as PDF) or open the Markdown source.
+</div>
+
+</div>
+</body>
+</html>
+
+<h3>14.6 Payment Links &amp; Proof Verification Flowchart</h3>
+<div class="diagram-wrap">
+<div class="mermaid">
+flowchart TD
+    subgraph PAY["PAYMENT LINKS &amp; PROOF VERIFICATION"]
+    direction TB
+    Y0[Owner Selects Unpaid Order → Generate Payment Link]
+    Y1[Share Token Link with Buyer<br/>(buyer.html?token=jm_...)]
+    Y2[Buyer Opens Link — No Login]
+    Y3{Token Active,<br/>Not Expired/Revoked?}
+    Y4[Buyer Uploads Receipt Screenshot,<br/>Reference #, Notes]
+    Y5[submit_tokenized_payment_proof:<br/>Status = Pending Verification]
+    Y6[Owner Reviews Proof in Payment Proofs]
+    Y7{Approve or Reject?}
+    Y8[Approve: verify_payment_proof<br/>Credit Order Balance,<br/>Guard vs Duplicate/Overpayment]
+    Y9[Reject: require Reason (≥5 chars)<br/>Re-activate Link to Active]
+    Y10[Append Verified sales_logbook Entry<br/>+ Audit Log + Notification]
+    Y11[Link Status: Submitted / Revoked / Expired]
+
+    Y0 --> Y1 --> Y2 --> Y3
+    Y3 -- "No" --> Y2
+    Y3 -- "Yes" --> Y4 --> Y5 --> Y6 --> Y7
+    Y7 -- "Reject" --> Y9 --> Y11
+    Y7 -- "Approve" --> Y8 --> Y10 --> Y11
+    style PAY fill:#fff,stroke:#000,stroke-width:2px
+    style Y0 fill:#fff,stroke:#000
+    style Y11 fill:#fff,stroke:#000
+    </div>
+    <div class="diagram-caption">Figure 14-6: Payment link generation, buyer proof submission, owner approve/reject.</div>
+</div>
+
+</div>
+</body>
+</html>
+
+<h3>14.3 Custom Orders &amp; POS Flowchart</h3>
+<div class="diagram-wrap">
+<div class="mermaid">
+flowchart TD
+    subgraph POS["CUSTOM ORDERS &amp; POS"]
+    direction TB
+    P0[Select Sale Category:<br/>Custom Orders or Finished Goods]
+    P1[Custom Order Form:<br/>Jersey Template, Customer Info,<br/>Package &amp; Sizes XS–XXL, Discount]
+    P2{Client Name, +63 Mobile,<br/>Qty ≥ 1 Valid?}
+    P3[findOrCreateCustomer:<br/>Reuse or Create CUST-###]
+    P4[Save custom_orders + order_size_items<br/>Stage = Order Received, Status = Unpaid]
+    P5[Auto-Generate Tokenized Payment Link<br/>(jm_ token, 7-day expiry, balance)]
+    P6[Record Manual Payment:<br/>Amount, Method, Ref #, Notes]
+    P7{Amount >0, ≤ Balance,<br/>Unique Ref #?}
+    P8[Update amountPaid, remainingBalance,<br/>paymentStatus (Unpaid/Partial/Full)]
+    P9[Append verified sales_logbook entry<br/>+ Audit Log + Notification]
+    P10{Balance = 0?}
+    P11[Revoke / Adjust Active Links for Order]
+    P12[Generate Receipt:<br/>PAID / PARTIALLY PAID / TO PAY]
+
+    P0 -- "Custom Orders" --> P1 --> P2
+    P2 -- "No" --> P1
+    P2 -- "Yes" --> P3 --> P4 --> P5
+    P4 --> P6 --> P7
+    P7 -- "No" --> P6
+    P7 -- "Yes" --> P8 --> P9 --> P10
+    P10 -- "No" --> P6
+    P10 -- "Yes" --> P11 --> P12
+    style POS fill:#fff,stroke:#000,stroke-width:2px
+    style P0 fill:#fff,stroke:#000
+    style P12 fill:#fff,stroke:#000
+    </div>
+    <div class="diagram-caption">Figure 14-3: Custom order intake and payment recording.</div>
+</div>
+
+<h3>14.4 Order Fulfillment Flowchart</h3>
+<div class="diagram-wrap">
+<div class="mermaid">
+flowchart TD
+    subgraph WF["ORDER FULFILLMENT — 5 Stages"]
+    direction TB
+    W0[Display Orders by Stage<br/>(Received / Production / QC / Ready / Released)]
+    W1[Select Order]
+    W2{Stage Transition}
+    W3[Received → Production<br/>Confirm Step 1 Review]
+    W4[Production → QC<br/>Design Prepared + Items Produced]
+    W5[QC → Ready for Release<br/>Qty Verified + Quality Checked]
+    W6{Ready → Released:<br/>Balance Fully Paid?}
+    W7[Released: Set fulfilledAt,<br/>Record "Order Released" Movement]
+    W8[Cancel Order<br/>or Restore Cancelled Order]
+    W9[Edit Fulfillment:<br/>Stage / Checklist / Notes<br/>(Requires Reason + Edit Log)]
+    W10[Notify Owner at Key Milestones]
+
+    W0 --> W1 --> W2
+    W2 -- "Advance Stage" --> W3 --> W4 --> W5 --> W6
+    W6 -- "No (Balance > 0)" --> W1
+    W6 -- "Yes (₱0)" --> W7 --> W10
+    W2 -- "Cancel / Restore" --> W8 --> W1
+    W2 -- "Edit" --> W9 --> W1
+    style WF fill:#fff,stroke:#000,stroke-width:2px
+    style W0 fill:#fff,stroke:#000
+    style W10 fill:#fff,stroke:#000
+    </div>
+    <div class="diagram-caption">Figure 14-4: Order fulfillment stage transitions.</div>
+</div>
+
+<h3>14.5 Finished Goods Inventory Flowchart</h3>
+<div class="diagram-wrap">
+<div class="mermaid">
+flowchart TD
+    subgraph INV["FINISHED GOODS INVENTORY"]
+    direction TB
+    I0[Manage Stock Apparel &amp; Completed Custom]
+    I1{Action}
+    I2[+ Restock Products:<br/>Add New / Restock Existing<br/>(Confirmation Pop-up)]
+    I3[Quick +/−1 Quantity Adjustment]
+    I4[Record Finished Goods Sale<br/>Buyer, Qty, Method, Ref #]
+    I5{Qty Available<br/>&amp; Ref Valid?}
+    I6[Deduct Stock, Update Status<br/>In Stock / Low Stock / Out of Stock]
+    I7[Append sales_logbook (finished_goods)<br/>+ inventory_movements + Audit Log]
+    I8{Low / Out of Stock?}
+    I9[Push Inventory Notification<br/>to Owner]
+    I10[Edit / Delete / Upload Photo]
+
+    I0 --> I1
+    I1 -- "Restock" --> I2
+    I1 -- "Adjust" --> I3
+    I1 -- "Sale" --> I4 --> I5
+    I5 -- "No" --> I4
+    I5 -- "Yes" --> I6 --> I7 --> I8
+    I8 -- "Yes" --> I9
+    I8 -- "No" --> I1
+    I1 -- "Edit/Delete/Photo" --> I10
+    style INV fill:#fff,stroke:#000,stroke-width:2px
+    style I0 fill:#fff,stroke:#000
+    style I9 fill:#fff,stroke:#000
+    </div>
+    <div class="diagram-caption">Figure 14-5: Finished goods inventory and walk-in stock sale.</div>
+</div>
+
+</div>
+</body>
+</html>
+
+<h2>14. Comprehensive System Process Flowcharts (Mermaid)</h2>
+<p class="small">All diagrams use clean monochrome black-and-white symbols (ISO flowchart): oval = start/end, rectangle = process, diamond = decision, parallelogram = input/output, cylinder = database/edge function.</p>
+
+<h3>14.1 End-to-End Master Flowchart</h3>
+<div class="diagram-wrap">
+<div class="mermaid">
+flowchart TD
+    subgraph MASTER["JM MAKER SPORTSWEAR — END-TO-END OPERATIONAL FLOW"]
+    direction TB
+    S([START: Owner Opens index.html])
+    AUTH{"Authentication Path"}
+    OTP[Step 1: Send & Verify Gmail 6-Digit OTP<br/>(auth-otp Edge Function, SMTP)]
+    PWD[Step 2: Password Sign-In → Supabase JWT Session]
+    DASH[Load Owner Dashboard<br/>(dashboard.html)]
+    NAV{"Select Module"}
+    POS[Custom Orders &amp; POS<br/>Order Intake + Manual Payment]
+    WF[Order Fulfillment<br/>5-Stage Production Tracking]
+    INV[Finished Goods Inventory<br/>Restock + Walk-In Sale]
+    PAY[Payment Links &amp; Proofs<br/>Generate Link / Approve-Reject]
+    RPT[Sales Reports &amp; Analytics]
+    STF[Staff Monitoring &amp; Payroll]
+    BKP[Backup / Restore / Reset]
+    BUY[Buyer: buyer.html?token=<br/>Submit Payment Proof<br/>(No Login)]
+    END([END: Session Active Until Sign Out])
+
+    S --> AUTH
+    AUTH -- "OTP Gate (Primary)" --> OTP
+    AUTH -- "Password (Secondary)" --> PWD
+    OTP --> PWD
+    PWD --> DASH
+    DASH --> NAV
+    NAV -- "POS / Custom Orders" --> POS
+    NAV -- "Order Fulfillment" --> WF
+    NAV -- "Finished Goods" --> INV
+    NAV -- "Payment Proofs" --> PAY
+    NAV -- "Sales Reports" --> RPT
+    NAV -- "Staff Monitoring" --> STF
+    NAV -- "Backup / Reset" --> BKP
+    POS -.->|Auto-generate token link| PAY
+    PAY -.->|Share token link| BUY
+    BUY -->|Proof submitted| PAY
+    PAY --> END
+    POS --> END
+    WF --> END
+    INV --> END
+    RPT --> END
+    STF --> END
+    BKP --> END
+    style MASTER fill:#fff,stroke:#000,stroke-width:2px
+    style S fill:#fff,stroke:#000
+    style END fill:#fff,stroke:#000
+    </div>
+    <div class="diagram-caption">Figure 14-1: Master end-to-end operational flow.</div>
+</div>
+
+<h3>14.2 Authentication (2-Step OTP + Password) Flowchart</h3>
+<div class="diagram-wrap">
+<div class="mermaid">
+flowchart TD
+    subgraph AUTH["AUTHENTICATION — 2-Step OTP + Password"]
+    direction TB
+    A0([Owner Opens index.html])
+    A1[Enter Registered Gmail]
+    A2{Server: Locked Out<br/>or 30-min Cooldown?}
+    A3[Show Countdown / Wait]
+    A4[auth-otp Edge Function:<br/>send_login_otp]
+    A5[Generate CSPRNG 6-Digit OTP<br/>Store Salted SHA-256 Hash (5-min)]
+    A6[Deliver Code via Gmail SMTP<br/>SSL/TLS]
+    A7{SMTP Sent?}
+    A8[SMTP Error — No False Cooldown]
+    A9[Owner Reads Code in Gmail<br/>(PC or Mobile)]
+    A10[Enter 6 Digits in PC Grid]
+    A11{Code Valid,<br/>Unexpired, Unused?}
+    A12[Increment Failed Attempts<br/>Progressive Lockout 1m→30m]
+    A13[Email Ownership Confirmed<br/>Unlock Step 2]
+    A14[Enter Password<br/>(Email Locked)]
+    A15{Supabase Password Valid?}
+    A16[Record Failed Attempt<br/>Possible Lockout]
+    A17[Supabase JWT Session<br/>Established on PC]
+    A18[Load Dashboard<br/>Append Login Audit Log]
+
+    A0 --> A1 --> A2
+    A2 -- "Yes" --> A3 --> A10
+    A2 -- "No" --> A4 --> A5 --> A6 --> A7
+    A7 -- "No" --> A8 --> A1
+    A7 -- "Yes" --> A9 --> A10 --> A11
+    A11 -- "No" --> A12 --> A10
+    A11 -- "Yes" --> A13 --> A14 --> A15
+    A15 -- "No" --> A16 --> A14
+    A15 -- "Yes" --> A17 --> A18
+    style AUTH fill:#fff,stroke:#000,stroke-width:2px
+    style A0 fill:#fff,stroke:#000
+    style A18 fill:#fff,stroke:#000
+    </div>
+    <div class="diagram-caption">Figure 14-2: Two-step authentication (OTP gate → password → JWT session).</div>
+</div>
+
+</div>
+</body>
+</html>
+
+<h2>12. Supabase Database Schema (Tables, Views, RPCs)</h2>
+<h3>12.1 Core Tables (19)</h3>
+<table>
+  <tr><th>Table</th><th>Purpose</th></tr>
+  <tr><td><code>owner_profiles</code></td><td>Owner identity, theme, avatar config, store payment link, 2FA settings, last backup.</td></tr>
+  <tr><td><code>customers</code></td><td>Customer directory (auto-created from order intake).</td></tr>
+  <tr><td><code>custom_orders</code></td><td>Custom jersey orders (4-stage fulfillment, payment status, size breakdown link).</td></tr>
+  <tr><td><code>order_size_items</code></td><td>1:N per-size quantity + surcharge for each custom order.</td></tr>
+  <tr><td><code>order_fulfillment_checklists</code></td><td>1:1 per-order 4-step fulfillment checklist.</td></tr>
+  <tr><td><code>inventory_items</code></td><td>Stock Apparel + Completed Custom (staged for pickup) inventory.</td></tr>
+  <tr><td><code>inventory_movements</code></td><td>Append-only stock ledger.</td></tr>
+  <tr><td><code>payment_verification_links</code></td><td>Opaque token links for buyer receipt upload.</td></tr>
+  <tr><td><code>payment_proof_submissions</code></td><td>Buyer receipt screenshots + reference numbers.</td></tr>
+  <tr><td><code>sales_logbook</code> (<code>sales_transactions</code>)</td><td>Verified financial ledger feeding sales reports.</td></tr>
+  <tr><td><code>notifications</code></td><td>Owner alerts linked to orders/inventory/proofs.</td></tr>
+  <tr><td><code>audit_logs</code></td><td>Append-only operational activity trail.</td></tr>
+  <tr><td><code>staff_members</code></td><td>Staff directory (role, permissions, pay basis/rate).</td></tr>
+  <tr><td><code>staff_attendance_records</code></td><td>Daily attendance per staff.</td></tr>
+  <tr><td><code>staff_overtime_records</code></td><td>Overtime records (₱100/hr) with approval status.</td></tr>
+  <tr><td><code>staff_salary_records</code></td><td>Salary records per period with earned/paid/remaining.</td></tr>
+  <tr><td><code>staff_salary_payments</code></td><td>Salary payment history (idempotent).</td></tr>
+  <tr><td><code>staff_tasks</code></td><td>Staff task tracking linked to orders/inventory.</td></tr>
+  <tr><td><code>owner_verification_methods</code></td><td>Up to 3 emails + 3 phones with OTP verification state.</td></tr>
+  <tr><td><code>auth_email_otp_challenges</code></td><td>Salted SHA-256 OTP store (Edge Function).</td></tr>
+  <tr><td><code>auth_rate_limits</code></td><td>Progressive lockout + resend cooldown state.</td></tr>
+</table>
+<h3>12.2 Reporting Views (3)</h3>
+<ul>
+  <li><code>v_monthly_sales_summary</code> — monthly revenue/units/transactions split by category &amp; payment method.</li>
+  <li><code>v_staff_performance_summary</code> — per-staff task completion &amp; activity.</li>
+  <li><code>v_staff_monthly_salary_summary</code> — per-staff monthly salary earned/paid/remaining.</li>
+</ul>
+<h3>12.3 Key RPC Functions</h3>
+<ul>
+  <li><code>resolve_payment_verification_link</code>, <code>submit_tokenized_payment_proof</code>, <code>approve_payment_proof</code>, <code>reject_payment_proof</code> — payment link &amp; proof lifecycle.</li>
+  <li><code>record_order_payment</code>, <code>recalculate_order_payment_status</code> — order payment recording.</li>
+  <li><code>record_walk_in_stock_sale</code> — finished goods stock sale.</li>
+  <li><code>approve_staff_overtime</code>, <code>calculate_and_save_weekly_payroll</code>, <code>record_staff_salary_payment(v2)</code> — payroll.</li>
+  <li><code>add/update/remove_owner_verification_method</code>, <code>initiate/confirm_verification_method_challenge</code>, <code>mark_owner_auth_email_verified</code> — 2FA contact management.</li>
+  <li><code>get_auth_limit_status</code>, <code>record_auth_attempt_outcome</code>, <code>record_verification_send_success</code> — auth rate limiting &amp; lockout.</li>
+  <li><code>create/cancel/poll/approve/claim/complete_auth_handoff_request</code> — cross-device auth handoff.</li>
+  <li><code>reset_owner_store_data</code> — admin data reset.</li>
+</ul>
+
+<h2>13. Edge Function: <code>auth-otp</code></h2>
+<p>Supabase Edge Function (Deno) handling SMTP 6-digit email OTP via Gmail (smtp.gmail.com:465). Zero SMTP credentials in frontend; credentials stored as Edge Function secrets.</p>
+<h3>13.1 Actions</h3>
+<table>
+  <tr><th>Action</th><th>Purpose</th></tr>
+  <tr><td><code>send_login_otp</code></td><td>Check lockout/cooldown → verify registered owner → generate CSPRNG 6-digit OTP → store salted SHA-256 hash (5-min) → send via SMTP → start 30-min resend cooldown.</td></tr>
+  <tr><td><code>verify_login_otp</code></td><td>Constant-time hash comparison → single-use consumption → confirm email ownership (no session minted) → unlock password step.</td></tr>
+  <tr><td><code>send_recovery_otp</code></td><td>Send 6-digit password reset code via SMTP.</td></tr>
+  <tr><td><code>verify_recovery_otp</code></td><td>Validate recovery OTP → mint Supabase recovery <code>token_hash</code> → frontend calls <code>verifyOtp()</code> → set new password.</td></tr>
+  <tr><td><code>send_method_otp</code></td><td>Authenticated owner-only: send 6-digit OTP to verify a secondary email (max 3).</td></tr>
+  <tr><td><code>check_smtp_status</code></td><td>Non-sensitive SMTP readiness check.</td></tr>
+</table>
+<h3>13.2 Security Guarantees</h3>
+<ul>
+  <li>Zero plaintext OTPs stored or logged (salted SHA-256 only).</li>
+  <li>Failed SMTP delivery never triggers a false resend cooldown.</li>
+  <li>Resend cooldown never blocks verifying an already-issued valid code.</li>
+  <li>Progressive lockout (1m → 5m → 10m → 15m → 30m cap) on repeated failures; resets to 0 on success.</li>
+  <li>Genuine Supabase Auth JWT session established on originating PC browser; cross-device safe.</li>
+</ul>
+
+</div>
+</body>
+</html>
+
+<h2>9. Workflow F — Payment / Billing (Links, Proofs, Verification)</h2>
+<h3>9.1 Payment Verification Links (Owner-generated)</h3>
+<ul>
+  <li>Owner selects an unpaid custom order → Generate Payment Link → creates an opaque token link (<code>buyer.html?token=jm_...</code>), 7-day expiry, expected amount = outstanding balance.</li>
+  <li>Existing active links are reused (auto-balanced to current outstanding balance) to prevent duplicates.</li>
+  <li>Link statuses: Active → Submitted (proof received) → Approved / Revoked / Expired.</li>
+  <li>Owner can copy/open link, share with buyer, or revoke.</li>
+</ul>
+<h3>9.2 Buyer Payment Proof Submission (<code>buyer.html</code>, no login)</h3>
+<ol>
+  <li>Buyer opens the tokenized link. System resolves token via <code>resolve_tokenized_payment_proof</code> RPC (or local fallback).</li>
+  <li>If token missing/invalid/revoked/expired → show corresponding error state.</li>
+  <li>If valid &amp; no prior pending/approved submission → show submission form: order context, amount due, optional store payment link.</li>
+  <li>Buyer uploads receipt screenshot (compressed client-side, ≤5MB, JPG/PNG/WEBP), enters reference number &amp; notes.</li>
+  <li>Submit → <code>submit_tokenized_payment_proof</code> RPC → creates <code>payment_proof_submissions</code> record with status Pending Verification; link status → Submitted.</li>
+  <li>Owner notified (urgent, "New Payment Proof Submitted"); audit log appended.</li>
+</ol>
+<h3>9.3 Owner Verification: Approve / Reject</h3>
+<ol>
+  <li>Owner opens Payment Proofs module; reviews submission with proof image preview.</li>
+  <li>Approve: confirmation pop-up → <code>approve_payment_proof</code> RPC → credit order balance, guard against duplicate/overpayment, revoke/adjust active links, append verified <code>sales_logbook</code> entry, success notification.</li>
+  <li>Reject: requires reason (≥5 chars) → <code>reject_payment_proof</code> RPC → link re-activated to Active for resubmission, rejection reason recorded, warning notification.</li>
+  <li>Duplicate safeguard: submission code + reference number checked against existing logbook entries before crediting.</li>
+</ol>
+
+<h2>10. Workflow G — Reporting &amp; Admin Controls (Sales, Staff/Payroll, Backup)</h2>
+<h3>10.1 Sales Reports &amp; Analytics</h3>
+<ul>
+  <li>Filters: Daily / Weekly / Monthly / Overall Trends / Custom date range; category (All / Custom Orders / Finished Goods).</li>
+  <li>Charts: daily/weekly/monthly bar graphs, 12-month trend line (SVG, rendered client-side).</li>
+  <li>KPIs: verified revenue, transactions, units sold, payment split (Cash / GCash / Bank / Maya).</li>
+  <li>Export: Excel (.xlsx with live SUM formulas), CSV, Print/PDF receipt-style report.</li>
+  <li>Only verified transactions feed reports; custom-order units deduplicated by order ID.</li>
+</ul>
+<h3>10.2 Staff Monitoring &amp; Payroll</h3>
+<ul>
+  <li>Panel 1 — Staff &amp; Attendance: staff directory (profile, +63 contact, pay basis/rate, active/inactive), daily attendance marking, overtime recording (₱100/hr) with duplicate-date guard.</li>
+  <li>Overtime approval (owner-only): Approve adds OT pay to monthly salary earned/remaining; Reject/Discard removes it. Locked if inside a paid payroll.</li>
+  <li>Panel 2 — Payroll &amp; Salary: weekly payroll calculator (attendance + approved OT + adjustments), monthly salary summary per staff (end-date cross-month attribution), salary payment history with partial/full payouts and idempotency-key duplicate protection.</li>
+</ul>
+<h3>10.3 Backup / Restore / Reset</h3>
+<ul>
+  <li>Download Backup: full JSON snapshot of system state (<code>jm_pos_inventory_system_v3</code>), updates <code>last_backup_at</code> in Supabase.</li>
+  <li>Restore Backup: requires owner re-verification (Magic Link/OTP modal) + confirmation; replaces local records from JSON.</li>
+  <li>Reset Store Data: requires owner re-verification + confirmation; clears all records (<code>reset_owner_data_in_supabase</code> RPC + <code>resetSystemState</code>).</li>
+</ul>
+
+<h2>11. Workflow H — Buyer Payment Proof Submission (<code>buyer.html</code>)</h2>
+<ol>
+  <li>Entry: buyer opens <code>buyer.html?token=jm_...</code> (shared by owner). NO buyer login or account required.</li>
+  <li>Token resolution: <code>paymentAdapter.resolveVerificationLinkAsync(token)</code> → checks Active / Submitted / Revoked / Expired.</li>
+  <li>If a Pending Verification or Approved proof already exists → show confirmation state (read-only).</li>
+  <li>Else → show submission form with transaction context (order label, amount due) and optional store payment link.</li>
+  <li>Buyer uploads receipt screenshot (compressed), enters reference number &amp; notes, clicks Submit Payment Proof.</li>
+  <li>Submission created as Pending Verification; buyer sees "Payment Proof Submitted" confirmation.</li>
+  <li>Owner approves/rejects in dashboard; buyer page updates live via <code>storage</code> cross-tab event (if open in another tab).</li>
+</ol>
+
+</div>
+</body>
+</html>
+
+</div>
+</body>
+</html>
