@@ -1097,7 +1097,10 @@ async function syncSystemStateToSupabaseInner(
     }));
     const { data: syncedMovs, error: movErr } = await supabase
       .from("inventory_movements")
-      .upsert(movPayloads, { onConflict: "owner_id,movement_code" })
+      .upsert(movPayloads, {
+        onConflict: "owner_id,movement_code",
+        ignoreDuplicates: true,
+      })
       .select("id, movement_code");
     if (movErr) {
       logWarn("SupabaseSync", "Failed syncing inventory_movements.", movErr);
@@ -1113,17 +1116,36 @@ async function syncSystemStateToSupabaseInner(
   // 4. Sync payment_verification_links
   const tokenToLinkUuid = new Map<string, string>();
   if (state.paymentVerificationLinks.length > 0) {
-    const linkPayloads = state.paymentVerificationLinks.map((lnk) => ({
-      owner_id: ownerId,
-      order_id: orderCodeToUuid.get(lnk.orderId) || null,
-      token: lnk.token,
-      order_code: lnk.orderId,
-      order_label: lnk.orderLabel,
-      buyer_name: lnk.buyerName,
-      expected_amount: Math.max(0.01, Number(lnk.expectedAmount) || 1),
-      status: lnk.status,
-      expires_at: lnk.expiresAt,
-    }));
+    const linkPayloads = state.paymentVerificationLinks.map((lnk) => {
+      const expMs = Date.parse(lnk.expiresAt || "");
+      const rawCreatedIso =
+        lnk.createdAtIso || parseDisplayDateToIso(lnk.createdAt) || "";
+      const createdMs = Date.parse(rawCreatedIso);
+      let safeCreatedAt: string;
+      if (Number.isFinite(expMs)) {
+        if (Number.isFinite(createdMs) && createdMs < expMs) {
+          safeCreatedAt = new Date(createdMs).toISOString();
+        } else {
+          safeCreatedAt = new Date(expMs - 72 * 60 * 60 * 1000).toISOString();
+        }
+      } else {
+        safeCreatedAt = Number.isFinite(createdMs)
+          ? new Date(createdMs).toISOString()
+          : new Date().toISOString();
+      }
+      return {
+        owner_id: ownerId,
+        order_id: orderCodeToUuid.get(lnk.orderId) || null,
+        token: lnk.token,
+        order_code: lnk.orderId,
+        order_label: lnk.orderLabel,
+        buyer_name: lnk.buyerName,
+        expected_amount: Math.max(0.01, Number(lnk.expectedAmount) || 1),
+        status: lnk.status,
+        created_at: safeCreatedAt,
+        expires_at: lnk.expiresAt,
+      };
+    });
 
     const { data: upsertedLinks, error: linkErr } = await supabase
       .from("payment_verification_links")

@@ -801,7 +801,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
                       </div>
                       <div class="field">
                         <label for="posPayDateInput">Date</label>
-                        <input type="date" id="posPayDateInput" value="${getTodayIsoDate()}" class="input-valid" />
+                        <input type="date" id="posPayDateInput" value="${getTodayIsoDate()}" max="${getTodayIsoDate()}" class="input-valid" />
                       </div>
                     </div>
                     ${
@@ -1997,6 +1997,13 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
             true
           )}.`
         );
+        return;
+      }
+      if (/^\d{4}-\d{2}-\d{2}$/.test(paymentDate) && paymentDate > getTodayIsoDate()) {
+        const payDateEl = document.getElementById("posPayDateInput");
+        payDateEl?.classList.remove("input-valid");
+        payDateEl?.classList.add("input-error");
+        ctx.showToast("Payment date cannot be in the future.");
         return;
       }
 

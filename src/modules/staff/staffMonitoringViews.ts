@@ -708,7 +708,7 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
           <div class="toolbar-group">
             <input type="date" id="attDatePicker" class="toolbar-input" value="${escapeHtml(
               selectedDate
-            )}" />
+            )}" max="${getTodayIsoDate()}" />
             <button type="button" id="attSaveAllBtn" class="btn btn-red btn-sm" ${
               activeStaff.length === 0 ? "disabled" : ""
             }>Save All (${escapeHtml(selectedDate)})</button>
@@ -1392,7 +1392,7 @@ export function renderAddEditStaffModalHtml(params: {
               <label for="stfModalRegDate">Date Registered *</label>
               <input type="date" id="stfModalRegDate" value="${escapeHtml(
                 editStaff?.registeredDate || getTodayIsoDate()
-              )}" required />
+              )}" max="${getTodayIsoDate()}" required />
             </div>
           </div>
 
@@ -1488,7 +1488,7 @@ export function renderOvertimeModalHtml(params: {
               <label for="otDateInput">Date of Overtime *</label>
               <input type="date" id="otDateInput" value="${escapeHtml(
                 dateVal
-              )}" required />
+              )}" max="${getTodayIsoDate()}" required />
             </div>
             <div class="field">
               <label for="otHoursInput">Overtime Hours *</label>
@@ -1659,7 +1659,7 @@ export function renderWeeklyPayrollModalHtml(params: {
               <label for="wpWeekDateInput">Any Date in Payroll Week (Mon&ndash;Sun) *</label>
               <input type="date" id="wpWeekDateInput" value="${escapeHtml(
                 weekRefDate
-              )}" ${existingRecord ? "disabled" : ""} required />
+              )}" max="${getTodayIsoDate()}" ${existingRecord ? "disabled" : ""} required />
             </div>
           </div>
 
@@ -1759,7 +1759,7 @@ export function renderSalaryPaymentModalHtml(params: {
             </div>
             <div class="field">
               <label for="salPayDateInput">Payment Date *</label>
-              <input type="date" id="salPayDateInput" value="${getTodayIsoDate()}" required />
+              <input type="date" id="salPayDateInput" value="${getTodayIsoDate()}" max="${getTodayIsoDate()}" required />
             </div>
           </div>
 

@@ -113,6 +113,12 @@ function createIdempotencyKey(recordId: string): string {
   return `spay_${recordId}_${Date.now()}_${rand}`;
 }
 
+function isFutureIsoDate(isoDate: string): boolean {
+  const cleaned = String(isoDate || "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleaned)) return false;
+  return cleaned > getTodayIsoDate();
+}
+
 export function initStaffMonitoringModule(ctx: ModuleContext): {
   render: () => void;
 } {
@@ -595,7 +601,15 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
     const target = event.target as HTMLElement;
 
     if (target.id === "attDatePicker") {
-      selectedDate = (target as HTMLInputElement).value || getTodayIsoDate();
+      const nextVal = (target as HTMLInputElement).value || getTodayIsoDate();
+      if (isFutureIsoDate(nextVal)) {
+        selectedDate = getTodayIsoDate();
+        ctx.showToast(
+          "Future dates are not allowed for daily attendance. Reset to today."
+        );
+      } else {
+        selectedDate = nextVal;
+      }
       render();
       return;
     }
@@ -657,9 +671,33 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
       return;
     }
     if (target.id === "wpWeekDateInput") {
-      wpWeekRefDate = (target as HTMLInputElement).value || getTodayIsoDate();
-      selectedWeekRefDate = wpWeekRefDate;
+      const nextVal = (target as HTMLInputElement).value || getTodayIsoDate();
+      if (isFutureIsoDate(nextVal)) {
+        wpWeekRefDate = getTodayIsoDate();
+        selectedWeekRefDate = wpWeekRefDate;
+        ctx.showToast(
+          "Future dates are not allowed for weekly payroll calculation. Reset to today."
+        );
+      } else {
+        wpWeekRefDate = nextVal;
+        selectedWeekRefDate = wpWeekRefDate;
+      }
       render();
+      return;
+    }
+    if (
+      target.id === "stfModalRegDate" ||
+      target.id === "otDateInput" ||
+      target.id === "salPayDateInput"
+    ) {
+      const input = target as HTMLInputElement;
+      const val = input.value.trim();
+      const invalid = !val || isFutureIsoDate(val);
+      input.classList.toggle("input-error", invalid);
+      input.classList.toggle("input-valid", !invalid);
+      if (isFutureIsoDate(val)) {
+        ctx.showToast("Future dates are not allowed. Please select today or an earlier date.");
+      }
       return;
     }
     if (target.id === "wpAllowPaidAbsenceChk") {
@@ -912,6 +950,12 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
     // Save single daily attendance row
     const saveAttBtn = target.closest<HTMLElement>("[data-save-att-id]");
     if (saveAttBtn) {
+      if (isFutureIsoDate(selectedDate)) {
+        selectedDate = getTodayIsoDate();
+        ctx.showToast("Future dates are not allowed for daily attendance.");
+        render();
+        return;
+      }
       const staffId = saveAttBtn.getAttribute("data-save-att-id") || "";
       const stf = ctx.state.staffMembers.find((s) => s.id === staffId);
       if (!stf) return;
@@ -949,6 +993,12 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
 
     // Save All active staff attendance for selectedDate
     if (target.closest("#attSaveAllBtn")) {
+      if (isFutureIsoDate(selectedDate)) {
+        selectedDate = getTodayIsoDate();
+        ctx.showToast("Future dates are not allowed for daily attendance.");
+        render();
+        return;
+      }
       const active = ctx.state.staffMembers.filter(
         (s) => s.accountStatus === "Active"
       );
@@ -1340,6 +1390,14 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
         return;
       }
 
+      if (isFutureIsoDate(regDate)) {
+        const regInput = document.getElementById("stfModalRegDate");
+        regInput?.classList.remove("input-valid");
+        regInput?.classList.add("input-error");
+        ctx.showToast("Date Registered cannot be in the future.");
+        return;
+      }
+
       const phoneCheck = validatePhMobileNumber(mobileRaw || "", true);
       if (!phoneCheck.valid) {
         modalMobileError = phoneCheck.error || PH_MOBILE_ERROR_MESSAGE;
@@ -1475,6 +1533,13 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
 
       if (!staffId || !otDate) {
         ctx.showToast("Select a staff member and date of overtime.");
+        return;
+      }
+      if (isFutureIsoDate(otDate)) {
+        const otDateEl = document.getElementById("otDateInput");
+        otDateEl?.classList.remove("input-valid");
+        otDateEl?.classList.add("input-error");
+        ctx.showToast("Overtime date cannot be in the future.");
         return;
       }
       if (otHours <= 0 || otHours > 16) {
@@ -1646,6 +1711,13 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
       const staff = ctx.state.staffMembers.find((s) => s.id === targetStaffId);
       if (!staff) {
         ctx.showToast("Please select a valid staff member.");
+        return;
+      }
+
+      if (!existing && isFutureIsoDate(wpWeekRefDate)) {
+        wpWeekRefDate = getTodayIsoDate();
+        ctx.showToast("Payroll week reference date cannot be in the future.");
+        render();
         return;
       }
 
@@ -1906,6 +1978,13 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
 
       if (amount <= 0) {
         ctx.showToast("Payment amount must be greater than ₱0.00.");
+        return;
+      }
+      if (isFutureIsoDate(paymentDate)) {
+        const payDateEl = document.getElementById("salPayDateInput");
+        payDateEl?.classList.remove("input-valid");
+        payDateEl?.classList.add("input-error");
+        ctx.showToast("Salary payment date cannot be in the future.");
         return;
       }
       if (amount > rec.remainingBalance) {

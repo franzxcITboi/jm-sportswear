@@ -273,6 +273,7 @@ export function mapPaymentLinkRowToDomain(
     buyerName: row.buyer_name,
     expectedAmount: Number(row.expected_amount),
     createdAt: formatDbTimestamp(row.created_at),
+    createdAtIso: row.created_at,
     expiresAt: row.expires_at,
     status: row.status,
     submissionId: latestSubmissionId,

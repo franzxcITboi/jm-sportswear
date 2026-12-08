@@ -301,6 +301,7 @@ export interface PaymentVerificationLink {
   buyerName: string;
   expectedAmount: number;
   createdAt: string;
+  createdAtIso?: string; // Raw ISO timestamp preserved for database upsert constraint integrity
   expiresAt: string; // ISO timestamp
   status: PaymentLinkStatus;
   submissionId?: string;

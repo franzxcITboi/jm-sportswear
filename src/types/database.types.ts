@@ -558,7 +558,7 @@ export type Database = {
         Insert: Omit<
           PaymentVerificationLinkRow,
           "id" | "created_at" | "updated_at"
-        > & { id?: string };
+        > & { id?: string; created_at?: string };
         Update: Partial<PaymentVerificationLinkRow>;
         Relationships: [];
       };
