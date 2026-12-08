@@ -680,30 +680,63 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
       return;
     }
 
+    if (target.id === "stfModalName" || target.id === "stfModalPosition") {
+      const input = target as HTMLInputElement;
+      const valid = input.value.trim().length >= 2;
+      input.classList.toggle("input-valid", valid);
+      if (valid) input.classList.remove("input-error");
+      return;
+    }
+
+    if (target.id === "stfModalAddress") {
+      const input = target as HTMLInputElement;
+      const valid = input.value.trim().length >= 5;
+      input.classList.toggle("input-valid", valid);
+      if (valid) input.classList.remove("input-error");
+      return;
+    }
+
+    if (target.id === "stfModalSalaryRate") {
+      const input = target as HTMLInputElement;
+      const valid = Number(input.value) > 0;
+      input.classList.toggle("input-valid", valid);
+      if (valid) input.classList.remove("input-error");
+      return;
+    }
+
     if (target.id === "stfModalMobile") {
       const input = target as HTMLInputElement;
       const sanitized = sanitizePhMobileInput(input.value);
       if (input.value !== sanitized) input.value = sanitized;
       const res = validatePhMobileNumber(sanitized, true);
-      modalMobileError = !sanitized || res.valid ? "" : res.error || "";
+      if (sanitized && res.valid) {
+        modalMobileError = "";
+        input.classList.remove("input-error");
+        input.classList.add("input-valid");
+      } else {
+        input.classList.remove("input-valid");
+        if (!modalMobileError) input.classList.remove("input-error");
+      }
       const errEl = document.getElementById("stfModalMobileError");
       if (errEl) errEl.textContent = modalMobileError;
-      input.classList.toggle("input-error", Boolean(modalMobileError));
-      input.classList.toggle("input-valid", Boolean(sanitized && res.valid));
       return;
     }
 
     if (target.id === "stfModalAge") {
       const input = target as HTMLInputElement;
       const num = Number(input.value);
-      const valid = Number.isInteger(num) && num >= 15 && num <= 100;
-      modalAgeError =
-        !input.value || valid
-          ? ""
-          : "Enter a valid numeric age between 15 and 100.";
+      const valid =
+        input.value.trim() !== "" && Number.isInteger(num) && num >= 15 && num <= 100;
+      if (valid) {
+        modalAgeError = "";
+        input.classList.remove("input-error");
+        input.classList.add("input-valid");
+      } else {
+        input.classList.remove("input-valid");
+        if (!modalAgeError) input.classList.remove("input-error");
+      }
       const errEl = document.getElementById("stfModalAgeError");
       if (errEl) errEl.textContent = modalAgeError;
-      input.classList.toggle("input-error", Boolean(modalAgeError));
       return;
     }
 
@@ -727,6 +760,48 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
     }
   });
 
+  container?.addEventListener("focusout", (event) => {
+    const target = event.target as HTMLInputElement;
+    if (target.id === "stfModalName" || target.id === "stfModalPosition") {
+      const valid = target.value.trim().length >= 2;
+      target.classList.toggle("input-valid", valid);
+      target.classList.toggle("input-error", !valid);
+    } else if (target.id === "stfModalAddress") {
+      const valid = target.value.trim().length >= 5;
+      target.classList.toggle("input-valid", valid);
+      target.classList.toggle("input-error", !valid);
+    } else if (target.id === "stfModalSalaryRate") {
+      const valid = Number(target.value) > 0;
+      target.classList.toggle("input-valid", valid);
+      target.classList.toggle("input-error", !valid);
+    } else if (target.id === "stfModalMobile") {
+      const res = validatePhMobileNumber(target.value, true);
+      if (res.valid && res.normalized) {
+        target.value = res.normalized;
+        modalMobileError = "";
+        target.classList.remove("input-error");
+        target.classList.add("input-valid");
+      } else {
+        modalMobileError = res.error || PH_MOBILE_ERROR_MESSAGE;
+        target.classList.remove("input-valid");
+        target.classList.add("input-error");
+      }
+      const errEl = document.getElementById("stfModalMobileError");
+      if (errEl) errEl.textContent = modalMobileError;
+    } else if (target.id === "stfModalAge") {
+      const num = Number(target.value);
+      const valid =
+        target.value.trim() !== "" && Number.isInteger(num) && num >= 15 && num <= 100;
+      modalAgeError = valid
+        ? ""
+        : "Enter a valid numeric age between 15 and 100.";
+      target.classList.toggle("input-valid", valid);
+      target.classList.toggle("input-error", !valid);
+      const errEl = document.getElementById("stfModalAgeError");
+      if (errEl) errEl.textContent = modalAgeError;
+    }
+  });
+
   container?.addEventListener("click", async (event) => {
     const target = event.target as HTMLElement;
 
@@ -738,22 +813,6 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
         activePanel = nextPanel;
         render();
       }
-      return;
-    }
-
-    // Quick-jump section navigation inside Panel 1
-    const jumpBtn = target.closest<HTMLElement>("[data-staff-jump]");
-    if (jumpBtn) {
-      const targetId = jumpBtn.getAttribute("data-staff-jump") || "";
-      if (targetId === "staffAttendanceLogSection" && !showAttendanceHistory) {
-        showAttendanceHistory = true;
-        render();
-      }
-      window.setTimeout(() => {
-        document
-          .getElementById(targetId)
-          ?.scrollIntoView({ behavior: "smooth", block: "start" });
-      }, 20);
       return;
     }
 

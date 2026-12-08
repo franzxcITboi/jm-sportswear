@@ -42,8 +42,10 @@ import {
   saveOwner2FASettings,
 } from "../services/otpService";
 import {
+  clearCachedStoreWorkspaceOwnerId,
   fetchFullSystemStateFromSupabase,
   flushSupabaseStateSync,
+  resolveStoreWorkspaceOwnerId,
   scheduleSupabaseStateSync,
   subscribeToRealtimeStoreChanges,
   updateOwnerProfileInSupabase,
@@ -618,12 +620,19 @@ async function initDashboard(): Promise<void> {
     notifications: initNotificationsModule(ctx),
   };
 
-  // Hydrate live PostgreSQL state if Supabase is configured
+  // Hydrate live PostgreSQL shared store workspace if Supabase is configured
   if (isSupabaseConfigured() && activeOwnerUserId) {
     isHydratingFromRemote = true;
+    const prevSelectedId = state.selectedOrderId;
     const remote = await fetchFullSystemStateFromSupabase(activeOwnerUserId);
     if (remote) {
       Object.assign(state, remote.state);
+      if (
+        prevSelectedId &&
+        state.orders.some((o) => o.id === prevSelectedId)
+      ) {
+        state.selectedOrderId = prevSelectedId;
+      }
       saveSystemState(state);
       if (remote.profile?.theme_preference) {
         applyTheme(remote.profile.theme_preference, false);
@@ -642,12 +651,23 @@ async function initDashboard(): Promise<void> {
     }
     isHydratingFromRemote = false;
 
-    subscribeToRealtimeStoreChanges(activeOwnerUserId, async () => {
+    const storeWorkspaceId =
+      remote?.storeOwnerId ||
+      (await resolveStoreWorkspaceOwnerId(activeOwnerUserId));
+
+    subscribeToRealtimeStoreChanges(storeWorkspaceId, async () => {
       if (!activeOwnerUserId) return;
       isHydratingFromRemote = true;
+      const keepOrderId = state.selectedOrderId;
       const latest = await fetchFullSystemStateFromSupabase(activeOwnerUserId);
       if (latest) {
         Object.assign(state, latest.state);
+        if (
+          keepOrderId &&
+          state.orders.some((o) => o.id === keepOrderId)
+        ) {
+          state.selectedOrderId = keepOrderId;
+        }
         saveSystemState(state);
         renderTopHeaderBadges();
         renderActiveModule();
@@ -721,6 +741,7 @@ async function initDashboard(): Promise<void> {
     if (activeOwnerUserId) {
       await flushSupabaseStateSync(activeOwnerUserId, state);
     }
+    clearCachedStoreWorkspaceOwnerId();
     allowIntentionalNavigation();
     await signOutOwnerAsync();
     window.location.replace("./index.html");

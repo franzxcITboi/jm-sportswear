@@ -469,10 +469,10 @@ export async function startVerificationMethodChallenge(params: {
         contactValue: smtpRes.contactValue || method.contactValue,
         deliveryMode: "smtp_email_otp",
         expiresAt: smtpRes.expiresAt,
-        cooldownSeconds: smtpRes.cooldownSeconds || 1800,
+        cooldownSeconds: Math.max(0, Number(smtpRes.cooldownSeconds ?? 0)),
         notice:
           smtpRes.notice ||
-          `Six-digit verification code sent via Gmail SMTP to ${method.contactValue}. Enter it within 5 minutes (30-minute resend cooldown active).`,
+          `Six-digit verification code sent via Gmail SMTP to ${method.contactValue}.`,
       },
     };
   }
@@ -496,7 +496,7 @@ export async function startVerificationMethodChallenge(params: {
         deliveryMode: "server_otp_pending_gateway",
         expiresAt: rpcRes.data.expiresAt,
         cooldownSeconds: rpcRes.data.cooldownSeconds,
-        notice: `Salted SHA-256 OTP challenge created in PostgreSQL (valid 5 min, 30-minute resend cooldown, max 5 attempts). You can enter your code anytime while the cooldown counts down. Note: ${providerLabel} is not connected to this Supabase Free tier project yet.`,
+        notice: `Salted SHA-256 OTP challenge created in PostgreSQL (max 5 requests before 10-minute cooldown). Note: ${providerLabel} is not connected to this Supabase project yet.`,
       },
     };
   }

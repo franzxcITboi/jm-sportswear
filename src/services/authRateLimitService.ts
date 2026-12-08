@@ -26,14 +26,26 @@
 
 import { isSupabaseConfigured, supabase } from "../lib/supabaseClient";
 
-export const VERIFICATION_RESEND_COOLDOWN_SECONDS = 30 * 60; // 1800s = 30 minutes
+export const MAX_OTP_REQUESTS = 5;
+export const VERIFICATION_RESEND_COOLDOWN_SECONDS = 10 * 60; // 600s = 10 minutes after 5th request
 
-const LOCAL_RATE_LIMIT_KEY = "jm_auth_rate_limits_v2";
+const LOCAL_RATE_LIMIT_KEY = "jm_auth_rate_limits_v3";
 const PC_HANDOFF_SESSION_KEY = "jm_pc_auth_handoff_v1";
+
+export function computeProgressiveOtpExpiryMinutes(requestNumber: number): number {
+  if (requestNumber <= 1) return 3;
+  if (requestNumber === 2) return 5;
+  return 8;
+}
 
 export interface AuthLimitStatus {
   cooldownRemainingSeconds: number;
   resendAvailableAt?: string | null;
+  otpRequestCount: number;
+  maxOtpRequests: number;
+  otpRequestsRemaining: number;
+  nextRequestNumber: number;
+  nextExpiryMinutes: number;
   signinLockedSeconds: number;
   signinLockedUntil?: string | null;
   signinFailedAttempts: number;
@@ -84,6 +96,8 @@ export function computeProgressiveLockoutSeconds(failedAttempts: number): number
 // ---------------- Local Fallback Mirror (for offline / localStorage mode) ----------------
 interface LocalLimitEntry {
   resendAvailableAtMs?: number;
+  otpRequestCount?: number;
+  otpWindowStartedAtMs?: number;
   failedAttempts?: number;
   lockoutLevel?: number;
   lockedUntilMs?: number;
@@ -119,6 +133,11 @@ function readLocalAuthLimitStatus(
   if (!clean) {
     return {
       cooldownRemainingSeconds: 0,
+      otpRequestCount: 0,
+      maxOtpRequests: MAX_OTP_REQUESTS,
+      otpRequestsRemaining: MAX_OTP_REQUESTS,
+      nextRequestNumber: 1,
+      nextExpiryMinutes: 3,
       signinLockedSeconds: 0,
       signinFailedAttempts: 0,
       verifyLockedSeconds: 0,
@@ -135,6 +154,29 @@ function readLocalAuthLimitStatus(
     resendEntry?.resendAvailableAtMs && resendEntry.resendAvailableAtMs > now
       ? Math.ceil((resendEntry.resendAvailableAtMs - now) / 1000)
       : 0;
+  let effectiveCount = 0;
+  if (cooldownRem > 0) {
+    effectiveCount = MAX_OTP_REQUESTS;
+  } else if (
+    resendEntry?.resendAvailableAtMs &&
+    resendEntry.resendAvailableAtMs <= now
+  ) {
+    effectiveCount = 0;
+  } else if (
+    resendEntry?.otpWindowStartedAtMs &&
+    now - resendEntry.otpWindowStartedAtMs > 60 * 60 * 1000
+  ) {
+    effectiveCount = 0;
+  } else {
+    effectiveCount = Math.min(
+      MAX_OTP_REQUESTS,
+      Math.max(0, resendEntry?.otpRequestCount || 0)
+    );
+  }
+  const nextReqNum =
+    cooldownRem > 0
+      ? MAX_OTP_REQUESTS
+      : Math.min(MAX_OTP_REQUESTS, effectiveCount + 1);
   const signinLock =
     signinEntry?.lockedUntilMs && signinEntry.lockedUntilMs > now
       ? Math.ceil((signinEntry.lockedUntilMs - now) / 1000)
@@ -150,6 +192,11 @@ function readLocalAuthLimitStatus(
       cooldownRem > 0 && resendEntry?.resendAvailableAtMs
         ? new Date(resendEntry.resendAvailableAtMs).toISOString()
         : null,
+    otpRequestCount: effectiveCount,
+    maxOtpRequests: MAX_OTP_REQUESTS,
+    otpRequestsRemaining: Math.max(0, MAX_OTP_REQUESTS - effectiveCount),
+    nextRequestNumber: nextReqNum,
+    nextExpiryMinutes: computeProgressiveOtpExpiryMinutes(nextReqNum),
     signinLockedSeconds: signinLock,
     signinLockedUntil:
       signinLock > 0 && signinEntry?.lockedUntilMs
@@ -192,14 +239,26 @@ export async function fetchAuthLimitStatus(
   const serverCooldown = Math.max(0, Number(res.cooldownRemainingSeconds) || 0);
   const serverSigninLock = Math.max(0, Number(res.signinLockedSeconds) || 0);
   const serverVerifyLock = Math.max(0, Number(res.verifyLockedSeconds) || 0);
+  const maxReqs = Number(res.maxOtpRequests) || MAX_OTP_REQUESTS;
+  const serverCount = Math.min(
+    maxReqs,
+    Math.max(0, Number(res.otpRequestCount) || 0)
+  );
+  const nextReqNum =
+    Number(res.nextRequestNumber) ||
+    (serverCooldown > 0 ? maxReqs : Math.min(maxReqs, serverCount + 1));
+  const nextExpMin =
+    Number(res.nextExpiryMinutes) ||
+    computeProgressiveOtpExpiryMinutes(nextReqNum);
 
   return {
-    cooldownRemainingSeconds: Math.max(
-      serverCooldown,
-      localStatus.cooldownRemainingSeconds
-    ),
-    resendAvailableAt:
-      (res.resendAvailableAt as string | null) || localStatus.resendAvailableAt,
+    cooldownRemainingSeconds: serverCooldown,
+    resendAvailableAt: (res.resendAvailableAt as string | null) || null,
+    otpRequestCount: serverCount,
+    maxOtpRequests: maxReqs,
+    otpRequestsRemaining: Math.max(0, maxReqs - serverCount),
+    nextRequestNumber: nextReqNum,
+    nextExpiryMinutes: nextExpMin,
     signinLockedSeconds: Math.max(
       serverSigninLock,
       localStatus.signinLockedSeconds
@@ -218,21 +277,56 @@ export async function fetchAuthLimitStatus(
 }
 
 /**
- * Records a SUCCESSFUL verification link/code dispatch, starting the 30-minute
- * server-side resend cooldown. Never call this when email/SMS delivery fails.
+ * Records a SUCCESSFUL verification send:
+ *   - Tracks up to 5 requests in PostgreSQL (`auth_rate_limits`)
+ *   - Enforces a 10-minute (600s) cooldown once the 5th request completes
+ *   - Computes progressive expiration (1st=3m, 2nd=5m, 3rd+=8m)
  */
 export async function recordVerificationSent(
   identifier: string,
-  purpose = "login_handoff"
-): Promise<{ cooldownSeconds: number; resendAvailableAt: string }> {
+  purpose = "login_otp"
+): Promise<{
+  cooldownSeconds: number;
+  resendAvailableAt: string | null;
+  requestNumber: number;
+  maxRequests: number;
+  requestsRemaining: number;
+  expiryMinutes: number;
+}> {
   const clean = identifier.trim().toLowerCase();
   const now = Date.now();
-  const availMs = now + VERIFICATION_RESEND_COOLDOWN_SECONDS * 1000;
-  const availIso = new Date(availMs).toISOString();
-
-  // Mirror locally so instant UI reads stay responsive
   const map = readLocalLimitMap();
-  map[localKey(clean, `resend:${purpose}`)] = { resendAvailableAtMs: availMs };
+  const key = localKey(clean, `resend:${purpose}`);
+  const prev = map[key];
+
+  let nextCount = 1;
+  let winStart = now;
+  if (prev) {
+    if (prev.resendAvailableAtMs && prev.resendAvailableAtMs <= now) {
+      nextCount = 1;
+      winStart = now;
+    } else if (
+      !prev.otpWindowStartedAtMs ||
+      now - prev.otpWindowStartedAtMs > 60 * 60 * 1000
+    ) {
+      nextCount = 1;
+      winStart = now;
+    } else {
+      nextCount = Math.min(MAX_OTP_REQUESTS, (prev.otpRequestCount || 0) + 1);
+      winStart = prev.otpWindowStartedAtMs;
+    }
+  }
+  const hitLimit = nextCount >= MAX_OTP_REQUESTS;
+  const availMs = hitLimit
+    ? now + VERIFICATION_RESEND_COOLDOWN_SECONDS * 1000
+    : undefined;
+  const availIso = availMs ? new Date(availMs).toISOString() : null;
+
+  map[key] = {
+    otpRequestCount: nextCount,
+    otpWindowStartedAtMs: winStart,
+    resendAvailableAtMs: availMs,
+  };
   writeLocalLimitMap(map);
 
   if (isSupabaseConfigured() && supabase && clean) {
@@ -242,17 +336,30 @@ export async function recordVerificationSent(
     });
     if (data && typeof data === "object") {
       const res = data as Record<string, unknown>;
+      const reqNum = Number(res.requestNumber) || nextCount;
       return {
-        cooldownSeconds:
-          Number(res.cooldownSeconds) || VERIFICATION_RESEND_COOLDOWN_SECONDS,
-        resendAvailableAt: (res.resendAvailableAt as string) || availIso,
+        cooldownSeconds: Math.max(0, Number(res.cooldownSeconds ?? 0)),
+        resendAvailableAt: (res.resendAvailableAt as string | null) || null,
+        requestNumber: reqNum,
+        maxRequests: Number(res.maxRequests) || MAX_OTP_REQUESTS,
+        requestsRemaining: Math.max(
+          0,
+          Number(res.requestsRemaining ?? MAX_OTP_REQUESTS - reqNum)
+        ),
+        expiryMinutes:
+          Number(res.expiryMinutes) ||
+          computeProgressiveOtpExpiryMinutes(reqNum),
       };
     }
   }
 
   return {
-    cooldownSeconds: VERIFICATION_RESEND_COOLDOWN_SECONDS,
+    cooldownSeconds: hitLimit ? VERIFICATION_RESEND_COOLDOWN_SECONDS : 0,
     resendAvailableAt: availIso,
+    requestNumber: nextCount,
+    maxRequests: MAX_OTP_REQUESTS,
+    requestsRemaining: Math.max(0, MAX_OTP_REQUESTS - nextCount),
+    expiryMinutes: computeProgressiveOtpExpiryMinutes(nextCount),
   };
 }
 

@@ -29,6 +29,7 @@ import {
   formatSizeSummary,
   formatStageEcommerce,
 } from "../../utils/formatters";
+import { renderJerseyOrderIcon, renderSearchBoxHtml } from "../../utils/icons";
 import { renderInfoTip } from "../../utils/infoTip";
 import type { ModuleContext } from "../moduleTypes";
 import { renderActiveFulfillmentWorkspace } from "./fulfillmentStepsView";
@@ -232,10 +233,16 @@ export function initWorkflowModule(ctx: ModuleContext): { render: () => void } {
       <section class="module-card">
         <div class="module-top">
           <div class="title-with-tip">
+            ${renderJerseyOrderIcon("red", "sm")}
             <h2>Fulfillment Queue (${orders.length})</h2>
             ${renderInfoTip("Select any custom order to view or edit its fulfillment progress.")}
           </div>
-          <input type="search" id="wfSearchInput" class="toolbar-input" placeholder="Search order # or customer..." value="${escapeHtml(searchQuery)}" />
+          ${renderSearchBoxHtml({
+            id: "wfSearchInput",
+            value: searchQuery,
+            placeholder: "Search order #, customer, or package...",
+            extraClass: "search-box-wide",
+          })}
         </div>
 
         <div class="toolbar-group" style="padding-bottom:6px;">

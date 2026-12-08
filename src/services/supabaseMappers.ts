@@ -6,6 +6,7 @@
 // ============================================================================
 
 import { DEFAULT_LOGO_PATH } from "../config/constants";
+import { getTodayIsoDate, isoTimestampToLocalDate } from "../utils/formatters";
 import type {
   AuditLogRow,
   CustomerRow,
@@ -256,7 +257,7 @@ export function mapInventoryMovementRowToDomain(
     reason: row.reason || "",
     actorName: row.actor_name || "JM Maker Owner/Manager",
     timestamp: formatDbLogbookTimestamp(row.created_at),
-    isoDate: (row.created_at || "").slice(0, 10),
+    isoDate: isoTimestampToLocalDate(row.created_at),
   };
 }
 
@@ -403,7 +404,7 @@ export function mapAuditLogRowToDomain(
 export function mapStaffMemberRowToDomain(row: StaffMemberRow): StaffMember {
   const registeredDate =
     row.registered_date ||
-    (row.created_at ? row.created_at.slice(0, 10) : new Date().toISOString().slice(0, 10));
+    (row.created_at ? isoTimestampToLocalDate(row.created_at) : getTodayIsoDate());
   return {
     id: row.staff_code,
     dbId: row.id,

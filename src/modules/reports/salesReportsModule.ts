@@ -37,6 +37,13 @@ import {
   formatTimeNow,
   getTodayIsoDate,
 } from "../../utils/formatters";
+import {
+  renderJerseyOrderIcon,
+  renderJerseyPesoIcon,
+  renderPesoPaymentIcon,
+  renderSalesGraphIcon,
+  renderStackedJerseysIcon,
+} from "../../utils/icons";
 import { renderInfoTip } from "../../utils/infoTip";
 import type { ModuleContext } from "../moduleTypes";
 import {
@@ -313,25 +320,31 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
 
       <!-- COMPACT VERIFIED KPI ROW -->
       <div class="kpi-strip compact-kpi-strip">
-        <div class="kpi-box">
-          <span class="kpi-label">Verified Revenue</span>
-          <strong class="kpi-val kpi-green">${formatPeso(rev.totalRevenue, true)}</strong>
-          <span class="kpi-meta">Custom: ${formatPeso(periodTotals.customOrdersRevenue)} &bull; FG: ${formatPeso(periodTotals.stockSalesRevenue)}</span>
+        <div class="kpi-box kpi-box-with-icon">
+          ${renderJerseyPesoIcon("green")}
+          <div class="kpi-box-body">
+            <span class="kpi-label">Verified Revenue</span>
+            <strong class="kpi-val kpi-green">${formatPeso(rev.totalRevenue, true)}</strong>
+            <span class="kpi-meta">Custom: ${formatPeso(periodTotals.customOrdersRevenue)} &bull; FG: ${formatPeso(periodTotals.stockSalesRevenue)}</span>
+          </div>
         </div>
-        <div class="kpi-box">
-          <span class="kpi-label">Transactions</span>
-          <strong class="kpi-val">${rev.totalTransactions}</strong>
-          <span class="kpi-meta">${escapeHtml(
-            categoryFilter === "ALL"
-              ? "All Verified"
-              : categoryFilter === "finished_goods"
-              ? "Finished Goods"
-              : "Custom Orders"
-          )}</span>
+        <div class="kpi-box kpi-box-with-icon">
+          ${renderJerseyOrderIcon("red")}
+          <div class="kpi-box-body">
+            <span class="kpi-label">Transactions</span>
+            <strong class="kpi-val">${rev.totalTransactions}</strong>
+            <span class="kpi-meta">${escapeHtml(
+              categoryFilter === "ALL"
+                ? "All Verified"
+                : categoryFilter === "finished_goods"
+                ? "Finished Goods"
+                : "Custom Orders"
+            )}</span>
+          </div>
         </div>
         <div class="kpi-box kpi-box-interactive">
           <div class="kpi-head-with-select">
-            <span class="kpi-label">Units Sold</span>
+            <span class="kpi-label" style="display:inline-flex;align-items:center;gap:6px;">${renderStackedJerseysIcon("slate", "sm")} Units Sold</span>
             <select id="repUnitsCategorySelect" class="kpi-inline-select" aria-label="Select sales unit category">
               <option value="ALL" ${categoryFilter === "ALL" ? "selected" : ""}>All Units</option>
               <option value="custom_orders" ${categoryFilter === "custom_orders" ? "selected" : ""}>Custom Orders</option>
@@ -341,12 +354,15 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
           <strong class="kpi-val">${rev.totalUnitsSold} pcs</strong>
           <span class="kpi-meta">Custom: ${periodTotals.customOrdersUnits} pcs &bull; Finished Goods: ${periodTotals.stockSalesUnits} pcs</span>
         </div>
-        <div class="kpi-box">
-          <span class="kpi-label">Payment Split</span>
-          <strong class="kpi-val" style="font-size:0.86rem;">
-            Cash ${formatPeso(rev.cashTotal)} &bull; GCash ${formatPeso(rev.gcashTotal)}
-          </strong>
-          <span class="kpi-meta">Bank/Maya: ${formatPeso(rev.bankTotal + rev.mayaTotal)}</span>
+        <div class="kpi-box kpi-box-with-icon">
+          ${renderPesoPaymentIcon("amber")}
+          <div class="kpi-box-body">
+            <span class="kpi-label">Payment Split</span>
+            <strong class="kpi-val" style="font-family:var(--font-body);font-size:0.86rem;line-height:1.35;">
+              Cash ${formatPeso(rev.cashTotal)} &bull; GCash ${formatPeso(rev.gcashTotal)}
+            </strong>
+            <span class="kpi-meta">Bank/Maya: ${formatPeso(rev.bankTotal + rev.mayaTotal)}</span>
+          </div>
         </div>
       </div>
 
@@ -355,6 +371,7 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
         <section class="module-card">
           <div class="module-top">
             <div class="title-with-tip">
+              ${renderSalesGraphIcon("red", "sm")}
               <h2>${periodLabel}</h2>
               ${renderInfoTip("Visual breakdown of verified sales revenue for the selected reporting period.")}
             </div>
@@ -369,6 +386,7 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
         <section class="module-card">
           <div class="module-top">
             <div class="title-with-tip">
+              ${renderSalesGraphIcon("green", "sm")}
               <h2>Overall Sales Trend (${currentYear})</h2>
               ${renderInfoTip("Month-by-month revenue trajectory computed directly from verified transactions.")}
             </div>

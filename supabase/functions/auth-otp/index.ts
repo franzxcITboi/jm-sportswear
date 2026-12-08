@@ -27,9 +27,15 @@ import nodemailer from "nodemailer";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const OTP_PATTERN = /^\d{6}$/;
-const RESEND_COOLDOWN_SECONDS = 30 * 60; // 1800s = 30 minutes
-const DEFAULT_OTP_EXPIRY_MINUTES = 5;
+const MAX_OTP_REQUESTS = 5;
+const OTP_COOLDOWN_SECONDS = 10 * 60; // 600s = 10 minutes after 5th request
 const MAX_CHALLENGE_ATTEMPTS = 5;
+
+function computeProgressiveExpiryMinutes(requestNumber: number): number {
+  if (requestNumber <= 1) return 3;
+  if (requestNumber === 2) return 5;
+  return 8;
+}
 
 const ALLOWED_ORIGINS = new Set<string>([
   "https://jm-maker-sportswear-ph.vercel.app",
@@ -144,13 +150,13 @@ function readSmtpConfig(): SmtpConfig {
     Deno.env.get("SMTP_FROM_NAME") || "JM Maker Sportswear"
   ).trim();
   const parsedExpiry = Number.parseInt(
-    (Deno.env.get("OTP_EXPIRY_MINUTES") || String(DEFAULT_OTP_EXPIRY_MINUTES)).trim(),
+    (Deno.env.get("OTP_EXPIRY_MINUTES") || "3").trim(),
     10
   );
   const expiryMinutes =
     Number.isFinite(parsedExpiry) && parsedExpiry >= 1 && parsedExpiry <= 15
       ? parsedExpiry
-      : DEFAULT_OTP_EXPIRY_MINUTES;
+      : 3;
 
   return {
     configured: Boolean(host && port && username && password && fromEmail),
@@ -382,8 +388,9 @@ Deno.serve(async (req: Request) => {
       host: smtp.host,
       port: smtp.port,
       transport: smtp.secure ? "smtps_tls" : "starttls",
-      expiryMinutes: smtp.expiryMinutes,
-      cooldownSeconds: RESEND_COOLDOWN_SECONDS,
+      progressiveExpiryMinutes: [3, 5, 8],
+      maxOtpRequests: MAX_OTP_REQUESTS,
+      cooldownSeconds: OTP_COOLDOWN_SECONDS,
     });
   }
 
@@ -454,15 +461,27 @@ Deno.serve(async (req: Request) => {
         {
           success: false,
           reason: "cooldown",
+          maxRequestsReached: true,
+          maxRequests: MAX_OTP_REQUESTS,
+          requestCount: MAX_OTP_REQUESTS,
+          requestsRemaining: 0,
           cooldownRemainingSeconds: cooldownRem,
           resendAvailableAt: limits.resendAvailableAt || null,
-          error: `A verification code was already sent. Please wait ${formatDurationCompact(
+          error: `Maximum limit of ${MAX_OTP_REQUESTS} OTP requests reached. Please wait ${formatDurationCompact(
             cooldownRem
-          )} before requesting another code (you can still verify using your existing code if it has not expired).`,
+          )} before requesting another verification code (you can still verify using your latest valid code if it has not expired).`,
         },
         429
       );
     }
+
+    const requestNumber = Math.max(
+      1,
+      Math.min(MAX_OTP_REQUESTS, Number(limits.nextRequestNumber) || 1)
+    );
+    const progressiveExpiryMinutes =
+      Number(limits.nextExpiryMinutes) ||
+      computeProgressiveExpiryMinutes(requestNumber);
 
     // 2. Ensure SMTP credentials are configured on backend
     if (!smtp.configured) {
@@ -510,16 +529,16 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    // 4. Generate CSPRNG 6-digit OTP & store ONLY salted SHA-256 hash (5-min expiry)
+    // 4. Generate CSPRNG 6-digit OTP & store ONLY salted SHA-256 hash (progressive 3m / 5m / 8m expiry)
     const emailHash = await sha256Hex(email);
     const otpCode = generateSecureSixDigitOtp();
     const otpSalt = generateRandomHex(16);
     const otpHash = await sha256Hex(`${otpSalt}:${otpCode}`);
     const expiresAtIso = new Date(
-      Date.now() + smtp.expiryMinutes * 60 * 1000
+      Date.now() + progressiveExpiryMinutes * 60 * 1000
     ).toISOString();
 
-    // Mark any prior unconsumed challenges for this email+purpose as superseded
+    // Mark any prior unconsumed challenges for this email+purpose as superseded (only latest valid OTP works)
     await supabaseAdmin
       .from("auth_email_otp_challenges")
       .update({ delivery_status: "superseded", otp_hash: "" })
@@ -538,6 +557,8 @@ Deno.serve(async (req: Request) => {
         otp_hash: otpHash,
         expires_at: expiresAtIso,
         max_attempts: MAX_CHALLENGE_ATTEMPTS,
+        request_sequence: requestNumber,
+        expiry_minutes: progressiveExpiryMinutes,
         delivery_status: "pending",
       })
       .select("id")
@@ -556,7 +577,7 @@ Deno.serve(async (req: Request) => {
     const mail = buildOtpEmailContent({
       otp: otpCode,
       purpose,
-      expiryMinutes: smtp.expiryMinutes,
+      expiryMinutes: progressiveExpiryMinutes,
       recipientName: foundUser.ownerName,
     });
     const sendRes = await sendSmtpEmail({
@@ -596,7 +617,7 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    // 6. Delivery succeeded -> mark sent & start authoritative 30-min resend cooldown
+    // 6. Delivery succeeded -> mark sent & record progressive request counter (10-min cooldown after 5th)
     await supabaseAdmin
       .from("auth_email_otp_challenges")
       .update({ delivery_status: "sent" })
@@ -610,27 +631,46 @@ Deno.serve(async (req: Request) => {
       }
     );
     const cdObj = (cooldownMeta || {}) as Record<string, unknown>;
+    const recordedReqNum = Number(cdObj.requestNumber) || requestNumber;
+    const requestsRemaining =
+      typeof cdObj.requestsRemaining === "number"
+        ? Number(cdObj.requestsRemaining)
+        : Math.max(0, MAX_OTP_REQUESTS - recordedReqNum);
+    const cooldownSec = Math.max(0, Number(cdObj.cooldownSeconds) || 0);
 
     console.info(
-      "[auth-otp] action=%s status=sent to=%s expiryMin=%d",
+      "[auth-otp] action=%s status=sent to=%s req=%d/%d expiryMin=%d cooldownSec=%d",
       action,
       maskEmail(email),
-      smtp.expiryMinutes
+      recordedReqNum,
+      MAX_OTP_REQUESTS,
+      progressiveExpiryMinutes,
+      cooldownSec
     );
+
+    const noticeText =
+      cooldownSec > 0
+        ? `Verification code #${recordedReqNum} of ${MAX_OTP_REQUESTS} sent to ${maskEmail(
+            email
+          )}. Valid for ${progressiveExpiryMinutes} minutes. Maximum request limit reached — you can request another code after the 10-minute cooldown.`
+        : `Verification code #${recordedReqNum} of ${MAX_OTP_REQUESTS} sent to ${maskEmail(
+            email
+          )}. Enter the code within ${progressiveExpiryMinutes} minutes (${requestsRemaining} request${
+            requestsRemaining === 1 ? "" : "s"
+          } remaining before cooldown).`;
 
     return jsonResponse(req, {
       success: true,
       maskedEmail: maskEmail(email),
       expiresAt: expiresAtIso,
-      expiresInSeconds: smtp.expiryMinutes * 60,
-      cooldownRemainingSeconds:
-        Number(cdObj.cooldownSeconds) || RESEND_COOLDOWN_SECONDS,
+      expiresInSeconds: progressiveExpiryMinutes * 60,
+      expiryMinutes: progressiveExpiryMinutes,
+      requestNumber: recordedReqNum,
+      maxRequests: MAX_OTP_REQUESTS,
+      requestsRemaining,
+      cooldownRemainingSeconds: cooldownSec,
       resendAvailableAt: (cdObj.resendAvailableAt as string) || null,
-      notice: `Six-digit verification code sent to ${maskEmail(
-        email
-      )}. Enter the code within ${
-        smtp.expiryMinutes
-      } minutes (next resend available in 30 minutes).`,
+      notice: noticeText,
     });
   }
 
@@ -691,7 +731,7 @@ Deno.serve(async (req: Request) => {
     const { data: challenge, error: fetchErr } = await supabaseAdmin
       .from("auth_email_otp_challenges")
       .select(
-        "id, user_id, otp_salt, otp_hash, expires_at, failed_attempts, max_attempts, consumed_at, delivery_status"
+        "id, user_id, otp_salt, otp_hash, expires_at, failed_attempts, max_attempts, consumed_at, delivery_status, expiry_minutes, request_sequence"
       )
       .eq("email_hash", emailHash)
       .eq("purpose", purpose)
@@ -748,6 +788,7 @@ Deno.serve(async (req: Request) => {
         { p_identifier: email, p_scope: "verify_attempt", p_succeeded: false }
       );
       const fo = (failOut || {}) as Record<string, unknown>;
+      const validMins = Number(challenge.expiry_minutes) || computeProgressiveExpiryMinutes(Number(challenge.request_sequence) || 1);
       return jsonResponse(
         req,
         {
@@ -755,7 +796,7 @@ Deno.serve(async (req: Request) => {
           expired: true,
           locked: Boolean(fo.locked),
           lockedRemainingSeconds: Number(fo.lockedRemainingSeconds) || 0,
-          error: `This verification code has expired (codes are valid for ${smtp.expiryMinutes} minutes). Please request a new code.`,
+          error: `This verification code has expired (Request #${Number(challenge.request_sequence) || 1} codes are valid for ${validMins} minutes). Please request a new code.`,
         },
         400
       );
@@ -1001,24 +1042,33 @@ Deno.serve(async (req: Request) => {
     }
 
     const nowMs = Date.now();
-    if (method.last_sent_at) {
-      const nextAllowedMs =
-        new Date(method.last_sent_at).getTime() + RESEND_COOLDOWN_SECONDS * 1000;
-      if (nowMs < nextAllowedMs) {
-        const waitSec = Math.max(1, Math.ceil((nextAllowedMs - nowMs) / 1000));
-        return jsonResponse(
-          req,
-          {
-            success: false,
-            reason: "cooldown",
-            cooldownRemainingSeconds: waitSec,
-            error: `Please wait ${formatDurationCompact(
-              waitSec
-            )} before requesting another verification code. You can still submit your already-issued code.`,
-          },
-          429
-        );
-      }
+    const targetEmail = String(method.normalized_value || method.contact_value)
+      .trim()
+      .toLowerCase();
+
+    const { data: methodLimitData } = await supabaseAdmin.rpc(
+      "get_auth_limit_status",
+      { p_identifier: targetEmail, p_purpose: "method_verify_otp" }
+    );
+    const methodLimits = (methodLimitData || {}) as Record<string, unknown>;
+    const methodCooldownRem = Math.max(
+      0,
+      Number(methodLimits.cooldownRemainingSeconds) || 0
+    );
+    if (methodCooldownRem > 0) {
+      return jsonResponse(
+        req,
+        {
+          success: false,
+          reason: "cooldown",
+          maxRequestsReached: true,
+          cooldownRemainingSeconds: methodCooldownRem,
+          error: `Maximum limit of ${MAX_OTP_REQUESTS} verification code requests reached. Please wait ${formatDurationCompact(
+            methodCooldownRem
+          )} before requesting another code.`,
+        },
+        429
+      );
     }
 
     if (!smtp.configured) {
@@ -1034,18 +1084,23 @@ Deno.serve(async (req: Request) => {
       );
     }
 
+    const methodReqNum = Math.max(
+      1,
+      Math.min(MAX_OTP_REQUESTS, Number(methodLimits.nextRequestNumber) || 1)
+    );
+    const methodExpiryMin =
+      Number(methodLimits.nextExpiryMinutes) ||
+      computeProgressiveExpiryMinutes(methodReqNum);
+
     // Generate CSPRNG 6-digit code & hash matching confirm_verification_method_challenge RPC:
     // encode(sha256(convert_to(id || ':' || code, 'UTF8')), 'hex')
     const otpCode = generateSecureSixDigitOtp();
     const codeHash = await sha256Hex(`${method.id}:${otpCode}`);
-    const targetEmail = String(method.normalized_value || method.contact_value)
-      .trim()
-      .toLowerCase();
 
     const mail = buildOtpEmailContent({
       otp: otpCode,
       purpose: "method_verify_otp",
-      expiryMinutes: smtp.expiryMinutes,
+      expiryMinutes: methodExpiryMin,
     });
 
     const sendRes = await sendSmtpEmail({
@@ -1077,12 +1132,12 @@ Deno.serve(async (req: Request) => {
 
     const nowIso = new Date(nowMs).toISOString();
     const expiresAtIso = new Date(
-      nowMs + smtp.expiryMinutes * 60 * 1000
+      nowMs + methodExpiryMin * 60 * 1000
     ).toISOString();
     const inSameWindow =
       method.send_window_started_at &&
       nowMs - new Date(method.send_window_started_at).getTime() <
-        15 * 60 * 1000;
+        60 * 60 * 1000;
 
     await supabaseAdmin
       .from("owner_verification_methods")
@@ -1100,9 +1155,22 @@ Deno.serve(async (req: Request) => {
       })
       .eq("id", method.id);
 
+    const { data: methodCd } = await supabaseAdmin.rpc(
+      "record_verification_send_success",
+      { p_identifier: targetEmail, p_purpose: "method_verify_otp" }
+    );
+    const mcdObj = (methodCd || {}) as Record<string, unknown>;
+    const recordedMethodCooldown = Math.max(
+      0,
+      Number(mcdObj.cooldownSeconds) || 0
+    );
+
     console.info(
-      "[auth-otp] action=send_method_otp status=sent to=%s",
-      maskEmail(targetEmail)
+      "[auth-otp] action=send_method_otp status=sent to=%s req=%d/%d expiryMin=%d",
+      maskEmail(targetEmail),
+      methodReqNum,
+      MAX_OTP_REQUESTS,
+      methodExpiryMin
     );
 
     return jsonResponse(req, {
@@ -1111,12 +1179,13 @@ Deno.serve(async (req: Request) => {
       methodType: "email",
       contactValue: method.contact_value,
       expiresAt: expiresAtIso,
-      cooldownSeconds: RESEND_COOLDOWN_SECONDS,
-      notice: `Six-digit verification code sent via SMTP to ${maskEmail(
+      expiryMinutes: methodExpiryMin,
+      requestNumber: methodReqNum,
+      maxRequests: MAX_OTP_REQUESTS,
+      cooldownSeconds: recordedMethodCooldown,
+      notice: `Verification code #${methodReqNum} of ${MAX_OTP_REQUESTS} sent via SMTP to ${maskEmail(
         targetEmail
-      )}. Enter the code within ${
-        smtp.expiryMinutes
-      } minutes to mark this email Verified.`,
+      )}. Enter the code within ${methodExpiryMin} minutes to mark this email Verified.`,
     });
   }
 

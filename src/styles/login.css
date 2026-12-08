@@ -184,13 +184,13 @@ body {
 }
 
 .logo-box h2 {
-  font-family: "Oswald", sans-serif;
-  font-size: 1.6rem;
+  font-family: "Teko", "Oswald", sans-serif;
+  font-size: 2.15rem;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--text-primary);
-  line-height: 1.2;
+  line-height: 1.05;
 }
 
 .logo-box .verse {
@@ -312,7 +312,7 @@ body {
 
 .input-icon-wrapper:focus-within .input-lead-icon,
 .password-wrapper:focus-within .input-lead-icon {
-  color: var(--brand-red);
+  color: #334155;
 }
 
 .input-group .input-icon-wrapper input,
@@ -402,8 +402,23 @@ body {
 
 .input-group input:focus {
   background-color: #ffffff;
-  border-color: var(--brand-red);
-  box-shadow: 0 0 0 3.5px var(--brand-red-glow);
+  border-color: #475569;
+  box-shadow: 0 0 0 3px rgba(71, 85, 105, 0.15);
+}
+
+.input-group input.input-valid {
+  border-color: #16a34a !important;
+  background-color: #f0fdf4;
+}
+
+.input-group input.input-valid:focus {
+  border-color: #16a34a !important;
+  box-shadow: 0 0 0 3.5px rgba(22, 163, 74, 0.18) !important;
+}
+
+.input-group input.input-error {
+  border-color: var(--error-color) !important;
+  background-color: var(--error-bg);
 }
 
 .input-group input[readonly] {

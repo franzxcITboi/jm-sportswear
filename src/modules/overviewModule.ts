@@ -1,9 +1,11 @@
 // ============================================================================
-// JM MAKER SPORTSWEAR — SIMPLIFIED DASHBOARD OVERVIEW MODULE
-// Follows the adviser system diagram strictly:
-//   Top Row (2 balanced panels): [ REVENUE / GRAPH ] | [ CUSTOM ORDER ]
-//   Bottom Row (full width):     [ INVENTORY / FINISHED GOODS MONITORING ]
-// Removed the 4 upper KPI cards, description clutter, and active-order box.
+// JM MAKER SPORTSWEAR — DASHBOARD OVERVIEW MODULE
+// Features:
+//   - Relocated 4 Sales Summary KPI Panels (Transactions, Units Sold,
+//     Verified Sales, Pending Balances) with jersey-themed rounded icons
+//   - Top Row (2 balanced panels): [ REVENUE & SALES GRAPH ] | [ RECENT ORDERS ]
+//     with small jersey thumbnails
+//   - Bottom Row (full width): [ INVENTORY / FINISHED GOODS MONITORING ]
 // ============================================================================
 
 import type { SalesLogbookEntry } from "../types/system.types";
@@ -16,6 +18,14 @@ import {
 import { renderTrendLineChartSvg } from "../utils/charts";
 import { escapeHtml } from "../utils/dom";
 import { formatPeso, formatSizeSummary, formatStageEcommerce } from "../utils/formatters";
+import {
+  renderJerseyOrderIcon,
+  renderJerseyPesoIcon,
+  renderMiniJerseyThumbHtml,
+  renderPesoPaymentIcon,
+  renderSalesGraphIcon,
+  renderStackedJerseysIcon,
+} from "../utils/icons";
 import { renderInfoTip } from "../utils/infoTip";
 import type { ModuleContext } from "./moduleTypes";
 
@@ -129,6 +139,14 @@ export function initOverviewModule(ctx: ModuleContext): { render: () => void } {
     if (!container) return;
 
     const today = new Date();
+    const allTimeSales = computeSalesRevenueBreakdown(
+      ctx.state.salesLogbook || []
+    );
+    const totalPendingBal = (ctx.state.orders || []).reduce((sum, o) => {
+      if (o.stage === "Cancelled") return sum;
+      return sum + getOrderFinancialSummary(o).remainingBalance;
+    }, 0);
+
     const yearlyEntries =
       graphRange === "1Y"
         ? getYearlyVerifiedEntries(today.getFullYear())
@@ -177,8 +195,14 @@ export function initOverviewModule(ctx: ModuleContext): { render: () => void } {
                 : isPartial
                 ? `PARTIALLY PAID (Bal: ${formatPeso(bal)})`
                 : `TO PAY (${formatPeso(bal)})`;
+              const jerseyThumb = renderMiniJerseyThumbHtml({
+                imageUrl: order.jerseyTemplateImage,
+                colorway: order.colorway,
+                label: `${order.sublimationType} (${order.colorway || "Custom"})`,
+              });
               return `
                 <div class="dash-order-row" data-dash-order-id="${escapeHtml(order.id)}">
+                  ${jerseyThumb}
                   <div class="dash-order-main">
                     <div class="dash-order-head">
                       <strong>#${escapeHtml(order.id)} &mdash; ${escapeHtml(order.clientName)}</strong>
@@ -225,10 +249,25 @@ export function initOverviewModule(ctx: ModuleContext): { render: () => void } {
                   : cond === "Low Stock"
                   ? "status-low-warn"
                   : "status-available";
+              const prodThumb = renderMiniJerseyThumbHtml({
+                imageUrl: item.imageUrl,
+                colorway: item.colorInfo,
+                label: item.itemName,
+              });
               return `<tr>
-                <td><strong>${escapeHtml(item.itemName)}</strong><br/><small style="color:var(--text-muted);">${escapeHtml(
-                item.productSubcategory || "Finished Apparel"
-              )}${item.sizeInfo ? ` &bull; ${escapeHtml(item.sizeInfo)}` : ""}</small></td>
+                <td>
+                  <div class="dash-inv-prod-cell">
+                    ${prodThumb}
+                    <div>
+                      <strong>${escapeHtml(item.itemName)}</strong><br/>
+                      <small style="color:var(--text-muted);">${escapeHtml(
+                        item.productSubcategory || "Finished Apparel"
+                      )}${item.sizeInfo ? ` &bull; ${escapeHtml(item.sizeInfo)}` : ""}${
+                        item.colorInfo ? ` &bull; ${escapeHtml(item.colorInfo)}` : ""
+                      }</small>
+                    </div>
+                  </div>
+                </td>
                 <td>${formatPeso(item.unitPrice || 0, true)}</td>
                 <td><strong>${item.qty} pcs</strong></td>
                 <td><span class="status-pill ${cls}">${cond}</span></td>
@@ -238,12 +277,52 @@ export function initOverviewModule(ctx: ModuleContext): { render: () => void } {
         : `<tr><td colspan="4" style="text-align:center;color:var(--text-muted);padding:16px;">No finished goods stocked yet. Click <strong>Restock Products</strong> to add inventory.</td></tr>`;
 
     container.innerHTML = `
-      <!-- ADVISER DIAGRAM TOP ROW: REVENUE/GRAPH + CUSTOM ORDER -->
+      <!-- RELOCATED SALES SUMMARY KPI PANELS (FROM SALES HISTORY) -->
+      <div class="kpi-strip dash-kpi-strip" aria-label="Sales and Order Summary">
+        <div class="kpi-box kpi-box-with-icon">
+          ${renderJerseyOrderIcon("red")}
+          <div class="kpi-box-body">
+            <span class="kpi-label">Transactions</span>
+            <strong class="kpi-val">${allTimeSales.totalTransactions}</strong>
+            <span class="kpi-meta">${ctx.state.orders.length} total order${ctx.state.orders.length === 1 ? "" : "s"}</span>
+          </div>
+        </div>
+        <div class="kpi-box kpi-box-with-icon">
+          ${renderStackedJerseysIcon("slate")}
+          <div class="kpi-box-body">
+            <span class="kpi-label">Units Sold</span>
+            <strong class="kpi-val">${allTimeSales.totalUnitsSold} pcs</strong>
+            <span class="kpi-meta">Verified jersey &amp; apparel qty</span>
+          </div>
+        </div>
+        <div class="kpi-box kpi-box-with-icon">
+          ${renderJerseyPesoIcon("green")}
+          <div class="kpi-box-body">
+            <span class="kpi-label">Verified Sales</span>
+            <strong class="kpi-val kpi-green">${formatPeso(allTimeSales.totalRevenue, true)}</strong>
+            <span class="kpi-meta">Total collected revenue</span>
+          </div>
+        </div>
+        <div class="kpi-box kpi-box-with-icon">
+          ${renderPesoPaymentIcon(totalPendingBal > 0 ? "amber" : "green")}
+          <div class="kpi-box-body">
+            <span class="kpi-label">Pending Balances</span>
+            <strong class="kpi-val ${totalPendingBal > 0 ? "kpi-red" : "kpi-green"}">${formatPeso(
+      totalPendingBal,
+      true
+    )}</strong>
+            <span class="kpi-meta">Unpaid active order balance</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- DASHBOARD MAIN ROW: REVENUE/GRAPH + RECENT ORDERS -->
       <div class="dash-diagram-top">
         <!-- LEFT PANEL: REVENUE / GRAPH -->
         <section class="module-card dash-panel">
           <div class="module-top">
             <div class="title-with-tip">
+              ${renderSalesGraphIcon("red", "sm")}
               <h2>Revenue &amp; Sales Graph</h2>
               ${renderInfoTip("Verified sales revenue from recorded custom order payments and transactions.")}
             </div>
@@ -290,11 +369,12 @@ export function initOverviewModule(ctx: ModuleContext): { render: () => void } {
           </div>
         </section>
 
-        <!-- RIGHT PANEL: CUSTOM ORDER -->
+        <!-- RIGHT PANEL: RECENT ORDERS -->
         <section class="module-card dash-panel">
           <div class="module-top">
             <div class="title-with-tip">
-              <h2>Custom Orders (${activeOrders.length} Active)</h2>
+              ${renderJerseyOrderIcon("red", "sm")}
+              <h2>Recent Orders (${activeOrders.length} Active)</h2>
               ${renderInfoTip("Quick overview of ongoing jersey orders, payment status (PAID / TO PAY), and workflow stage.")}
             </div>
             <button type="button" id="dashNewOrderTopBtn" class="btn btn-red btn-sm">+ New Order</button>
@@ -314,10 +394,11 @@ export function initOverviewModule(ctx: ModuleContext): { render: () => void } {
         </section>
       </div>
 
-      <!-- ADVISER DIAGRAM BOTTOM ROW: INVENTORY / FINISHED GOODS MONITORING -->
+      <!-- DASHBOARD BOTTOM ROW: INVENTORY / FINISHED GOODS MONITORING -->
       <section class="module-card">
         <div class="module-top">
           <div class="title-with-tip">
+            ${renderStackedJerseysIcon("slate", "sm")}
             <h2>Inventory &amp; Finished Goods Monitoring</h2>
             ${renderInfoTip("Real-time finished apparel stock counts and completed custom sets awaiting pickup.")}
           </div>

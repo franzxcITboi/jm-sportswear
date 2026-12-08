@@ -9,6 +9,17 @@
 //     staging, and stock movement history
 // ============================================================================
 
+import {
+  addCustomMultiValues,
+  formatMultiValues,
+  parseMultiValues,
+  PREDEFINED_JERSEY_COLORS,
+  PREDEFINED_PRODUCT_SPECS,
+  removeMultiValue,
+  renderMultiSelectPickerHtml,
+  renderMultiValueBadgesHtml,
+  toggleMultiValue,
+} from "../components/multiSelectPicker";
 import { isSupabaseConfigured } from "../lib/supabaseClient";
 import { isUuid } from "../services/supabaseMappers";
 import { recordWalkInStockSaleInSupabase } from "../services/supabaseRepository";
@@ -26,6 +37,11 @@ import {
   restoreInputFocus,
 } from "../utils/dom";
 import { formatPeso } from "../utils/formatters";
+import {
+  renderMiniJerseyThumbHtml,
+  renderSearchBoxHtml,
+  renderStackedJerseysIcon,
+} from "../utils/icons";
 import { renderInfoTip } from "../utils/infoTip";
 import { compressImageFile } from "../utils/imageCompressor";
 import { logError } from "../utils/logger";
@@ -51,6 +67,17 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
   let modalOpen = false;
   let modalMode: ModalMode = "new";
   let targetItemId = "";
+  let modalDraft = {
+    name: "",
+    category: "Stock Jersey",
+    sizeInfo: "",
+    colorInfo: "",
+    specs: "",
+    qty: "",
+    price: "",
+    threshold: "10",
+  };
+  const modalTouched = new Set<string>();
   let stagedImage: string | undefined;
   let stagedImageName: string | undefined;
   let pendingPhotoItemId: string | null = null;
@@ -94,6 +121,8 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
         !q ||
         item.itemName.toLowerCase().includes(q) ||
         (item.productSubcategory || "").toLowerCase().includes(q) ||
+        (item.colorInfo || "").toLowerCase().includes(q) ||
+        (item.sizeInfo || "").toLowerCase().includes(q) ||
         (item.description || "").toLowerCase().includes(q) ||
         cond.toLowerCase().includes(q);
       return matchesStatus && matchesSearch;
@@ -118,8 +147,11 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
                 ? `<div class="product-thumb-wrap" data-preview-src="${escapeHtml(item.imageUrl)}" data-preview-title="${escapeHtml(item.itemName)}" title="View photo">
                     <img src="${escapeHtml(item.imageUrl)}" alt="${escapeHtml(item.itemName)}" />
                   </div>`
-                : `<div class="product-thumb-wrap" data-upload-photo-id="${escapeHtml(item.id)}" title="Upload photo">
-                    <span class="product-thumb-placeholder" aria-hidden="true">+</span>
+                : `<div class="product-thumb-wrap" data-upload-photo-id="${escapeHtml(item.id)}" title="Click to upload product photo">
+                    ${renderMiniJerseyThumbHtml({
+                      colorway: item.colorInfo,
+                      label: item.itemName,
+                    })}
                   </div>`;
 
               return `<tr>
@@ -128,14 +160,22 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
                     ${thumbHtml}
                     <div>
                       <strong>${escapeHtml(item.itemName)}</strong>
-                      <div style="font-size:0.74rem;color:var(--text-muted);">
-                        ${escapeHtml(item.productSubcategory || "Stock Jersey")} &bull; ${escapeHtml(
+                      <div style="font-size:0.74rem;color:var(--text-muted);margin-top:2px;">
+                        ${escapeHtml(item.productSubcategory || "Stock Jersey")} &bull; Sizes: ${escapeHtml(
                 item.sizeInfo || "Assorted"
-              )} &bull; ${escapeHtml(item.colorInfo || "Standard")}
+              )}
+                      </div>
+                      <div style="margin-top:4px;display:flex;flex-wrap:wrap;align-items:center;gap:5px;">
+                        ${renderMultiValueBadgesHtml(item.colorInfo, /[/,|•]+/, true, "Standard")}
                       </div>
                       ${
                         item.description
-                          ? `<div style="font-size:0.72rem;color:var(--text-secondary);">${escapeHtml(item.description)}</div>`
+                          ? `<div style="margin-top:4px;">${renderMultiValueBadgesHtml(
+                              item.description,
+                              /[,|•]+/,
+                              false,
+                              ""
+                            )}</div>`
                           : ""
                       }
                     </div>
@@ -276,52 +316,87 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
                 : ""
             }
 
+            ${(() => {
+              const nameValid = modalDraft.name.trim().length >= 2;
+              const nameErr =
+                modalTouched.has("name") && !nameValid
+                  ? "Product name is required (at least 2 characters)."
+                  : "";
+              const qtyNum = Number(modalDraft.qty);
+              const qtyValid =
+                modalDraft.qty.trim() !== "" &&
+                Number.isFinite(qtyNum) &&
+                (modalMode === "edit" ? qtyNum >= 0 : qtyNum >= 1);
+              const qtyErr =
+                modalTouched.has("qty") && !qtyValid
+                  ? modalMode === "edit"
+                    ? "Enter a stock quantity of 0 or more."
+                    : "Enter at least 1 piece to stock."
+                  : "";
+              const priceNum = Number(modalDraft.price);
+              const priceValid =
+                modalDraft.price.trim() !== "" &&
+                Number.isFinite(priceNum) &&
+                priceNum > 0;
+              const priceErr =
+                modalTouched.has("price") && !priceValid
+                  ? "Enter a unit price greater than \u20B10."
+                  : "";
+              const sizeValid = modalDraft.sizeInfo.trim().length >= 1;
+              return `
             <div class="form-grid-2">
               <div class="field">
                 <label for="invModalName">Product Name *</label>
                 <input type="text" id="invModalName" value="${escapeHtml(
-                  activeModalItem ? activeModalItem.itemName : ""
-                )}" placeholder="e.g., Pro Sublimation Basketball Jersey" ${
-      modalMode === "restock" ? "readonly" : ""
-    } required />
+                  modalDraft.name
+                )}" placeholder="e.g., Pro Sublimation Basketball Jersey" class="${
+                  nameErr ? "input-error" : nameValid ? "input-valid" : ""
+                }" ${modalMode === "restock" ? "readonly" : ""} required />
+                <span id="invModalNameError" class="field-error-text">${escapeHtml(nameErr)}</span>
               </div>
               <div class="field">
                 <label for="invModalCategory">Product Category *</label>
-                <select id="invModalCategory">
+                <select id="invModalCategory" class="input-valid">
                   ${FINISHED_GOODS_CATEGORIES.map(
                     (cat) =>
                       `<option value="${cat}" ${
-                        (activeModalItem?.productSubcategory || "Stock Jersey") ===
-                        cat
-                          ? "selected"
-                          : ""
+                        modalDraft.category === cat ? "selected" : ""
                       }>${cat}</option>`
                   ).join("")}
                 </select>
               </div>
             </div>
 
-            <div class="form-grid-2">
-              <div class="field">
-                <label for="invModalSize">Size Specifications</label>
-                <input type="text" id="invModalSize" value="${escapeHtml(
-                  activeModalItem?.sizeInfo || ""
-                )}" placeholder="e.g., S, M, L, XL" />
-              </div>
-              <div class="field">
-                <label for="invModalColor">Color / Colorway</label>
-                <input type="text" id="invModalColor" value="${escapeHtml(
-                  activeModalItem?.colorInfo || ""
-                )}" placeholder="e.g., Red / Black" />
-              </div>
+            <div class="field">
+              <label for="invModalSize">Size Specifications</label>
+              <input type="text" id="invModalSize" value="${escapeHtml(
+                modalDraft.sizeInfo
+              )}" placeholder="e.g., XS, S, M, L, XL, XXL" class="${
+                sizeValid ? "input-valid" : ""
+              }" />
             </div>
 
-            <div class="field">
-              <label for="invModalSpecs">Product Specifications / Details</label>
-              <input type="text" id="invModalSpecs" value="${escapeHtml(
-                activeModalItem?.description || ""
-              )}" placeholder="e.g., Breathable drifit mesh, full sublimation" />
-            </div>
+            ${renderMultiSelectPickerHtml({
+              pickerKey: "inv-colors",
+              label: "Color / Colorway",
+              predefinedOptions: PREDEFINED_JERSEY_COLORS,
+              selectedValues: parseMultiValues(modalDraft.colorInfo, /[/,|•]+/),
+              customPlaceholder: "Add custom color (e.g., Crimson, Sky Blue)...",
+              customInputId: "invCustomColorInput",
+              showColorSwatches: true,
+              emptyHint: "Select multiple product colors or add custom colors.",
+            })}
+
+            ${renderMultiSelectPickerHtml({
+              pickerKey: "inv-specs",
+              label: "Product Specifications / Details",
+              predefinedOptions: PREDEFINED_PRODUCT_SPECS,
+              selectedValues: parseMultiValues(modalDraft.specs, /[,|•]+/),
+              customPlaceholder: "Add custom specification (e.g., 220gsm Interlock)...",
+              customInputId: "invCustomSpecInput",
+              showColorSwatches: false,
+              emptyHint: "Select predefined fabric & print details or add custom specs.",
+            })}
 
             <div class="form-grid-3">
               <div class="field">
@@ -332,23 +407,28 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
                 }</label>
                 <input type="number" id="invModalQty" min="${
                   modalMode === "edit" ? "0" : "1"
-                }" value="${
-      modalMode === "edit" ? activeModalItem?.qty ?? 0 : ""
-    }" placeholder="e.g., 20" required />
+                }" value="${escapeHtml(modalDraft.qty)}" placeholder="e.g., 20" class="${
+                  qtyErr ? "input-error" : qtyValid ? "input-valid" : ""
+                }" required />
+                <span id="invModalQtyError" class="field-error-text">${escapeHtml(qtyErr)}</span>
               </div>
               <div class="field">
                 <label for="invModalPrice">Unit Price (\u20B1) *</label>
-                <input type="number" id="invModalPrice" min="1" step="0.01" value="${
-                  activeModalItem?.unitPrice || ""
-                }" placeholder="e.g., 350" required />
+                <input type="number" id="invModalPrice" min="1" step="0.01" value="${escapeHtml(
+                  modalDraft.price
+                )}" placeholder="e.g., 350" class="${
+                  priceErr ? "input-error" : priceValid ? "input-valid" : ""
+                }" required />
+                <span id="invModalPriceError" class="field-error-text">${escapeHtml(priceErr)}</span>
               </div>
               <div class="field">
                 <label for="invModalThreshold">Low-Stock Alert</label>
-                <input type="number" id="invModalThreshold" min="1" value="${
-                  activeModalItem?.lowStockThreshold ?? 10
-                }" />
+                <input type="number" id="invModalThreshold" min="1" value="${escapeHtml(
+                  modalDraft.threshold
+                )}" class="${Number(modalDraft.threshold) >= 1 ? "input-valid" : ""}" />
               </div>
-            </div>
+            </div>`;
+            })()}
 
             <div class="upload-box" style="margin-top:4px;">
               <input type="file" id="invModalImageInput" accept="image/jpeg,image/png,image/webp,image/*" hidden />
@@ -393,17 +473,17 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
       <section class="module-card">
         <div class="module-top">
           <div class="title-with-tip">
+            ${renderStackedJerseysIcon("slate", "sm")}
             <h2>Finished Goods Inventory</h2>
             ${renderInfoTip("Manage ready-to-sell sportswear inventory. Click Restock Products to add new items or replenish existing stock.")}
           </div>
           <div class="toolbar-group">
-            <input
-              type="search"
-              id="invSearchInput"
-              class="toolbar-input"
-              placeholder="Search products..."
-              value="${escapeHtml(searchQuery)}"
-            />
+            ${renderSearchBoxHtml({
+              id: "invSearchInput",
+              value: searchQuery,
+              placeholder: "Search products, color, or specs...",
+              extraClass: "search-box-wide",
+            })}
             <button type="button" id="openRecordFgSaleBtn" class="btn btn-light btn-sm" ${
               blankItems.filter((i) => i.qty > 0).length === 0 ? "disabled" : ""
             }>
@@ -632,12 +712,41 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
     render();
   }
 
+  function hydrateModalDraftFromItem(mode: ModalMode, item?: InventoryItem): void {
+    modalTouched.clear();
+    if (mode === "new" || !item) {
+      modalDraft = {
+        name: "",
+        category: "Stock Jersey",
+        sizeInfo: "",
+        colorInfo: "",
+        specs: "",
+        qty: "",
+        price: "",
+        threshold: "10",
+      };
+      return;
+    }
+    modalDraft = {
+      name: item.itemName || "",
+      category: item.productSubcategory || "Stock Jersey",
+      sizeInfo: item.sizeInfo || "",
+      colorInfo: item.colorInfo || "",
+      specs: item.description || "",
+      qty: mode === "edit" ? String(item.qty ?? 0) : "",
+      price: item.unitPrice ? String(item.unitPrice) : "",
+      threshold: String(item.lowStockThreshold ?? 10),
+    };
+  }
+
   function openModal(mode: ModalMode, itemId = ""): void {
     modalMode = mode;
     const stockItems = ctx.state.inventory.filter(
       (i) => i.category === "Stock Apparel"
     );
     targetItemId = itemId || stockItems[0]?.id || "";
+    const targetItem = stockItems.find((i) => i.id === targetItemId);
+    hydrateModalDraftFromItem(mode, targetItem);
     stagedImage = undefined;
     stagedImageName = undefined;
     modalOpen = true;
@@ -646,9 +755,36 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
 
   function closeModal(): void {
     modalOpen = false;
+    modalTouched.clear();
     stagedImage = undefined;
     stagedImageName = undefined;
     render();
+  }
+
+  function addCustomEntryForInvPicker(pickerKey: string, raw: string): void {
+    if (pickerKey === "inv-colors") {
+      const cur = parseMultiValues(modalDraft.colorInfo, /[/,|•]+/);
+      const { next, addedCount } = addCustomMultiValues(cur, raw, /[/,|]+/);
+      if (addedCount === 0) {
+        ctx.showToast("Enter a custom color name (not already selected).");
+        return;
+      }
+      modalDraft.colorInfo = formatMultiValues(next, " / ");
+      render();
+      document.getElementById("invCustomColorInput")?.focus();
+      return;
+    }
+    if (pickerKey === "inv-specs") {
+      const cur = parseMultiValues(modalDraft.specs, /[,|•]+/);
+      const { next, addedCount } = addCustomMultiValues(cur, raw, /[,|]+/);
+      if (addedCount === 0) {
+        ctx.showToast("Enter a custom specification (not already selected).");
+        return;
+      }
+      modalDraft.specs = formatMultiValues(next, ", ");
+      render();
+      document.getElementById("invCustomSpecInput")?.focus();
+    }
   }
 
   // ---------------- Delegated Events ----------------
@@ -658,6 +794,55 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
       searchQuery = target.value;
       render();
       restoreInputFocus("invSearchInput");
+    } else if (target.id === "invModalName") {
+      modalDraft.name = target.value;
+      const valid = target.value.trim().length >= 2;
+      target.classList.toggle("input-valid", valid);
+      target.classList.toggle("input-error", modalTouched.has("name") && !valid);
+      const errEl = document.getElementById("invModalNameError");
+      if (errEl) {
+        errEl.textContent =
+          modalTouched.has("name") && !valid
+            ? "Product name is required (at least 2 characters)."
+            : "";
+      }
+    } else if (target.id === "invModalSize") {
+      modalDraft.sizeInfo = target.value;
+      target.classList.toggle("input-valid", target.value.trim().length >= 1);
+    } else if (target.id === "invModalQty") {
+      modalDraft.qty = target.value;
+      const n = Number(target.value);
+      const valid =
+        target.value.trim() !== "" &&
+        Number.isFinite(n) &&
+        (modalMode === "edit" ? n >= 0 : n >= 1);
+      target.classList.toggle("input-valid", valid);
+      target.classList.toggle("input-error", modalTouched.has("qty") && !valid);
+      const errEl = document.getElementById("invModalQtyError");
+      if (errEl) {
+        errEl.textContent =
+          modalTouched.has("qty") && !valid
+            ? modalMode === "edit"
+              ? "Enter a stock quantity of 0 or more."
+              : "Enter at least 1 piece to stock."
+            : "";
+      }
+    } else if (target.id === "invModalPrice") {
+      modalDraft.price = target.value;
+      const n = Number(target.value);
+      const valid = target.value.trim() !== "" && Number.isFinite(n) && n > 0;
+      target.classList.toggle("input-valid", valid);
+      target.classList.toggle("input-error", modalTouched.has("price") && !valid);
+      const errEl = document.getElementById("invModalPriceError");
+      if (errEl) {
+        errEl.textContent =
+          modalTouched.has("price") && !valid
+            ? "Enter a unit price greater than \u20B10."
+            : "";
+      }
+    } else if (target.id === "invModalThreshold") {
+      modalDraft.threshold = target.value;
+      target.classList.toggle("input-valid", Number(target.value) >= 1);
     } else if (target.id === "invSaleBuyerInput") {
       saleBuyerName = target.value;
     } else if (target.id === "invSaleRefInput") {
@@ -677,14 +862,75 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
     }
   });
 
+  container?.addEventListener("focusout", (e) => {
+    const target = e.target as HTMLInputElement;
+    if (target.id === "invModalName") {
+      modalTouched.add("name");
+      const valid = target.value.trim().length >= 2;
+      target.classList.toggle("input-valid", valid);
+      target.classList.toggle("input-error", !valid);
+      const errEl = document.getElementById("invModalNameError");
+      if (errEl) {
+        errEl.textContent = valid
+          ? ""
+          : "Product name is required (at least 2 characters).";
+      }
+    } else if (target.id === "invModalQty") {
+      modalTouched.add("qty");
+      const n = Number(target.value);
+      const valid =
+        target.value.trim() !== "" &&
+        Number.isFinite(n) &&
+        (modalMode === "edit" ? n >= 0 : n >= 1);
+      target.classList.toggle("input-valid", valid);
+      target.classList.toggle("input-error", !valid);
+      const errEl = document.getElementById("invModalQtyError");
+      if (errEl) {
+        errEl.textContent = valid
+          ? ""
+          : modalMode === "edit"
+          ? "Enter a stock quantity of 0 or more."
+          : "Enter at least 1 piece to stock.";
+      }
+    } else if (target.id === "invModalPrice") {
+      modalTouched.add("price");
+      const n = Number(target.value);
+      const valid = target.value.trim() !== "" && Number.isFinite(n) && n > 0;
+      target.classList.toggle("input-valid", valid);
+      target.classList.toggle("input-error", !valid);
+      const errEl = document.getElementById("invModalPriceError");
+      if (errEl) {
+        errEl.textContent = valid
+          ? ""
+          : "Enter a unit price greater than \u20B10.";
+      }
+    }
+  });
+
+  container?.addEventListener("keydown", (e) => {
+    const target = e.target as HTMLInputElement;
+    const pickerKey = target.getAttribute?.("data-ms-custom-input");
+    if (pickerKey && e.key === "Enter") {
+      e.preventDefault();
+      addCustomEntryForInvPicker(pickerKey, target.value);
+    }
+  });
+
   container?.addEventListener("change", async (e) => {
     const target = e.target as HTMLInputElement | HTMLSelectElement;
 
     if (target.id === "invExistingSelect") {
       targetItemId = target.value;
+      const found = ctx.state.inventory.find((i) => i.id === targetItemId);
+      hydrateModalDraftFromItem("restock", found);
       stagedImage = undefined;
       stagedImageName = undefined;
       render();
+      return;
+    }
+
+    if (target.id === "invModalCategory") {
+      modalDraft.category = target.value;
       return;
     }
 
@@ -736,6 +982,66 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
     const target = e.target as HTMLElement;
 
     if (handleImagePreviewClick(target, ctx.openImagePreview, "Product Photo")) {
+      return;
+    }
+
+    const msToggle = target.closest<HTMLElement>("[data-ms-toggle]");
+    if (msToggle) {
+      const key = msToggle.getAttribute("data-ms-toggle") || "";
+      const val = msToggle.getAttribute("data-ms-value") || "";
+      if (key === "inv-colors") {
+        const next = toggleMultiValue(
+          parseMultiValues(modalDraft.colorInfo, /[/,|•]+/),
+          val
+        );
+        modalDraft.colorInfo = formatMultiValues(next, " / ");
+        render();
+        return;
+      }
+      if (key === "inv-specs") {
+        const next = toggleMultiValue(
+          parseMultiValues(modalDraft.specs, /[,|•]+/),
+          val
+        );
+        modalDraft.specs = formatMultiValues(next, ", ");
+        render();
+        return;
+      }
+    }
+
+    const msRemove = target.closest<HTMLElement>("[data-ms-remove]");
+    if (msRemove) {
+      const key = msRemove.getAttribute("data-ms-remove") || "";
+      const val = msRemove.getAttribute("data-ms-value") || "";
+      if (key === "inv-colors") {
+        const next = removeMultiValue(
+          parseMultiValues(modalDraft.colorInfo, /[/,|•]+/),
+          val
+        );
+        modalDraft.colorInfo = formatMultiValues(next, " / ");
+        render();
+        return;
+      }
+      if (key === "inv-specs") {
+        const next = removeMultiValue(
+          parseMultiValues(modalDraft.specs, /[,|•]+/),
+          val
+        );
+        modalDraft.specs = formatMultiValues(next, ", ");
+        render();
+        return;
+      }
+    }
+
+    const msAdd = target.closest<HTMLElement>("[data-ms-add]");
+    if (msAdd) {
+      const key = msAdd.getAttribute("data-ms-add") || "";
+      const inputEl = container.querySelector<HTMLInputElement>(
+        `[data-ms-custom-input="${key}"]`
+      );
+      if (inputEl) {
+        addCustomEntryForInvPicker(key, inputEl.value);
+      }
       return;
     }
 
@@ -1035,49 +1341,85 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
     e.preventDefault();
     if (isSubmittingRestock) return;
 
-    const name = (
-      document.getElementById("invModalName") as HTMLInputElement | null
+    modalTouched.add("name");
+    modalTouched.add("qty");
+    modalTouched.add("price");
+
+    // Capture any un-clicked custom text left in custom color / spec inputs before saving
+    const pendingColor = (
+      document.getElementById("invCustomColorInput") as HTMLInputElement | null
     )?.value.trim();
+    if (pendingColor) {
+      const { next } = addCustomMultiValues(
+        parseMultiValues(modalDraft.colorInfo, /[/,|•]+/),
+        pendingColor,
+        /[/,|]+/
+      );
+      modalDraft.colorInfo = formatMultiValues(next, " / ");
+    }
+    const pendingSpec = (
+      document.getElementById("invCustomSpecInput") as HTMLInputElement | null
+    )?.value.trim();
+    if (pendingSpec) {
+      const { next } = addCustomMultiValues(
+        parseMultiValues(modalDraft.specs, /[,|•]+/),
+        pendingSpec,
+        /[,|]+/
+      );
+      modalDraft.specs = formatMultiValues(next, ", ");
+    }
+
+    const name = (
+      (document.getElementById("invModalName") as HTMLInputElement | null)?.value ??
+      modalDraft.name
+    ).trim();
     const category =
-      (
-        document.getElementById("invModalCategory") as HTMLSelectElement | null
-      )?.value || "Stock Jersey";
+      (document.getElementById("invModalCategory") as HTMLSelectElement | null)
+        ?.value || modalDraft.category || "Stock Jersey";
     const sizeInfo =
-      (document.getElementById("invModalSize") as HTMLInputElement | null)?.value.trim() ||
-      "Assorted";
-    const colorInfo =
-      (document.getElementById("invModalColor") as HTMLInputElement | null)?.value.trim() ||
-      "Standard";
-    const specs =
-      (document.getElementById("invModalSpecs") as HTMLInputElement | null)?.value.trim() ||
-      "";
+      (
+        (document.getElementById("invModalSize") as HTMLInputElement | null)?.value ??
+        modalDraft.sizeInfo
+      ).trim() || "Assorted";
+    const colorInfo = modalDraft.colorInfo.trim() || "Standard";
+    const specs = modalDraft.specs.trim();
     const qty = Number(
-      (document.getElementById("invModalQty") as HTMLInputElement | null)?.value || "0"
+      (document.getElementById("invModalQty") as HTMLInputElement | null)?.value ||
+        modalDraft.qty ||
+        "0"
     );
     const price = Number(
-      (document.getElementById("invModalPrice") as HTMLInputElement | null)?.value || "0"
+      (document.getElementById("invModalPrice") as HTMLInputElement | null)?.value ||
+        modalDraft.price ||
+        "0"
     );
     const threshold = Math.max(
       1,
       Number(
         (document.getElementById("invModalThreshold") as HTMLInputElement | null)
-          ?.value || "10"
+          ?.value ||
+          modalDraft.threshold ||
+          "10"
       )
     );
 
-    if (!name) {
-      ctx.showToast("Please enter the product name.");
+    if (!name || name.length < 2) {
+      render();
+      ctx.showToast("Please enter the product name (at least 2 characters).");
       return;
     }
-    if (price <= 0) {
+    if (!Number.isFinite(price) || price <= 0) {
+      render();
       ctx.showToast("Please enter a valid unit price greater than \u20B10.");
       return;
     }
     if (modalMode !== "edit" && qty < 1) {
+      render();
       ctx.showToast("Quantity to stock must be at least 1 pc.");
       return;
     }
     if (modalMode === "edit" && qty < 0) {
+      render();
       ctx.showToast("Stock quantity cannot be negative.");
       return;
     }

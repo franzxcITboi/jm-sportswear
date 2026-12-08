@@ -26,6 +26,11 @@ export interface SendEmailOtpResult {
   maskedEmail?: string;
   expiresAt?: string;
   expiresInSeconds?: number;
+  expiryMinutes?: number;
+  requestNumber?: number;
+  maxRequests?: number;
+  requestsRemaining?: number;
+  maxRequestsReached?: boolean;
   cooldownRemainingSeconds?: number;
   resendAvailableAt?: string | null;
   locked?: boolean;
@@ -137,9 +142,18 @@ export async function sendLoginEmailOtp(
     return {
       success: false,
       reason: String(data.reason || ""),
+      maxRequestsReached: Boolean(data.maxRequestsReached),
+      maxRequests: Number(data.maxRequests) || 5,
+      requestsRemaining:
+        typeof data.requestsRemaining === "number"
+          ? Number(data.requestsRemaining)
+          : undefined,
       locked: Boolean(data.locked),
       lockedRemainingSeconds: Number(data.lockedRemainingSeconds) || 0,
-      cooldownRemainingSeconds: Number(data.cooldownRemainingSeconds) || 0,
+      cooldownRemainingSeconds: Math.max(
+        0,
+        Number(data.cooldownRemainingSeconds ?? 0)
+      ),
       resendAvailableAt: (data.resendAvailableAt as string | null) || null,
       error: String(
         data.error || "Unable to send six-digit verification code via SMTP."
@@ -151,12 +165,22 @@ export async function sendLoginEmailOtp(
     success: true,
     maskedEmail: String(data.maskedEmail || ""),
     expiresAt: String(data.expiresAt || ""),
-    expiresInSeconds: Number(data.expiresInSeconds) || 300,
-    cooldownRemainingSeconds: Number(data.cooldownRemainingSeconds) || 1800,
+    expiresInSeconds: Number(data.expiresInSeconds) || 180,
+    expiryMinutes: Number(data.expiryMinutes) || 3,
+    requestNumber: Number(data.requestNumber) || 1,
+    maxRequests: Number(data.maxRequests) || 5,
+    requestsRemaining:
+      typeof data.requestsRemaining === "number"
+        ? Number(data.requestsRemaining)
+        : 4,
+    cooldownRemainingSeconds: Math.max(
+      0,
+      Number(data.cooldownRemainingSeconds ?? 0)
+    ),
     resendAvailableAt: (data.resendAvailableAt as string | null) || null,
     notice: String(
       data.notice ||
-        "Six-digit verification code sent to your Gmail. Enter it within 5 minutes."
+        "Six-digit verification code sent to your Gmail."
     ),
   };
 }
@@ -235,9 +259,18 @@ export async function sendRecoveryEmailOtp(
     return {
       success: false,
       reason: String(data.reason || ""),
+      maxRequestsReached: Boolean(data.maxRequestsReached),
+      maxRequests: Number(data.maxRequests) || 5,
+      requestsRemaining:
+        typeof data.requestsRemaining === "number"
+          ? Number(data.requestsRemaining)
+          : undefined,
       locked: Boolean(data.locked),
       lockedRemainingSeconds: Number(data.lockedRemainingSeconds) || 0,
-      cooldownRemainingSeconds: Number(data.cooldownRemainingSeconds) || 0,
+      cooldownRemainingSeconds: Math.max(
+        0,
+        Number(data.cooldownRemainingSeconds ?? 0)
+      ),
       resendAvailableAt: (data.resendAvailableAt as string | null) || null,
       error: String(
         data.error || "Unable to send password reset verification code."
@@ -249,12 +282,22 @@ export async function sendRecoveryEmailOtp(
     success: true,
     maskedEmail: String(data.maskedEmail || ""),
     expiresAt: String(data.expiresAt || ""),
-    expiresInSeconds: Number(data.expiresInSeconds) || 300,
-    cooldownRemainingSeconds: Number(data.cooldownRemainingSeconds) || 1800,
+    expiresInSeconds: Number(data.expiresInSeconds) || 180,
+    expiryMinutes: Number(data.expiryMinutes) || 3,
+    requestNumber: Number(data.requestNumber) || 1,
+    maxRequests: Number(data.maxRequests) || 5,
+    requestsRemaining:
+      typeof data.requestsRemaining === "number"
+        ? Number(data.requestsRemaining)
+        : 4,
+    cooldownRemainingSeconds: Math.max(
+      0,
+      Number(data.cooldownRemainingSeconds ?? 0)
+    ),
     resendAvailableAt: (data.resendAvailableAt as string | null) || null,
     notice: String(
       data.notice ||
-        "Six-digit password reset code sent to your Gmail. Enter it within 5 minutes."
+        "Six-digit password reset code sent to your Gmail."
     ),
   };
 }
@@ -362,10 +405,10 @@ export async function sendVerificationMethodEmailOtp(
     methodId: String(data.methodId || methodId),
     contactValue: String(data.contactValue || ""),
     expiresAt: String(data.expiresAt || ""),
-    cooldownSeconds: Number(data.cooldownSeconds) || 1800,
+    cooldownSeconds: Math.max(0, Number(data.cooldownSeconds ?? 0)),
     notice: String(
       data.notice ||
-        "Six-digit verification code sent via Gmail SMTP. Enter the code within 5 minutes."
+        "Six-digit verification code sent via Gmail SMTP."
     ),
   };
 }

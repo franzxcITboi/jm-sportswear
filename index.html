@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Oswald:wght@600;700&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Oswald:wght@600;700&family=Teko:wght@600;700&display=swap"
       rel="stylesheet"
     />
     <link rel="stylesheet" href="./src/styles/login.css" />
@@ -57,7 +57,7 @@
           <div class="otp-code-section" id="loginOtpCodeSection">
             <div class="label-row" style="margin-bottom: 0.45rem;">
               <label for="loginOtpDigit0">Six-Digit Verification Code</label>
-              <span id="loginOtpExpiryBadge" class="otp-expiry-badge" hidden>Expires in 5m 00s</span>
+              <span id="loginOtpExpiryBadge" class="otp-expiry-badge" hidden>Expires in 3m 00s</span>
             </div>
 
             <div id="loginOtpDigitsGrid" class="otp-digits-grid" role="group" aria-label="Six-digit verification code">
@@ -284,7 +284,7 @@
           <div class="otp-code-section" style="margin-top: 0.25rem;">
             <div class="label-row" style="margin-bottom: 0.4rem;">
               <label for="recOtpDigit0">Enter 6-Digit Reset Code</label>
-              <span id="recOtpExpiryBadge" class="otp-expiry-badge" hidden>Expires in 5m 00s</span>
+              <span id="recOtpExpiryBadge" class="otp-expiry-badge" hidden>Expires in 3m 00s</span>
             </div>
             <div id="recOtpDigitsGrid" class="otp-digits-grid" role="group" aria-label="Six-digit password reset code">
               <input type="text" id="recOtpDigit0" class="otp-digit-input" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="one-time-code" aria-label="Reset Digit 1" />

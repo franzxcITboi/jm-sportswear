@@ -5,6 +5,7 @@
 
 import type { NotificationCategory, PageId } from "../types/system.types";
 import { escapeHtml } from "../utils/dom";
+import { renderNotificationBellIcon } from "../utils/icons";
 import { renderInfoTip } from "../utils/infoTip";
 import type { ModuleContext } from "./moduleTypes";
 
@@ -63,6 +64,7 @@ export function initNotificationsModule(ctx: ModuleContext): {
       <section class="module-card">
         <div class="module-top">
           <div class="title-with-tip">
+            ${renderNotificationBellIcon("red", "sm")}
             <h2>Notifications (${all.length})</h2>
             ${renderInfoTip("Hover or tap the bell icon in the upper-right header anytime for a quick preview.")}
           </div>

@@ -40,6 +40,9 @@
   --card-shadow: 0 1px 3px rgba(0, 0, 0, 0.04), 0 4px 12px rgba(0, 0, 0, 0.02);
   --radius-card: 12px;
   --radius-sm: 8px;
+  --font-display: "Teko", "Oswald", sans-serif;
+  --font-heading: "Oswald", "Inter", sans-serif;
+  --font-body: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
 /* Optional Dark Mode Palette (Neutral Charcoal Black & Crimson Red) */

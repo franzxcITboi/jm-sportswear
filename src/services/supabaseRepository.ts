@@ -6,6 +6,7 @@
 
 import { isSupabaseConfigured, supabase } from "../lib/supabaseClient";
 import { createEmptySystemState } from "../store/systemStore";
+import { getTodayIsoDate } from "../utils/formatters";
 import type {
   AuditLogRow,
   CustomerRow,
@@ -65,16 +66,45 @@ export interface HydratedOwnerBundle {
   state: SystemState;
   profile: OwnerProfileRow | null;
   avatarConfig: OwnerAvatarConfig | null;
+  storeOwnerId: string;
+}
+
+// Shared Store Workspace ID cache (all authorized admin accounts share one canonical workspace)
+let cachedStoreWorkspaceOwnerId: string | null = null;
+let lastLocalSyncCompletedAt = 0;
+let activeLocalSyncCount = 0;
+
+export function clearCachedStoreWorkspaceOwnerId(): void {
+  cachedStoreWorkspaceOwnerId = null;
+}
+
+export async function resolveStoreWorkspaceOwnerId(
+  fallbackOwnerId: string
+): Promise<string> {
+  if (cachedStoreWorkspaceOwnerId) return cachedStoreWorkspaceOwnerId;
+  if (!supabase || !fallbackOwnerId) return fallbackOwnerId;
+  try {
+    const { data, error } = await supabase.rpc("get_store_workspace_owner_id");
+    if (!error && typeof data === "string" && isUuid(data)) {
+      cachedStoreWorkspaceOwnerId = data;
+      return data;
+    }
+  } catch (err) {
+    logWarn("SupabaseRepo", "Falling back to personal ownerId for workspace.", err);
+  }
+  return fallbackOwnerId;
 }
 
 /**
- * Loads the complete authenticated Owner/Manager workspace from Supabase
- * PostgreSQL across all 11 normalized tables in parallel.
+ * Loads the complete shared JM Maker store workspace from Supabase PostgreSQL
+ * while loading personal profile/theme/avatar preferences for `personalOwnerId`.
  */
 export async function fetchFullSystemStateFromSupabase(
-  ownerId: string
+  personalOwnerId: string
 ): Promise<HydratedOwnerBundle | null> {
-  if (!supabase || !ownerId) return null;
+  if (!supabase || !personalOwnerId) return null;
+
+  const storeOwnerId = await resolveStoreWorkspaceOwnerId(personalOwnerId);
 
   const [
     profileRes,
@@ -99,94 +129,93 @@ export async function fetchFullSystemStateFromSupabase(
     supabase
       .from("owner_profiles")
       .select("*")
-      .eq("id", ownerId)
+      .eq("id", personalOwnerId)
       .maybeSingle(),
     supabase
       .from("customers")
       .select("*")
-      .eq("owner_id", ownerId)
+      .eq("owner_id", storeOwnerId)
       .order("created_at", { ascending: false }),
     supabase
       .from("staff_members")
       .select("*")
-      .eq("owner_id", ownerId)
+      .eq("owner_id", storeOwnerId)
       .order("created_at", { ascending: true }),
     supabase
       .from("custom_orders")
       .select("*")
-      .eq("owner_id", ownerId)
+      .eq("owner_id", storeOwnerId)
       .order("created_at", { ascending: false }),
     supabase
       .from("order_size_items")
       .select("*")
-      .eq("owner_id", ownerId),
+      .eq("owner_id", storeOwnerId),
     supabase
       .from("order_fulfillment_checklists")
       .select("*")
-      .eq("owner_id", ownerId),
+      .eq("owner_id", storeOwnerId),
     supabase
       .from("inventory_items")
       .select("*")
-      .eq("owner_id", ownerId)
+      .eq("owner_id", storeOwnerId)
       .order("created_at", { ascending: false }),
     supabase
       .from("inventory_movements")
       .select("*")
-      .eq("owner_id", ownerId)
+      .eq("owner_id", storeOwnerId)
       .order("created_at", { ascending: false })
       .limit(200),
     supabase
       .from("staff_tasks")
       .select("*")
-      .eq("owner_id", ownerId)
+      .eq("owner_id", storeOwnerId)
       .order("created_at", { ascending: false }),
     supabase
       .from("staff_attendance_records")
       .select("*")
-      .eq("owner_id", ownerId)
+      .eq("owner_id", storeOwnerId)
       .order("attendance_date", { ascending: false })
       .limit(500),
     supabase
       .from("staff_overtime_records")
       .select("*")
-      .eq("owner_id", ownerId)
+      .eq("owner_id", storeOwnerId)
       .order("overtime_date", { ascending: false })
       .limit(500),
     supabase
       .from("staff_salary_records")
       .select("*")
-      .eq("owner_id", ownerId)
+      .eq("owner_id", storeOwnerId)
       .order("updated_at", { ascending: false }),
     supabase
       .from("staff_salary_payments")
       .select("*")
-      .eq("owner_id", ownerId)
+      .eq("owner_id", storeOwnerId)
       .order("payment_date", { ascending: false })
       .limit(500),
     supabase
       .from("payment_verification_links")
       .select("*")
-      .eq("owner_id", ownerId)
+      .eq("owner_id", storeOwnerId)
       .order("created_at", { ascending: false }),
     supabase
       .from("payment_proof_submissions")
       .select("*")
-      .eq("owner_id", ownerId)
+      .eq("owner_id", storeOwnerId)
       .order("submitted_at", { ascending: false }),
     supabase
       .from("sales_transactions")
       .select("*")
-      .eq("owner_id", ownerId)
+      .eq("owner_id", storeOwnerId)
       .order("recorded_at", { ascending: false }),
     supabase
       .from("notifications")
       .select("*")
-      .eq("owner_id", ownerId)
+      .eq("owner_id", storeOwnerId)
       .order("created_at", { ascending: false }),
     supabase
       .from("audit_logs")
       .select("*")
-      .eq("owner_id", ownerId)
       .order("created_at", { ascending: false })
       .limit(300),
   ]);
@@ -388,6 +417,7 @@ export async function fetchFullSystemStateFromSupabase(
     state,
     profile,
     avatarConfig: profile ? mapOwnerProfileToAvatarConfig(profile) : null,
+    storeOwnerId,
   };
 }
 
@@ -466,7 +496,27 @@ function parseDisplayDateToIso(display?: string): string | null {
 }
 
 async function syncSystemStateToSupabase(
+  personalOwnerId: string,
+  state: SystemState
+): Promise<void> {
+  if (!supabase || !personalOwnerId) return;
+
+  activeLocalSyncCount += 1;
+  try {
+    const ownerId = await resolveStoreWorkspaceOwnerId(personalOwnerId);
+    const todayIso = getTodayIsoDate();
+
+    await syncSystemStateToSupabaseInner(ownerId, personalOwnerId, todayIso, state);
+  } finally {
+    activeLocalSyncCount = Math.max(0, activeLocalSyncCount - 1);
+    lastLocalSyncCompletedAt = Date.now();
+  }
+}
+
+async function syncSystemStateToSupabaseInner(
   ownerId: string,
+  personalOwnerId: string,
+  todayIso: string,
   state: SystemState
 ): Promise<void> {
   if (!supabase || !ownerId) return;
@@ -517,7 +567,7 @@ async function syncSystemStateToSupabase(
       registered_date:
         s.registeredDate && /^\d{4}-\d{2}-\d{2}$/.test(s.registeredDate)
           ? s.registeredDate
-          : new Date().toISOString().slice(0, 10),
+          : todayIso,
       email: s.email?.trim() ? s.email.trim().toLowerCase() : null,
       contact_number: s.contactNumber || "",
       position_title: s.positionTitle,
@@ -642,7 +692,7 @@ async function syncSystemStateToSupabase(
           period_end: rec.periodEnd || null,
           attribution_month:
             rec.attributionMonth ||
-            (rec.periodEnd ? rec.periodEnd.slice(0, 7) : new Date().toISOString().slice(0, 7)),
+            (rec.periodEnd ? rec.periodEnd.slice(0, 7) : todayIso.slice(0, 7)),
           period_label: rec.periodLabel || "",
           units_worked: Math.max(0.5, Number(rec.unitsWorked) || 1),
           present_days: Math.max(0, Number(rec.presentDays) || 0),
@@ -707,7 +757,7 @@ async function syncSystemStateToSupabase(
           hourly_rate: 100,
           overtime_pay: Math.max(0, Number(ot.overtimePay) || 0),
           approval_status: ot.approvalStatus || "Pending",
-          approved_by_id: ot.approvalStatus === "Approved" ? ownerId : null,
+          approved_by_id: ot.approvalStatus === "Approved" ? personalOwnerId : null,
           approved_at:
             ot.approvalStatus === "Approved"
               ? parseDisplayDateToIso(ot.approvedAt) || new Date().toISOString()
@@ -751,7 +801,7 @@ async function syncSystemStateToSupabase(
           period_label: p.periodLabel || "",
           amount_paid: Math.max(0.01, Number(p.amountPaid) || 0.01),
           remaining_after: Math.max(0, Number(p.remainingAfter) || 0),
-          payment_date: p.paymentDate || new Date().toISOString().slice(0, 10),
+          payment_date: p.paymentDate || todayIso,
           payment_method: p.paymentMethod || "Cash",
           notes: p.notes || "",
           reference_note: p.referenceNote || p.notes || "",
@@ -807,7 +857,7 @@ async function syncSystemStateToSupabase(
         : null,
       jersey_template_url: o.jerseyTemplateImage || null,
       jersey_template_name: o.jerseyTemplateName || null,
-      order_date: o.createdAt || new Date().toISOString().slice(0, 10),
+      order_date: o.createdAt || todayIso,
       fulfilled_at:
         o.stage === "Released"
           ? parseDisplayDateToIso(o.fulfilledAt) || new Date().toISOString()
@@ -1110,7 +1160,7 @@ async function syncSystemStateToSupabase(
           payment_method: sub.paymentMethod,
           reference_number: sub.referenceNumber,
           amount: Math.max(0.01, Number(sub.amount) || 1),
-          payment_date: sub.paymentDate || new Date().toISOString().slice(0, 10),
+          payment_date: sub.paymentDate || todayIso,
           proof_image_url: sub.proofImageDataUrl,
           proof_file_name: sub.proofFileName || "receipt.png",
           proof_mime_type: (sub.proofMimeType as "image/jpeg" | "image/png" | "image/webp") || "image/png",
@@ -1121,7 +1171,7 @@ async function syncSystemStateToSupabase(
           buyer_notes: sub.buyerNotes || "",
           status: sub.status,
           rejection_reason: sub.status === "Rejected" ? sub.rejectionReason || "Rejected by owner" : null,
-          verified_by_id: sub.status !== "Pending Verification" ? ownerId : null,
+          verified_by_id: sub.status !== "Pending Verification" ? personalOwnerId : null,
           verified_by_name: sub.verifiedBy || null,
           verified_at:
             sub.status !== "Pending Verification"
@@ -1176,7 +1226,7 @@ async function syncSystemStateToSupabase(
         log_no: entry.logNo,
         or_number: entry.orNumber,
         order_reference: entry.orderId,
-        transaction_date: entry.isoDate || new Date().toISOString().slice(0, 10),
+        transaction_date: entry.isoDate || todayIso,
         client_name: entry.clientName,
         particulars: entry.particulars,
         qty: Math.max(1, Number(entry.qty) || 1),
@@ -1604,7 +1654,7 @@ export async function recordOrderPaymentInSupabase(params: {
     p_amount: params.amount,
     p_payment_method: params.paymentMethod || "Cash",
     p_reference_number: params.referenceNumber || null,
-    p_payment_date: params.paymentDate || new Date().toISOString().slice(0, 10),
+    p_payment_date: params.paymentDate || getTodayIsoDate(),
     p_remarks: params.remarks || "",
   });
   if (error || !data || typeof data !== "object") {
@@ -1878,7 +1928,7 @@ export async function recordStaffSalaryPaymentInSupabase(params: {
   const { data, error } = await supabase.rpc("record_staff_salary_payment_v2", {
     p_salary_record_id: params.salaryRecordId,
     p_amount: params.amount,
-    p_payment_date: params.paymentDate || new Date().toISOString().slice(0, 10),
+    p_payment_date: params.paymentDate || getTodayIsoDate(),
     p_payment_method: params.paymentMethod || "Cash",
     p_notes: params.notes || "",
     p_idempotency_key: params.idempotencyKey || null,
@@ -2174,13 +2224,21 @@ export async function markOwnerAuthEmailVerifiedInSupabase(
  * immediately across all modules without flooding database reads.
  */
 export function subscribeToRealtimeStoreChanges(
-  ownerId: string,
+  storeOwnerId: string,
   onRemoteUpdate: () => void
 ): () => void {
-  if (!supabase || !ownerId) return () => {};
+  if (!supabase || !storeOwnerId) return () => {};
 
   let realtimeTimer: number | undefined;
   const triggerDebounced = (): void => {
+    // Ignore our own recent write echoes so local typing is never disrupted
+    if (
+      activeLocalSyncCount > 0 ||
+      pendingSyncArgs !== null ||
+      Date.now() - lastLocalSyncCompletedAt < 1400
+    ) {
+      return;
+    }
     if (realtimeTimer !== undefined && typeof window !== "undefined") {
       window.clearTimeout(realtimeTimer);
     }
@@ -2190,63 +2248,42 @@ export function subscribeToRealtimeStoreChanges(
     }
     realtimeTimer = window.setTimeout(() => {
       realtimeTimer = undefined;
+      if (activeLocalSyncCount > 0 || pendingSyncArgs !== null) return;
       onRemoteUpdate();
     }, 450);
   };
 
-  const channel = supabase
-    .channel(`jm-store-${ownerId}`)
-    .on(
+  const sharedTables = [
+    "customers",
+    "custom_orders",
+    "inventory_items",
+    "inventory_movements",
+    "payment_verification_links",
+    "payment_proof_submissions",
+    "sales_transactions",
+    "staff_members",
+    "staff_attendance_records",
+    "staff_overtime_records",
+    "staff_salary_records",
+    "staff_salary_payments",
+    "staff_tasks",
+    "notifications",
+  ];
+
+  let channel = supabase.channel(`jm-store-${storeOwnerId}`);
+  for (const table of sharedTables) {
+    channel = channel.on(
       "postgres_changes",
       {
         event: "*",
         schema: "public",
-        table: "payment_proof_submissions",
-        filter: `owner_id=eq.${ownerId}`,
+        table,
+        filter: `owner_id=eq.${storeOwnerId}`,
       },
       triggerDebounced
-    )
-    .on(
-      "postgres_changes",
-      {
-        event: "*",
-        schema: "public",
-        table: "custom_orders",
-        filter: `owner_id=eq.${ownerId}`,
-      },
-      triggerDebounced
-    )
-    .on(
-      "postgres_changes",
-      {
-        event: "*",
-        schema: "public",
-        table: "sales_transactions",
-        filter: `owner_id=eq.${ownerId}`,
-      },
-      triggerDebounced
-    )
-    .on(
-      "postgres_changes",
-      {
-        event: "*",
-        schema: "public",
-        table: "payment_verification_links",
-        filter: `owner_id=eq.${ownerId}`,
-      },
-      triggerDebounced
-    )
-    .on(
-      "postgres_changes",
-      {
-        event: "INSERT",
-        schema: "public",
-        table: "notifications",
-        filter: `owner_id=eq.${ownerId}`,
-      },
-      triggerDebounced
-    )
-    .subscribe();
+    );
+  }
+  channel.subscribe();
 
   return () => {
     if (realtimeTimer !== undefined && typeof window !== "undefined") {

@@ -27,9 +27,11 @@
 }
 
 .kpi-val {
-  font-size: 1.32rem;
+  font-family: var(--font-display);
+  font-size: 1.82rem;
   font-weight: 700;
-  letter-spacing: -0.02em;
+  letter-spacing: 0.02em;
+  line-height: 1.05;
   color: var(--text-primary);
 }
 
@@ -88,10 +90,12 @@
 }
 
 .module-top h2 {
-  font-size: 0.94rem;
-  font-weight: 700;
+  font-family: var(--font-heading);
+  font-size: 1.04rem;
+  font-weight: 600;
   color: var(--text-primary);
-  letter-spacing: -0.01em;
+  letter-spacing: 0.025em;
+  text-transform: uppercase;
 }
 
 .module-tag {
@@ -492,8 +496,53 @@
 .field select:focus {
   outline: none;
   background: var(--bg-card);
-  border-color: var(--brand-red);
-  box-shadow: 0 0 0 3px rgba(198, 40, 40, 0.12);
+  border-color: #475569;
+  box-shadow: 0 0 0 3px rgba(71, 85, 105, 0.14);
+}
+
+.field input.input-valid,
+.field select.input-valid,
+.size-cell input.input-valid {
+  border-color: #16a34a !important;
+  background-color: rgba(22, 163, 74, 0.04);
+}
+
+.field input.input-valid:focus,
+.field select.input-valid:focus,
+.size-cell input.input-valid:focus {
+  border-color: #16a34a !important;
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.16) !important;
+}
+
+.field input.input-error,
+.field select.input-error,
+.size-cell input.input-error {
+  border-color: #dc2626 !important;
+  background-color: rgba(220, 38, 38, 0.04);
+}
+
+.field input.input-error:focus,
+.field select.input-error:focus,
+.size-cell input.input-error:focus {
+  border-color: #dc2626 !important;
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.16) !important;
+}
+
+.field-error-text {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #dc2626;
+  min-height: 0;
+}
+
+.field-error-text:empty {
+  display: none;
+}
+
+.field-valid-hint {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #16a34a;
 }
 
 .size-matrix-box {
@@ -639,8 +688,10 @@
 }
 
 .preview-modal-head h3 {
-  font-size: 0.92rem;
-  font-weight: 700;
+  font-family: var(--font-heading);
+  font-size: 1rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
   color: var(--text-primary);
 }
 

@@ -47,6 +47,22 @@ export function getTodayIsoDate(): string {
   return `${yyyy}-${mm}-${dd}`;
 }
 
+/**
+ * Converts a database ISO timestamp (UTC or offset) into a local calendar
+ * `YYYY-MM-DD` date string so records never shift by 1 day across timezones.
+ */
+export function isoTimestampToLocalDate(iso?: string | null): string {
+  if (!iso) return getTodayIsoDate();
+  const trimmed = String(iso).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return getTodayIsoDate();
+  const yyyy = parsed.getFullYear();
+  const mm = String(parsed.getMonth() + 1).padStart(2, "0");
+  const dd = String(parsed.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
+
 /** Attempts to parse an ISO date (YYYY-MM-DD) from a formatted logbook date string. */
 export function inferIsoDateFromDisplay(dateTime: string): string {
   if (!dateTime) return getTodayIsoDate();

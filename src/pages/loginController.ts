@@ -18,8 +18,8 @@ import { isSupabaseConfigured, supabase } from "../lib/supabaseClient";
 import {
   fetchAuthLimitStatus,
   formatDurationCompact,
+  MAX_OTP_REQUESTS,
   recordAuthAttemptOutcome,
-  VERIFICATION_RESEND_COOLDOWN_SECONDS,
 } from "../services/authRateLimitService";
 import {
   clearOwnerSession,
@@ -613,7 +613,7 @@ export function initLoginController(
             status.cooldownRemainingSeconds,
             "Send Verification Code",
             otpCooldownNote,
-            "30-minute resend cooldown active — next code available in"
+            `Maximum ${status.maxOtpRequests} OTP requests reached — 10-minute cooldown active. Next code available in`
           );
         } else {
           loginOtpCooldownEmail = "";
@@ -622,6 +622,10 @@ export function initLoginController(
             "Send Verification Code",
             otpCooldownNote
           );
+          if (status.otpRequestCount > 0 && otpCooldownNote) {
+            otpCooldownNote.textContent = `OTP requests used: ${status.otpRequestCount} of ${status.maxOtpRequests} (${status.otpRequestsRemaining} remaining before 10-minute cooldown • Next code valid for ${status.nextExpiryMinutes} minutes).`;
+            otpCooldownNote.hidden = false;
+          }
         }
       }
     }
@@ -634,7 +638,7 @@ export function initLoginController(
           recStatus.cooldownRemainingSeconds,
           "Send 6-Digit Reset Code",
           recoveryCooldownNote,
-          "30-minute resend cooldown active — next reset code available in"
+          `Maximum ${recStatus.maxOtpRequests} reset code requests reached — 10-minute cooldown active. Next code available in`
         );
       } else {
         clearResendCooldown(
@@ -642,6 +646,10 @@ export function initLoginController(
           "Send 6-Digit Reset Code",
           recoveryCooldownNote
         );
+        if (recStatus.otpRequestCount > 0 && recoveryCooldownNote) {
+          recoveryCooldownNote.textContent = `Reset requests used: ${recStatus.otpRequestCount} of ${recStatus.maxOtpRequests} (${recStatus.otpRequestsRemaining} remaining before 10-minute cooldown • Next code valid for ${recStatus.nextExpiryMinutes} minutes).`;
+          recoveryCooldownNote.hidden = false;
+        }
       }
     }
   }
@@ -853,6 +861,11 @@ export function initLoginController(
   otpEmailInput?.addEventListener("input", () => {
     if (otpEmailError) otpEmailError.textContent = "";
     const typed = otpEmailInput.value.trim().toLowerCase();
+    const isValidEmail = EMAIL_PATTERN.test(typed);
+    otpEmailInput.classList.toggle("input-valid", isValidEmail);
+    if (isValidEmail || !typed) {
+      otpEmailInput.classList.remove("input-error");
+    }
     if (loginOtpCooldownEmail && typed !== loginOtpCooldownEmail) {
       loginOtpCooldownEmail = "";
       clearResendCooldown(
@@ -864,20 +877,105 @@ export function initLoginController(
   });
 
   otpEmailInput?.addEventListener("blur", () => {
-    if (otpEmailInput.value.trim()) {
-      void syncPersistedLimitsForEmail(otpEmailInput.value, {
-        checkLockout: true,
-        checkLoginOtpCooldown: true,
-      });
+    const typed = otpEmailInput.value.trim().toLowerCase();
+    if (typed) {
+      const isValidEmail = EMAIL_PATTERN.test(typed);
+      otpEmailInput.classList.toggle("input-valid", isValidEmail);
+      otpEmailInput.classList.toggle("input-error", !isValidEmail);
+      if (isValidEmail) {
+        void syncPersistedLimitsForEmail(typed, {
+          checkLockout: true,
+          checkLoginOtpCooldown: true,
+        });
+      }
+    } else {
+      otpEmailInput.classList.remove("input-valid", "input-error");
     }
   });
 
+  recoveryEmailInput?.addEventListener("input", () => {
+    if (recoveryError) recoveryError.textContent = "";
+    const typed = recoveryEmailInput.value.trim().toLowerCase();
+    const valid = EMAIL_PATTERN.test(typed);
+    recoveryEmailInput.classList.toggle("input-valid", valid);
+    if (valid || !typed) recoveryEmailInput.classList.remove("input-error");
+  });
+
   recoveryEmailInput?.addEventListener("blur", () => {
-    if (recoveryEmailInput.value.trim()) {
-      void syncPersistedLimitsForEmail(recoveryEmailInput.value, {
-        checkRecoveryCooldown: true,
-      });
+    const typed = recoveryEmailInput.value.trim().toLowerCase();
+    if (typed) {
+      const valid = EMAIL_PATTERN.test(typed);
+      recoveryEmailInput.classList.toggle("input-valid", valid);
+      recoveryEmailInput.classList.toggle("input-error", !valid);
+      if (valid) {
+        void syncPersistedLimitsForEmail(typed, {
+          checkRecoveryCooldown: true,
+        });
+      }
+    } else {
+      recoveryEmailInput.classList.remove("input-valid", "input-error");
     }
+  });
+
+  // Live green validation for registration & password fields (no red errors while typing)
+  passwordInput?.addEventListener("input", () => {
+    if (passwordError) passwordError.textContent = "";
+    const valid = passwordInput.value.length >= 6;
+    passwordInput.classList.toggle("input-valid", valid);
+    if (valid || !passwordInput.value) {
+      passwordInput.classList.remove("input-error");
+    }
+  });
+
+  regOwnerNameInput?.addEventListener("input", () => {
+    if (regOwnerNameError) regOwnerNameError.textContent = "";
+    const valid = regOwnerNameInput.value.trim().length >= 2;
+    regOwnerNameInput.classList.toggle("input-valid", valid);
+    if (valid || !regOwnerNameInput.value.trim()) {
+      regOwnerNameInput.classList.remove("input-error");
+    }
+  });
+  regOwnerNameInput?.addEventListener("blur", () => {
+    const val = regOwnerNameInput.value.trim();
+    const valid = val.length >= 2;
+    regOwnerNameInput.classList.toggle("input-valid", valid);
+    regOwnerNameInput.classList.toggle("input-error", val.length > 0 && !valid);
+  });
+
+  regEmailInput?.addEventListener("input", () => {
+    if (regEmailError) regEmailError.textContent = "";
+    const valid = EMAIL_PATTERN.test(regEmailInput.value.trim().toLowerCase());
+    regEmailInput.classList.toggle("input-valid", valid);
+    if (valid || !regEmailInput.value.trim()) {
+      regEmailInput.classList.remove("input-error");
+    }
+  });
+  regEmailInput?.addEventListener("blur", () => {
+    const val = regEmailInput.value.trim().toLowerCase();
+    const valid = EMAIL_PATTERN.test(val);
+    regEmailInput.classList.toggle("input-valid", valid);
+    regEmailInput.classList.toggle("input-error", val.length > 0 && !valid);
+  });
+
+  regConfirmPasswordInput?.addEventListener("input", () => {
+    if (regConfirmPasswordError) regConfirmPasswordError.textContent = "";
+    const pwd = regPasswordInput?.value || "";
+    const confirm = regConfirmPasswordInput.value;
+    const valid = confirm.length >= 8 && confirm === pwd;
+    regConfirmPasswordInput.classList.toggle("input-valid", valid);
+    if (valid || !confirm) {
+      regConfirmPasswordInput.classList.remove("input-error");
+    }
+  });
+  regConfirmPasswordInput?.addEventListener("blur", () => {
+    const pwd = regPasswordInput?.value || "";
+    const confirm = regConfirmPasswordInput.value;
+    const valid = confirm.length >= 8 && confirm === pwd;
+    regConfirmPasswordInput.classList.toggle("input-valid", valid);
+    regConfirmPasswordInput.classList.toggle(
+      "input-error",
+      confirm.length > 0 && !valid
+    );
   });
 
   changeEmailLink?.addEventListener("click", (e) => {
@@ -907,8 +1005,16 @@ export function initLoginController(
   });
 
   regPasswordInput?.addEventListener("input", () => {
-    if (!passwordStrengthBox || !passwordStrengthText) return;
+    if (regPasswordError) regPasswordError.textContent = "";
     const strength = evaluatePasswordStrength(regPasswordInput.value);
+    const strongEnough =
+      regPasswordInput.value.length >= 8 &&
+      (strength.level === "fair" || strength.level === "strong");
+    regPasswordInput.classList.toggle("input-valid", strongEnough);
+    if (strongEnough || !regPasswordInput.value) {
+      regPasswordInput.classList.remove("input-error");
+    }
+    if (!passwordStrengthBox || !passwordStrengthText) return;
     if (strength.level === "empty") {
       passwordStrengthBox.hidden = true;
       passwordStrengthBox.removeAttribute("data-level");
@@ -966,10 +1072,11 @@ export function initLoginController(
           res.cooldownRemainingSeconds,
           "Send Verification Code",
           otpCooldownNote,
-          "30-minute resend cooldown active — next code available in"
+          `Maximum ${res.maxRequests || MAX_OTP_REQUESTS} OTP requests reached — 10-minute cooldown active. Next code available in`
         );
         showStatusMessage(
-          res.error || "Please wait for the 30-minute resend cooldown.",
+          res.error ||
+            `Maximum limit of ${MAX_OTP_REQUESTS} OTP requests reached. Please wait 10 minutes before requesting another code.`,
           "error"
         );
       } else {
@@ -989,23 +1096,44 @@ export function initLoginController(
       enabled: true,
     });
     loginOtpGrid.clear();
+    const expirySecs = res.expiresInSeconds || (res.expiryMinutes || 3) * 60;
     startCodeExpiryBadge(
       loginOtpExpiryBadge,
       res.expiresAt,
-      res.expiresInSeconds || 300,
+      expirySecs,
       false
     );
     loginOtpCooldownEmail = cleanEmail;
-    startResendCooldown(
-      sendLoginOtpBtn,
-      res.cooldownRemainingSeconds || VERIFICATION_RESEND_COOLDOWN_SECONDS,
-      "Send Verification Code",
-      otpCooldownNote,
-      "30-minute resend cooldown active — next code available in"
-    );
+    if (res.cooldownRemainingSeconds && res.cooldownRemainingSeconds > 0) {
+      startResendCooldown(
+        sendLoginOtpBtn,
+        res.cooldownRemainingSeconds,
+        "Send Verification Code",
+        otpCooldownNote,
+        `Maximum ${res.maxRequests || MAX_OTP_REQUESTS} OTP requests reached — 10-minute cooldown active. Next code available in`
+      );
+    } else {
+      clearResendCooldown(
+        sendLoginOtpBtn,
+        "Resend Verification Code",
+        otpCooldownNote
+      );
+      if (otpCooldownNote) {
+        const reqNum = res.requestNumber || 1;
+        const maxReqs = res.maxRequests || MAX_OTP_REQUESTS;
+        const rem = res.requestsRemaining ?? Math.max(0, maxReqs - reqNum);
+        const expMin = res.expiryMinutes || 3;
+        otpCooldownNote.textContent = `Request #${reqNum} of ${maxReqs} sent (valid for ${expMin} min). ${rem} request${
+          rem === 1 ? "" : "s"
+        } remaining before 10-minute cooldown.`;
+        otpCooldownNote.hidden = false;
+      }
+    }
     showStatusMessage(
       res.notice ||
-        `Six-digit verification code sent to ${res.maskedEmail || cleanEmail}. Check Gmail (PC or mobile) and enter it below within 5 minutes.`,
+        `Verification code sent to ${res.maskedEmail || cleanEmail}. Enter it below within ${
+          res.expiryMinutes || 3
+        } minutes.`,
       "success"
     );
     loginOtpGrid.focusFirst();
@@ -1337,32 +1465,53 @@ export function initLoginController(
           res.cooldownRemainingSeconds,
           "Send 6-Digit Reset Code",
           recoveryCooldownNote,
-          "30-minute resend cooldown active — next reset code available in"
+          `Maximum ${res.maxRequests || MAX_OTP_REQUESTS} reset requests reached — 10-minute cooldown active. Next code available in`
         );
       }
       return;
     }
 
     recOtpGrid.clear();
+    const recExpirySecs = res.expiresInSeconds || (res.expiryMinutes || 3) * 60;
     startCodeExpiryBadge(
       recOtpExpiryBadge,
       res.expiresAt,
-      res.expiresInSeconds || 300,
+      recExpirySecs,
       true
     );
     if (recoverySuccess) {
       recoverySuccess.textContent =
         res.notice ||
-        `Six-digit password reset code sent to ${res.maskedEmail || cleanEmail}. Enter it below within 5 minutes.`;
+        `Six-digit password reset code sent to ${res.maskedEmail || cleanEmail}. Enter it below within ${
+          res.expiryMinutes || 3
+        } minutes.`;
       recoverySuccess.hidden = false;
     }
-    startResendCooldown(
-      sendRecoveryBtn,
-      res.cooldownRemainingSeconds || VERIFICATION_RESEND_COOLDOWN_SECONDS,
-      "Send 6-Digit Reset Code",
-      recoveryCooldownNote,
-      "30-minute resend cooldown active — next reset code available in"
-    );
+    if (res.cooldownRemainingSeconds && res.cooldownRemainingSeconds > 0) {
+      startResendCooldown(
+        sendRecoveryBtn,
+        res.cooldownRemainingSeconds,
+        "Send 6-Digit Reset Code",
+        recoveryCooldownNote,
+        `Maximum ${res.maxRequests || MAX_OTP_REQUESTS} reset requests reached — 10-minute cooldown active. Next code available in`
+      );
+    } else {
+      clearResendCooldown(
+        sendRecoveryBtn,
+        "Resend 6-Digit Reset Code",
+        recoveryCooldownNote
+      );
+      if (recoveryCooldownNote) {
+        const reqNum = res.requestNumber || 1;
+        const maxReqs = res.maxRequests || MAX_OTP_REQUESTS;
+        const rem = res.requestsRemaining ?? Math.max(0, maxReqs - reqNum);
+        const expMin = res.expiryMinutes || 3;
+        recoveryCooldownNote.textContent = `Request #${reqNum} of ${maxReqs} sent (valid for ${expMin} min). ${rem} request${
+          rem === 1 ? "" : "s"
+        } remaining before 10-minute cooldown.`;
+        recoveryCooldownNote.hidden = false;
+      }
+    }
     recOtpGrid.focusFirst();
   });
 

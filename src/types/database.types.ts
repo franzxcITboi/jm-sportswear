@@ -842,6 +842,14 @@ export type Database = {
         Args: { p_handoff_id: string; p_device_nonce: string };
         Returns: Json;
       };
+      is_authorized_store_admin: {
+        Args: Record<string, never>;
+        Returns: boolean;
+      };
+      get_store_workspace_owner_id: {
+        Args: Record<string, never>;
+        Returns: string;
+      };
     };
     Enums: Record<string, never>;
     CompositeTypes: Record<string, never>;

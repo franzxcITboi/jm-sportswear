@@ -90,12 +90,13 @@
 }
 
 .sidebar-brand-name {
-  font-family: "Oswald", sans-serif;
-  font-size: 1.04rem;
+  font-family: var(--font-display);
+  font-size: 1.48rem;
   font-weight: 700;
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--text-primary);
+  line-height: 0.95;
 }
 
 .sidebar-brand-sub {
@@ -213,9 +214,11 @@
 }
 
 .dashboard-pin-head h2 {
-  font-family: "Oswald", sans-serif;
-  font-size: 1.35rem;
+  font-family: var(--font-display);
+  font-size: 1.8rem;
+  font-weight: 700;
   text-transform: uppercase;
+  letter-spacing: 0.03em;
   color: var(--text-primary);
   margin-bottom: 4px;
 }
@@ -270,13 +273,13 @@
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 11px;
-  padding: 10px 12px;
+  gap: 10px;
+  padding: 7px 10px;
   border: none;
-  border-radius: 8px;
+  border-radius: 9px;
   background: transparent;
   color: var(--sidebar-text);
-  font-family: inherit;
+  font-family: var(--font-body);
   font-size: 0.84rem;
   font-weight: 500;
   text-align: left;
@@ -284,8 +287,22 @@
   transition: background-color 0.15s ease, color 0.15s ease;
 }
 
-.sidebar-item svg {
+.nav-icon-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-color);
   color: var(--sidebar-muted);
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.sidebar-item svg {
+  color: inherit;
   flex-shrink: 0;
   transition: color 0.15s ease;
 }
@@ -295,7 +312,9 @@
   color: var(--text-primary);
 }
 
-.sidebar-item:hover svg {
+.sidebar-item:hover .nav-icon-badge {
+  background: var(--bg-card);
+  border-color: var(--border-strong);
   color: var(--text-primary);
 }
 
@@ -316,8 +335,10 @@
   background: var(--brand-red);
 }
 
-.sidebar-item.active svg {
-  color: var(--brand-red);
+.sidebar-item.active .nav-icon-badge {
+  background: var(--brand-red);
+  border-color: var(--brand-red);
+  color: #ffffff;
 }
 
 .sidebar-item-label {
@@ -415,11 +436,13 @@
 }
 
 .topbar-page-title {
-  font-size: 1.12rem;
+  font-family: var(--font-display);
+  font-size: 1.65rem;
   font-weight: 700;
   color: var(--text-primary);
-  letter-spacing: -0.01em;
-  line-height: 1.25;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  line-height: 1;
 }
 
 .topbar-right {

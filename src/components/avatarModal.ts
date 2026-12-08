@@ -788,7 +788,7 @@ export function initAvatarCustomizationModal(
           if (res.data.cooldownSeconds > 0) {
             startChallengeCooldownTimer(res.data.cooldownSeconds);
           }
-          showToast("Verification challenge initiated (30-minute resend cooldown active).");
+          showToast(res.data.notice || "Verification code sent to your email.");
         }
       } finally {
         isBusyMethodAction = false;
@@ -831,7 +831,7 @@ export function initAvatarCustomizationModal(
         if (res.data.cooldownSeconds > 0) {
           startChallengeCooldownTimer(res.data.cooldownSeconds);
         }
-        showToast("Fresh verification code issued (30-minute resend cooldown active).");
+        showToast(res.data.notice || "Fresh verification code sent.");
       } finally {
         isBusyMethodAction = false;
         renderVerificationMethodsUi();

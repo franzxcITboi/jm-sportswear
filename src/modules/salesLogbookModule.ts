@@ -16,6 +16,7 @@ import {
   restoreInputFocus,
 } from "../utils/dom";
 import { formatPeso, getTodayIsoDate } from "../utils/formatters";
+import { renderJerseyPesoIcon, renderSearchBoxHtml } from "../utils/icons";
 import { renderInfoTip } from "../utils/infoTip";
 import type { ModuleContext } from "./moduleTypes";
 
@@ -88,13 +89,6 @@ export function initSalesLogbookModule(ctx: ModuleContext): {
     if (!container) return;
 
     const filteredEntries = getFilteredEntries();
-    const rev = computeSalesRevenueBreakdown(filteredEntries);
-    const filteredCollected = rev.totalRevenue;
-    const filteredUnits = rev.totalUnitsSold;
-    const totalPendingBal = (ctx.state.orders || []).reduce((sum, o) => {
-      if (o.stage === "Cancelled") return sum;
-      return sum + getOrderFinancialSummary(o).remainingBalance;
-    }, 0);
 
     const orderByCode = new Map(
       (ctx.state.orders || []).map((o) => [`#${o.id}`, o])
@@ -127,90 +121,77 @@ export function initSalesLogbookModule(ctx: ModuleContext): {
                 : "status-pending";
               const method = entry.paymentMethod || "Cash";
               const refText = entry.referenceNumber
-                ? `<br/><small style="color:var(--text-muted);">Ref: ${escapeHtml(entry.referenceNumber)}</small>`
+                ? `<div class="ledger-sub-meta">Ref: <code>${escapeHtml(entry.referenceNumber)}</code></div>`
                 : "";
               const proofCell = entry.paymentProofImage
                 ? `<button type="button" class="proof-inline-chip" data-preview-src="${escapeHtml(entry.paymentProofImage)}" data-preview-title="Payment Proof — ${escapeHtml(entry.logNo)}">
                     <img src="${escapeHtml(entry.paymentProofImage)}" alt="Proof" />
                     <span>View</span>
                   </button>`
-                : `<span style="color:var(--text-muted);font-size:0.75rem;">—</span>`;
+                : `<span class="ledger-empty-dash">—</span>`;
 
               const unitP =
                 entry.unitPrice ||
                 Math.round(entry.amountPaid / Math.max(1, entry.qty));
 
               return `<tr>
-                <td style="white-space:nowrap;"><strong>${escapeHtml(entry.logNo)}</strong><br/><small style="color:var(--text-muted);">${escapeHtml(entry.orNumber)}</small></td>
-                <td style="white-space:nowrap;">${escapeHtml(entry.dateTime)}<br/><small style="color:var(--text-muted);">${escapeHtml(entry.isoDate)}</small></td>
-                <td>
+                <td class="col-txn-id">
+                  <strong>${escapeHtml(entry.logNo)}</strong>
+                  <div class="ledger-sub-meta">${escapeHtml(entry.orNumber)}</div>
+                </td>
+                <td class="col-date">
+                  <strong>${escapeHtml(entry.isoDate)}</strong>
+                  <div class="ledger-sub-meta">${escapeHtml(entry.dateTime)}</div>
+                </td>
+                <td class="col-category">
                   <span class="module-tag ${isFinishedGoods ? "tag-green" : "tag-blue"}">${
                 isFinishedGoods ? "Finished Goods" : "Custom Orders"
               }</span>
                 </td>
-                <td><strong>${escapeHtml(entry.particulars)}</strong><br/><small style="color:var(--text-muted);">${
+                <td class="col-item">
+                  <strong>${escapeHtml(entry.particulars)}</strong>
+                  <div class="ledger-sub-meta">${
                 isFinishedGoods ? "Stock Sale" : `Order: ${escapeHtml(entry.orderId)}`
-              }</small></td>
-                <td><strong>${escapeHtml(entry.clientName)}</strong></td>
-                <td>${entry.qty} pcs</td>
-                <td>${formatPeso(unitP, true)}</td>
-                <td><strong style="color:var(--green-text);">${formatPeso(
+              }</div>
+                </td>
+                <td class="col-customer"><strong>${escapeHtml(entry.clientName)}</strong></td>
+                <td class="col-qty"><strong>${entry.qty} pcs</strong></td>
+                <td class="col-num">${formatPeso(unitP, true)}</td>
+                <td class="col-num"><strong class="ledger-paid-val">${formatPeso(
                   entry.amountPaid,
                   true
                 )}</strong></td>
-                <td><span class="status-pill ${badgeCls}">${escapeHtml(entry.paymentType)}</span></td>
-                <td><strong>${escapeHtml(method)}</strong>${refText}</td>
-                <td>${proofCell}</td>
-                <td>${
+                <td class="col-type"><span class="status-pill ${badgeCls}">${escapeHtml(entry.paymentType)}</span></td>
+                <td class="col-method"><strong>${escapeHtml(method)}</strong>${refText}</td>
+                <td class="col-proof">${proofCell}</td>
+                <td class="col-status">${
                   isOrderSettled
-                    ? `<span style="color:var(--green-text);font-weight:700;">PAID</span>`
-                    : `<strong style="color:var(--brand-red);">TO PAY ${formatPeso(
+                    ? `<span class="status-pill status-available">PAID</span>`
+                    : `<span class="status-pill status-out">TO PAY ${formatPeso(
                         liveBalance,
                         true
-                      )}</strong>`
+                      )}</span>`
                 }</td>
               </tr>`;
             })
             .join("")
-        : `<tr><td colspan="12" style="text-align:center;color:var(--text-muted);padding:20px;">No verified sales transactions recorded yet.</td></tr>`;
+        : `<tr><td colspan="12" style="text-align:center;color:var(--text-muted);padding:24px;">No verified sales transactions match the selected filters.</td></tr>`;
 
     container.innerHTML = `
-      <div class="kpi-strip compact-kpi-strip">
-        <div class="kpi-box">
-          <span class="kpi-label">Transactions</span>
-          <strong class="kpi-val">${filteredEntries.length}</strong>
-        </div>
-        <div class="kpi-box">
-          <span class="kpi-label">Units Sold</span>
-          <strong class="kpi-val">${filteredUnits} pcs</strong>
-        </div>
-        <div class="kpi-box">
-          <span class="kpi-label">Verified Sales</span>
-          <strong class="kpi-val kpi-green">${formatPeso(filteredCollected, true)}</strong>
-        </div>
-        <div class="kpi-box">
-          <span class="kpi-label">Pending Balances</span>
-          <strong class="kpi-val ${totalPendingBal > 0 ? "kpi-red" : ""}">${formatPeso(
-      totalPendingBal,
-      true
-    )}</strong>
-        </div>
-      </div>
-
-      <section class="module-card">
-        <div class="module-top">
+      <section class="module-card sales-ledger-landscape-card">
+        <div class="module-top sales-ledger-top">
           <div class="title-with-tip">
-            <h2>Sales History Ledger</h2>
-            ${renderInfoTip("All verified custom order downpayments, partial payments, and full settlements.")}
+            ${renderJerseyPesoIcon("green", "sm")}
+            <h2>Sales History Ledger (${filteredEntries.length})</h2>
+            ${renderInfoTip("All verified custom order downpayments, partial payments, balance settlements, and finished goods sales.")}
           </div>
-          <div class="toolbar-group">
-            <input
-              type="search"
-              id="logSearchInput"
-              class="toolbar-input"
-              placeholder="Search txn, customer, ref..."
-              value="${escapeHtml(searchQuery)}"
-            />
+          <div class="toolbar-group sales-ledger-controls">
+            ${renderSearchBoxHtml({
+              id: "logSearchInput",
+              value: searchQuery,
+              placeholder: "Search transaction ID, customer, or reference...",
+              extraClass: "search-box-wide",
+            })}
             <select id="logCategoryFilter" class="toolbar-input" style="width:auto;">
               <option value="ALL" ${categoryFilter === "ALL" ? "selected" : ""}>All Categories</option>
               <option value="custom_orders" ${categoryFilter === "custom_orders" ? "selected" : ""}>Custom Orders</option>
@@ -224,11 +205,11 @@ export function initSalesLogbookModule(ctx: ModuleContext): {
               <option value="Full Payment" ${filterType === "Full Payment" ? "selected" : ""}>Full Payment</option>
               <option value="Walk-In Stock Sale" ${filterType === "Walk-In Stock Sale" ? "selected" : ""}>Finished Goods Sale</option>
             </select>
-            <button type="button" id="logPrintBtn" class="btn btn-light btn-sm">Print</button>
+            <button type="button" id="logPrintBtn" class="btn btn-red btn-sm">Print Ledger</button>
           </div>
         </div>
 
-        <div class="toolbar-group" style="padding-bottom:6px;">
+        <div class="toolbar-group sales-date-strip">
           <button type="button" class="btn ${dateFilter === "ALL" ? "btn-red" : "btn-light"} btn-sm" data-log-date="ALL">All</button>
           <button type="button" class="btn ${dateFilter === "TODAY" ? "btn-red" : "btn-light"} btn-sm" data-log-date="TODAY">Today</button>
           <button type="button" class="btn ${dateFilter === "THIS_WEEK" ? "btn-red" : "btn-light"} btn-sm" data-log-date="THIS_WEEK">This Week</button>
@@ -237,28 +218,28 @@ export function initSalesLogbookModule(ctx: ModuleContext): {
           <button type="button" class="btn ${dateFilter === "CUSTOM" ? "btn-red" : "btn-light"} btn-sm" data-log-date="CUSTOM">Custom</button>
           ${
             dateFilter === "CUSTOM"
-              ? `<input type="date" id="logDateFrom" class="toolbar-input" value="${customDateFrom}" style="width:auto;" />
-                 <input type="date" id="logDateTo" class="toolbar-input" value="${customDateTo}" style="width:auto;" />`
+              ? `<input type="date" id="logDateFrom" class="toolbar-input" value="${customDateFrom}" style="width:auto;" aria-label="Start date" />
+                 <input type="date" id="logDateTo" class="toolbar-input" value="${customDateTo}" style="width:auto;" aria-label="End date" />`
               : ""
           }
         </div>
 
-        <div class="table-scroll">
-          <table class="clean-table">
+        <div class="table-scroll sales-ledger-scroll">
+          <table class="clean-table sales-ledger-table">
             <thead>
               <tr>
-                <th>Txn ID</th>
-                <th>Date</th>
-                <th>Category</th>
-                <th>Order / Item</th>
-                <th>Customer</th>
-                <th>Qty</th>
-                <th>Unit Price</th>
-                <th>Amount Paid</th>
-                <th>Type</th>
-                <th>Method</th>
-                <th>Proof</th>
-                <th>Status</th>
+                <th class="col-txn-id">Transaction ID</th>
+                <th class="col-date">Date</th>
+                <th class="col-category">Category</th>
+                <th class="col-item">Order / Item</th>
+                <th class="col-customer">Customer</th>
+                <th class="col-qty">Quantity</th>
+                <th class="col-num">Unit Price</th>
+                <th class="col-num">Amount Paid</th>
+                <th class="col-type">Type</th>
+                <th class="col-method">Payment Method</th>
+                <th class="col-proof">Proof</th>
+                <th class="col-status">Status</th>
               </tr>
             </thead>
             <tbody>${logRows}</tbody>
@@ -310,36 +291,78 @@ export function initSalesLogbookModule(ctx: ModuleContext): {
 
     if (target.closest("#logPrintBtn")) {
       const printableEntries = getFilteredEntries();
+      const printableRev = computeSalesRevenueBreakdown(printableEntries);
+      const orderByCode = new Map(
+        (ctx.state.orders || []).map((o) => [`#${o.id}`, o])
+      );
       const rows = printableEntries
-        .map(
-          (entry) => `<tr>
+        .map((entry) => {
+          const cat = inferSalesCategory(entry);
+          const isFinishedGoods = cat === "finished_goods";
+          const linkedOrder = !isFinishedGoods
+            ? orderByCode.get(entry.orderId)
+            : undefined;
+          const liveSummary = linkedOrder
+            ? getOrderFinancialSummary(linkedOrder)
+            : null;
+          const isOrderSettled = isFinishedGoods
+            ? true
+            : liveSummary
+            ? liveSummary.isFullyPaid
+            : entry.balanceRemaining === 0;
+          const liveBalance = isFinishedGoods
+            ? 0
+            : liveSummary
+            ? liveSummary.remainingBalance
+            : entry.balanceRemaining;
+          const unitP =
+            entry.unitPrice ||
+            Math.round(entry.amountPaid / Math.max(1, entry.qty));
+          const methodLine = entry.referenceNumber
+            ? `${entry.paymentMethod || "Cash"} (Ref: ${entry.referenceNumber})`
+            : entry.paymentMethod || "Cash";
+          return `<tr>
             <td>${escapeHtml(entry.logNo)}</td>
             <td>${escapeHtml(entry.isoDate)}</td>
-            <td>${escapeHtml(entry.clientName)} (${escapeHtml(entry.orderId)})</td>
-            <td>${escapeHtml(entry.particulars)}</td>
-            <td>${escapeHtml(entry.paymentMethod || "Cash")}</td>
+            <td>${isFinishedGoods ? "Finished Goods" : "Custom Orders"}</td>
+            <td>${escapeHtml(entry.particulars)} (${isFinishedGoods ? "Stock" : escapeHtml(entry.orderId)})</td>
+            <td>${escapeHtml(entry.clientName)}</td>
+            <td>${entry.qty} pcs</td>
+            <td>${formatPeso(unitP, true)}</td>
             <td>${formatPeso(entry.amountPaid, true)}</td>
+            <td>${escapeHtml(entry.paymentType)}</td>
+            <td>${escapeHtml(methodLine)}</td>
             <td>${
-              entry.balanceRemaining === 0
+              isOrderSettled
                 ? "PAID"
-                : `TO PAY ${formatPeso(entry.balanceRemaining, true)}`
+                : `TO PAY ${formatPeso(liveBalance, true)}`
             }</td>
-          </tr>`
-        )
+          </tr>`;
+        })
         .join("");
       ctx.printHtml(`
         <div class="print-box">
           <div class="print-header">
             <h2>JM MAKER SPORTSWEAR &mdash; SALES HISTORY LEDGER</h2>
-            <p>Generated: ${new Date().toLocaleString()}</p>
+            <p>Generated: ${new Date().toLocaleString()} &bull; Transactions: ${printableEntries.length} &bull; Units Sold: ${printableRev.totalUnitsSold} pcs &bull; Verified Total: ${formatPeso(printableRev.totalRevenue, true)}</p>
           </div>
           <table class="print-table">
             <thead>
               <tr>
-                <th>Txn ID</th><th>Date</th><th>Customer</th><th>Particulars</th><th>Method</th><th>Paid</th><th>Status</th>
+                <th>Transaction ID</th>
+                <th>Date</th>
+                <th>Category</th>
+                <th>Order / Item</th>
+                <th>Customer</th>
+                <th>Quantity</th>
+                <th>Unit Price</th>
+                <th>Amount Paid</th>
+                <th>Type</th>
+                <th>Payment Method</th>
+                <th>Status</th>
               </tr>
             </thead>
-            <tbody>${rows || '<tr><td colspan="7">No records.</td></tr>'}</tbody>
+            <tbody>${rows || '<tr><td colspan="11">No verified records match the current filters.</td></tr>'}</tbody>
           </table>
         </div>
       `);

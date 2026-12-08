@@ -155,31 +155,49 @@ export function bindLivePhMobileValidation(
   required = true
 ): void {
   if (!inputEl) return;
+  let hasBlurred = false;
 
-  const validateNow = (showEmptyError: boolean, normalizeOnValid: boolean): void => {
+  const validateNow = (isBlurEvent: boolean): void => {
+    if (isBlurEvent) hasBlurred = true;
     const sanitized = sanitizePhMobileInput(inputEl.value);
     if (sanitized !== inputEl.value) {
       inputEl.value = sanitized;
     }
 
-    if (!sanitized && !showEmptyError) {
-      inputEl.classList.remove("input-error", "input-valid");
-      if (errorEl) errorEl.textContent = "";
+    if (!sanitized) {
+      inputEl.classList.remove("input-valid");
+      const showMissing = hasBlurred && required;
+      inputEl.classList.toggle("input-error", showMissing);
+      if (errorEl) {
+        errorEl.textContent = showMissing
+          ? `${PH_MOBILE_ERROR_MESSAGE} Example: ${PH_MOBILE_EXAMPLE}.`
+          : "";
+      }
       return;
     }
 
     const res = validatePhMobileNumber(sanitized, required);
-    if (res.valid && res.normalized && normalizeOnValid) {
-      inputEl.value = res.normalized;
+    if (res.valid) {
+      if (res.normalized && isBlurEvent) {
+        inputEl.value = res.normalized;
+      }
+      inputEl.classList.remove("input-error");
+      inputEl.classList.add("input-valid");
+      if (errorEl) errorEl.textContent = "";
+      return;
     }
 
-    inputEl.classList.toggle("input-error", !res.valid);
-    inputEl.classList.toggle("input-valid", res.valid && Boolean(sanitized));
+    inputEl.classList.remove("input-valid");
+    // Only show red error indicator after the user finishes interacting (blur)
+    const showInvalid = hasBlurred;
+    inputEl.classList.toggle("input-error", showInvalid);
     if (errorEl) {
-      errorEl.textContent = res.valid ? "" : res.error || PH_MOBILE_ERROR_MESSAGE;
+      errorEl.textContent = showInvalid
+        ? res.error || PH_MOBILE_ERROR_MESSAGE
+        : "";
     }
   };
 
-  inputEl.addEventListener("input", () => validateNow(false, false));
-  inputEl.addEventListener("blur", () => validateNow(required, true));
+  inputEl.addEventListener("input", () => validateNow(false));
+  inputEl.addEventListener("blur", () => validateNow(true));
 }

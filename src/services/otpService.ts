@@ -432,8 +432,8 @@ export async function requestMagicLink(params: {
         success: true,
         maskedEmail,
         cooldownRemainingSeconds: sentMeta.cooldownSeconds,
-        resendAvailableAt: sentMeta.resendAvailableAt,
-        notice: `Password reset link sent to ${maskedEmail}. Open your Gmail inbox (or spam folder) and click the reset link to set a new password. Next resend available in 30 minutes.`,
+        resendAvailableAt: sentMeta.resendAvailableAt ?? undefined,
+        notice: `Password reset link sent to ${maskedEmail}. Open your Gmail inbox (or spam folder) and click the reset link to set a new password.`,
       };
     }
 
@@ -461,11 +461,11 @@ export async function requestMagicLink(params: {
       success: true,
       maskedEmail,
       cooldownRemainingSeconds: sentMeta.cooldownSeconds,
-      resendAvailableAt: sentMeta.resendAvailableAt,
+      resendAvailableAt: sentMeta.resendAvailableAt ?? undefined,
       notice:
         params.purpose === "restricted_action"
-          ? `Verification link sent to ${maskedEmail}. Open Gmail and click the verification link — next resend available in 30 minutes.`
-          : `Verification link sent to ${maskedEmail}. Open Gmail on this PC or on your mobile phone to verify — next resend available in 30 minutes.`,
+          ? `Verification link sent to ${maskedEmail}. Open Gmail and click the verification link to continue.`
+          : `Verification link sent to ${maskedEmail}. Open Gmail on this PC or on your mobile phone to verify.`,
     };
   } catch (err) {
     logWarn("EmailVerify", "Verification link network request failed.", err);

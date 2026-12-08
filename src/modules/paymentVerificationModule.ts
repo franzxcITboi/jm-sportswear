@@ -28,6 +28,7 @@ import {
   restoreInputFocus,
 } from "../utils/dom";
 import { formatPeso } from "../utils/formatters";
+import { renderPesoPaymentIcon, renderSearchBoxHtml } from "../utils/icons";
 import { renderInfoTip } from "../utils/infoTip";
 import type { ModuleContext } from "./moduleTypes";
 
@@ -384,21 +385,33 @@ export function initPaymentVerificationModule(ctx: ModuleContext): {
 
     container.innerHTML = `
       <div class="kpi-strip compact-kpi-strip">
-        <div class="kpi-box">
-          <span class="kpi-label">Awaiting Payment</span>
-          <strong class="kpi-val">${awaitingCount}</strong>
+        <div class="kpi-box kpi-box-with-icon">
+          ${renderPesoPaymentIcon("slate")}
+          <div class="kpi-box-body">
+            <span class="kpi-label">Awaiting Payment</span>
+            <strong class="kpi-val">${awaitingCount}</strong>
+          </div>
         </div>
-        <div class="kpi-box">
-          <span class="kpi-label">Proof Submitted</span>
-          <strong class="kpi-val ${submittedCount > 0 ? "kpi-amber" : ""}">${submittedCount}</strong>
+        <div class="kpi-box kpi-box-with-icon">
+          ${renderPesoPaymentIcon("amber")}
+          <div class="kpi-box-body">
+            <span class="kpi-label">Proof Submitted</span>
+            <strong class="kpi-val ${submittedCount > 0 ? "kpi-amber" : ""}">${submittedCount}</strong>
+          </div>
         </div>
-        <div class="kpi-box">
-          <span class="kpi-label">Verified</span>
-          <strong class="kpi-val kpi-green">${verifiedCount}</strong>
+        <div class="kpi-box kpi-box-with-icon">
+          ${renderPesoPaymentIcon("green")}
+          <div class="kpi-box-body">
+            <span class="kpi-label">Verified</span>
+            <strong class="kpi-val kpi-green">${verifiedCount}</strong>
+          </div>
         </div>
-        <div class="kpi-box">
-          <span class="kpi-label">Rejected</span>
-          <strong class="kpi-val ${rejectedCount > 0 ? "kpi-red" : ""}">${rejectedCount}</strong>
+        <div class="kpi-box kpi-box-with-icon">
+          ${renderPesoPaymentIcon("red")}
+          <div class="kpi-box-body">
+            <span class="kpi-label">Rejected</span>
+            <strong class="kpi-val ${rejectedCount > 0 ? "kpi-red" : ""}">${rejectedCount}</strong>
+          </div>
         </div>
       </div>
 
@@ -406,6 +419,7 @@ export function initPaymentVerificationModule(ctx: ModuleContext): {
       <section class="module-card">
         <div class="module-top">
           <div class="title-with-tip">
+            ${renderPesoPaymentIcon("amber", "sm")}
             <h2>Automatic Order Payment Links</h2>
             ${renderInfoTip("Select any custom order with an unpaid balance and click Generate Payment Link. Existing active links are reused automatically to prevent duplicates.")}
           </div>
@@ -462,11 +476,17 @@ export function initPaymentVerificationModule(ctx: ModuleContext): {
       <section class="module-card">
         <div class="module-top">
           <div class="title-with-tip">
+            ${renderPesoPaymentIcon("green", "sm")}
             <h2>Payment Proof Verification</h2>
             ${renderInfoTip("Submitting proof does not mark an order paid. Click Confirm Payment only after verifying the received funds; balances, receipts, and sales reports update automatically.")}
           </div>
           <div class="toolbar-group">
-            <input type="search" id="paySearchInput" class="toolbar-input" placeholder="Search order, customer, ref..." value="${escapeHtml(searchQuery)}" />
+            ${renderSearchBoxHtml({
+              id: "paySearchInput",
+              value: searchQuery,
+              placeholder: "Search order, customer, or reference...",
+              extraClass: "search-box-wide",
+            })}
           </div>
         </div>
 

@@ -11,6 +11,17 @@
 // ============================================================================
 
 import {
+  addCustomMultiValues,
+  formatMultiValues,
+  parseMultiValues,
+  PREDEFINED_DESIGN_SPECS,
+  PREDEFINED_JERSEY_COLORS,
+  removeMultiValue,
+  renderMultiSelectPickerHtml,
+  renderMultiValueBadgesHtml,
+  toggleMultiValue,
+} from "../components/multiSelectPicker";
+import {
   DEFAULT_LOGO_PATH,
   ORDER_PACKAGE_OPTIONS,
   SUBLIMATION_PRICES,
@@ -65,6 +76,7 @@ import {
 } from "../utils/formatters";
 import { compressImageFile } from "../utils/imageCompressor";
 import { renderInfoTip } from "../utils/infoTip";
+import { renderJerseyOrderIcon, renderPesoPaymentIcon } from "../utils/icons";
 import { logError } from "../utils/logger";
 import {
   PH_MOBILE_ERROR_MESSAGE,
@@ -383,6 +395,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
   let draft: OrderFormDraft = createBlankDraft();
   let customerNameErrorMsg = "";
   let contactErrorMsg = "";
+  const touchedFields = new Set<string>();
   let receiptModalOrderId: string | null = null;
   let manualPayMethod: PaymentMethod = "Cash";
   let isSubmittingOrder = false;
@@ -527,36 +540,96 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
       ? paymentAdapter.buildVerificationUrl(activeOrderLink.token)
       : "";
 
-    // Photo 7 Fix: Reflect live authoritative order settlement status so settled
-    // orders NEVER display stale red "TO PAY" badges on older downpayment rows.
     const paymentHistoryRows =
       orderPayments.length > 0
         ? orderPayments
             .map(
               (p) => `<tr>
-                <td style="white-space:nowrap;"><strong>${escapeHtml(p.isoDate)}</strong><br/><small style="color:var(--text-muted);">${escapeHtml(p.logNo)}</small></td>
-                <td><span class="module-tag tag-blue">${escapeHtml(p.paymentType)}</span></td>
-                <td><strong>${escapeHtml(p.paymentMethod || "Cash")}</strong>${
-                p.referenceNumber
-                  ? `<br/><small style="color:var(--text-muted);">Ref: <code>${escapeHtml(p.referenceNumber)}</code></small>`
-                  : ""
-              }</td>
-                <td><strong style="color:var(--green-text);">${formatPeso(
-                  p.amountPaid,
-                  true
-                )}</strong></td>
-                <td>${
-                  isVerifiedPaid
-                    ? `<span style="color:var(--green-text);font-weight:700;">PAID</span>`
-                    : `<span style="color:var(--green-text);font-weight:700;">VERIFIED</span><br/><small style="color:var(--text-muted);">Order Bal: ${formatPeso(
-                        balance,
-                        true
-                      )}</small>`
-                }</td>
+                <td class="ph-col-date">
+                  <strong>${escapeHtml(p.isoDate)}</strong>
+                  <div class="ph-sub-meta"><code>${escapeHtml(p.logNo)}</code>${
+                p.orNumber ? ` &bull; ${escapeHtml(p.orNumber)}` : ""
+              }</div>
+                </td>
+                <td class="ph-col-type">
+                  <span class="module-tag tag-blue">${escapeHtml(p.paymentType)}</span>
+                  ${
+                    p.remarks
+                      ? `<div class="ph-sub-meta">${escapeHtml(p.remarks)}</div>`
+                      : ""
+                  }
+                </td>
+                <td class="ph-col-method">
+                  <strong>${escapeHtml(p.paymentMethod || "Cash")}</strong>
+                  ${
+                    p.referenceNumber
+                      ? `<div class="ph-sub-meta">Ref: <code>${escapeHtml(p.referenceNumber)}</code></div>`
+                      : `<div class="ph-sub-meta">Direct Counter / Store</div>`
+                  }
+                </td>
+                <td class="ph-col-amount">
+                  <strong class="ph-amount-val">${formatPeso(p.amountPaid, true)}</strong>
+                </td>
+                <td class="ph-col-status">
+                  <span class="status-pill status-available">VERIFIED</span>
+                  ${
+                    isVerifiedPaid
+                      ? `<div class="ph-sub-meta" style="color:var(--green-text);font-weight:700;">PAID &bull; Bal: &#8369;0.00</div>`
+                      : `<div class="ph-sub-meta">Order Bal: <strong>${formatPeso(
+                          balance,
+                          true
+                        )}</strong></div>`
+                  }
+                </td>
               </tr>`
             )
             .join("")
-        : `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:10px;">No verified payments recorded yet.</td></tr>`;
+        : `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:16px;">No verified payments recorded yet for Order #${escapeHtml(
+            activeOrder?.id || ""
+          )}.</td></tr>`;
+
+    const paymentHistoryLandscapeHtml = activeOrder
+      ? `<section class="module-card payment-history-landscape-card">
+          <div class="module-top ph-landscape-head">
+            <div class="ph-head-left">
+              <div class="title-with-tip">
+                ${renderPesoPaymentIcon("green", "sm")}
+                <h2>Payment History (${orderPayments.length})</h2>
+                ${renderInfoTip("Full verified payment ledger for the selected custom order, including transaction IDs, reference numbers, and live remaining balance.")}
+              </div>
+              <div class="ph-order-summary-pills">
+                <span class="module-tag tag-blue">Order #${escapeHtml(activeOrder.id)} &mdash; ${escapeHtml(activeOrder.clientName)}</span>
+                <span class="module-tag ${isVerifiedPaid ? "tag-green" : isPartiallyPaid ? "tag-blue" : "tag-amber"}">
+                  ${
+                    isVerifiedPaid
+                      ? "PAID • Balance: \u20B10.00"
+                      : `Verified Paid: ${formatPeso(activeOrder.amountPaid, true)} • Order Bal: ${formatPeso(balance, true)}`
+                  }
+                </span>
+              </div>
+            </div>
+            <div class="ph-head-actions">
+              <button type="button" id="posGoFulfillmentBtn" class="btn btn-light btn-sm">Order Fulfillment &rarr;</button>
+              <button type="button" id="posGoPaymentsBtn" class="btn btn-red btn-sm">Payment Proofs &rarr;</button>
+            </div>
+          </div>
+
+          <div class="table-scroll">
+            <table class="clean-table ph-landscape-table">
+              <thead>
+                <tr>
+                  <th class="ph-col-date">Date &amp; Transaction ID</th>
+                  <th class="ph-col-type">Type</th>
+                  <th class="ph-col-method">Method &amp; Reference #</th>
+                  <th class="ph-col-amount">Amount</th>
+                  <th class="ph-col-status">Status &amp; Order Balance</th>
+                </tr>
+              </thead>
+              <tbody>${paymentHistoryRows}</tbody>
+            </table>
+          </div>
+        </section>`
+      : "";
 
     // Cash payment hides Initial Payment Reference # field completely (Requirement 7)
     const showInitialRefField =
@@ -567,6 +640,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
       ? `<section class="module-card">
           <div class="module-top">
             <div class="title-with-tip">
+              ${renderJerseyOrderIcon("red", "sm")}
               <h2>Order Checkout &amp; Receipt</h2>
               ${renderInfoTip("Record payments, copy the auto-generated payment link, or generate an official PAID / TO PAY receipt.")}
             </div>
@@ -600,30 +674,41 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
             <p class="spec-detail">${escapeHtml(activeOrder.sublimationType)} &bull; ${
           activeOrder.totalQty
         } pcs (${formatSizeSummary(activeOrder.sizes)})</p>
-            <p class="spec-subdetail">${escapeHtml(activeOrder.colorway)} &bull; ${escapeHtml(
-          activeOrder.printingOption
-        )}${
-          activeOrder.clientContact
-            ? ` &bull; Mobile: <strong>${escapeHtml(activeOrder.clientContact)}</strong>`
-            : ""
-        }</p>
+            <div class="spec-subdetail" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+              <strong>Colors:</strong> ${renderMultiValueBadgesHtml(
+                activeOrder.colorway,
+                /[/,|•]+/,
+                true,
+                "Standard Colorway"
+              )}
+              <span>&bull; ${escapeHtml(activeOrder.printingOption)}</span>
+              ${
+                activeOrder.clientContact
+                  ? `<span>&bull; Mobile: <strong>${escapeHtml(activeOrder.clientContact)}</strong></span>`
+                  : ""
+              }
+            </div>
             ${
               activeOrder.designDetails || activeOrder.orderNotes
-                ? `<p class="spec-subdetail" style="padding:6px 8px;border-radius:6px;background:var(--bg-subtle);border:1px solid var(--border-color);">
+                ? `<div class="spec-subdetail" style="padding:7px 9px;border-radius:6px;background:var(--bg-subtle);border:1px solid var(--border-color);display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
                     ${
                       activeOrder.designDetails
-                        ? `<strong>Design:</strong> ${escapeHtml(activeOrder.designDetails)}`
+                        ? `<strong>Design Specs:</strong> ${renderMultiValueBadgesHtml(
+                            activeOrder.designDetails,
+                            /[,|•]+/,
+                            false,
+                            "—"
+                          )}`
                         : ""
-                    }${
-                    activeOrder.designDetails && activeOrder.orderNotes
-                      ? " &bull; "
-                      : ""
-                  }${
-                    activeOrder.orderNotes
-                      ? `<strong>Notes:</strong> ${escapeHtml(activeOrder.orderNotes)}`
-                      : ""
-                  }
-                  </p>`
+                    }
+                    ${
+                      activeOrder.orderNotes
+                        ? `<span>${
+                            activeOrder.designDetails ? "&bull; " : ""
+                          }<strong>Notes:</strong> ${escapeHtml(activeOrder.orderNotes)}</span>`
+                        : ""
+                    }
+                  </div>`
                 : ""
             }
 
@@ -703,7 +788,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
                     <div class="form-grid-3">
                       <div class="field">
                         <label for="posPayAmountInput">Amount (\u20B1) *</label>
-                        <input type="number" id="posPayAmountInput" min="1" max="${balance}" step="0.01" value="${balance}" required />
+                        <input type="number" id="posPayAmountInput" min="1" max="${balance}" step="0.01" value="${balance}" class="input-valid" required />
                       </div>
                       <div class="field">
                         <label for="posPayMethodSelect">Method</label>
@@ -716,7 +801,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
                       </div>
                       <div class="field">
                         <label for="posPayDateInput">Date</label>
-                        <input type="date" id="posPayDateInput" value="${getTodayIsoDate()}" />
+                        <input type="date" id="posPayDateInput" value="${getTodayIsoDate()}" class="input-valid" />
                       </div>
                     </div>
                     ${
@@ -744,27 +829,6 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
                   </form>`
                 : ""
             }
-
-            <div>
-              <strong style="font-size:0.75rem;text-transform:uppercase;color:var(--text-secondary);">Payment History (${
-                orderPayments.length
-              })</strong>
-              <div class="table-scroll" style="margin-top:4px;">
-                <table class="clean-table">
-                  <thead>
-                    <tr>
-                      <th>Date</th><th>Type</th><th>Method</th><th>Amount</th><th>Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>${paymentHistoryRows}</tbody>
-                </table>
-              </div>
-            </div>
-
-            <div class="module-footer-actions">
-              <button type="button" id="posGoFulfillmentBtn" class="btn btn-light btn-sm">Order Fulfillment &rarr;</button>
-              <button type="button" id="posGoPaymentsBtn" class="btn btn-light btn-sm">Payment Proofs &rarr;</button>
-            </div>
           </div>
         </section>`
       : `<section class="module-card">
@@ -1036,7 +1100,25 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
             </div>
 
             <!-- DEDICATED CUSTOMER INFORMATION PANEL -->
-            <div class="size-matrix-box" style="margin-bottom:8px;">
+            ${(() => {
+              const nameValid = draft.clientName.trim().length >= 2;
+              const teamValid = draft.teamName.trim().length >= 2;
+              const phoneValid = Boolean(
+                draft.clientContact.trim() &&
+                  validatePhMobileNumber(draft.clientContact, true).valid
+              );
+              const nameCls = customerNameErrorMsg
+                ? "input-error"
+                : nameValid
+                ? "input-valid"
+                : "";
+              const teamCls = teamValid ? "input-valid" : "";
+              const phoneCls = contactErrorMsg
+                ? "input-error"
+                : phoneValid
+                ? "input-valid"
+                : "";
+              return `<div class="size-matrix-box" style="margin-bottom:8px;">
               <span class="matrix-title">Customer Information</span>
               <div class="field" style="margin-bottom:8px;">
                 <label for="posClientInput">Customer Name *</label>
@@ -1046,7 +1128,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
                   list="posKnownCustomersList"
                   value="${escapeHtml(draft.clientName)}"
                   placeholder="Enter customer full name (e.g., Juan Dela Cruz)"
-                  class="${customerNameErrorMsg ? "input-error" : ""}"
+                  class="${nameCls}"
                   autocomplete="name"
                   required
                 />
@@ -1072,6 +1154,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
                     id="posTeamNameInput"
                     value="${escapeHtml(draft.teamName)}"
                     placeholder="e.g., Cabuyao Eagles"
+                    class="${teamCls}"
                   />
                 </div>
                 <div class="field" style="margin-bottom:0;">
@@ -1082,41 +1165,51 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
                     value="${escapeHtml(draft.clientContact)}"
                     maxlength="13"
                     placeholder="${PH_MOBILE_EXAMPLE}"
-                    class="${contactErrorMsg ? "input-error" : ""}"
+                    class="${phoneCls}"
                     required
                   />
                   <span id="posClientContactError" class="field-error-text">${escapeHtml(contactErrorMsg)}</span>
                 </div>
               </div>
-            </div>
+            </div>`;
+            })()}
 
             <div class="form-grid-2">
               <div class="field">
                 <label for="posSublimationSelect">Apparel Package</label>
-                <select id="posSublimationSelect">${packageOptionsHtml}</select>
+                <select id="posSublimationSelect" class="input-valid">${packageOptionsHtml}</select>
               </div>
-              <div class="field">
-                <label for="posColorwayInput">Colorway / Colors</label>
-                <input type="text" id="posColorwayInput" value="${escapeHtml(
-                  draft.colorway
-                )}" placeholder="e.g., Red / Black / Gold" />
-              </div>
-            </div>
-
-            <div class="form-grid-2">
               <div class="field">
                 <label for="posPrintingInput">Printing Method</label>
                 <input type="text" id="posPrintingInput" value="${escapeHtml(
                   draft.printingOption
-                )}" placeholder="e.g., Full Sublimation + Numbers" />
-              </div>
-              <div class="field">
-                <label for="posDesignDetailsInput">Design Specs</label>
-                <input type="text" id="posDesignDetailsInput" value="${escapeHtml(
-                  draft.designDetails
-                )}" placeholder="e.g., V-neck, chest crest" />
+                )}" placeholder="e.g., Full Sublimation + Numbers" class="${
+                  draft.printingOption.trim().length >= 2 ? "input-valid" : ""
+                }" />
               </div>
             </div>
+
+            ${renderMultiSelectPickerHtml({
+              pickerKey: "pos-colorway",
+              label: "Colorway / Colors",
+              predefinedOptions: PREDEFINED_JERSEY_COLORS,
+              selectedValues: parseMultiValues(draft.colorway, /[/,|•]+/),
+              customPlaceholder: "Add custom color (e.g., Neon Lime, Sky Blue)...",
+              customInputId: "posCustomColorInput",
+              showColorSwatches: true,
+              emptyHint: "Select multiple jersey colors below or add custom colors.",
+            })}
+
+            ${renderMultiSelectPickerHtml({
+              pickerKey: "pos-design-specs",
+              label: "Design Specs",
+              predefinedOptions: PREDEFINED_DESIGN_SPECS,
+              selectedValues: parseMultiValues(draft.designDetails, /[,|•]+/),
+              customPlaceholder: "Add custom design spec (e.g., Sublimated Piping)...",
+              customInputId: "posCustomDesignSpecInput",
+              showColorSwatches: false,
+              emptyHint: "Select V-Neck, Round Neck, Polo Collar, Chest Crest, Back Print, or add custom specs.",
+            })}
 
             <div class="size-matrix-box">
               <span class="matrix-title">Size Breakdown (XS &ndash; XXL)</span>
@@ -1203,7 +1296,8 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
         </section>
 
         ${rightPanelHtml}
-      </div>`
+      </div>
+      ${paymentHistoryLandscapeHtml}`
       }
 
       ${receiptModalHtml}
@@ -1216,13 +1310,15 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
     if (target.id === "posClientInput") {
       draft.clientName = target.value;
       const trimmed = target.value.trim();
-      customerNameErrorMsg =
-        trimmed.length === 0
-          ? ""
-          : trimmed.length < 2
-          ? "Customer name must be at least 2 characters."
-          : "";
-      target.classList.toggle("input-error", Boolean(customerNameErrorMsg));
+      const isValid = trimmed.length >= 2;
+      const showError = touchedFields.has("clientName") && !isValid;
+      customerNameErrorMsg = showError
+        ? trimmed.length === 0
+          ? "Customer full name is required."
+          : "Customer name must be at least 2 characters."
+        : "";
+      target.classList.toggle("input-valid", isValid);
+      target.classList.toggle("input-error", showError);
       const nameErrEl = document.getElementById("posClientNameError");
       if (nameErrEl) nameErrEl.textContent = customerNameErrorMsg;
 
@@ -1237,48 +1333,91 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
           const contactEl = document.getElementById(
             "posClientContactInput"
           ) as HTMLInputElement | null;
-          if (contactEl) contactEl.value = matchedCust.contactNumber;
+          if (contactEl) {
+            contactEl.value = matchedCust.contactNumber;
+            contactEl.classList.add("input-valid");
+            contactEl.classList.remove("input-error");
+          }
         }
         if (!draft.teamName && matchedCust.organization) {
           draft.teamName = matchedCust.organization;
           const teamEl = document.getElementById(
             "posTeamNameInput"
           ) as HTMLInputElement | null;
-          if (teamEl) teamEl.value = matchedCust.organization;
+          if (teamEl) {
+            teamEl.value = matchedCust.organization;
+            teamEl.classList.toggle(
+              "input-valid",
+              matchedCust.organization.trim().length >= 2
+            );
+          }
         }
       }
     } else if (target.id === "posTeamNameInput") {
       draft.teamName = target.value;
+      target.classList.toggle("input-valid", target.value.trim().length >= 2);
     } else if (target.id === "posClientContactInput") {
       const sanitized = sanitizePhMobileInput(target.value);
       if (sanitized !== target.value) target.value = sanitized;
       draft.clientContact = sanitized;
       const check = validatePhMobileNumber(sanitized, true);
-      contactErrorMsg = !sanitized
-        ? ""
-        : check.valid
-        ? ""
-        : check.error || PH_MOBILE_ERROR_MESSAGE;
-      target.classList.toggle("input-error", Boolean(contactErrorMsg));
-      target.classList.toggle("input-valid", check.valid && Boolean(sanitized));
+      const isValid = Boolean(sanitized) && check.valid;
+      const showError = touchedFields.has("clientContact") && !isValid;
+      contactErrorMsg = showError
+        ? check.error || PH_MOBILE_ERROR_MESSAGE
+        : "";
+      target.classList.toggle("input-valid", isValid);
+      target.classList.toggle("input-error", showError);
       const errEl = document.getElementById("posClientContactError");
       if (errEl) errEl.textContent = contactErrorMsg;
-    } else if (target.id === "posColorwayInput") draft.colorway = target.value;
-    else if (target.id === "posPrintingInput") draft.printingOption = target.value;
-    else if (target.id === "posDesignDetailsInput")
-      draft.designDetails = target.value;
-    else if (target.id === "posOrderNotesInput") draft.orderNotes = target.value;
-    else if (target.id === "posInitialPayInput") {
+    } else if (target.id === "posPrintingInput") {
+      draft.printingOption = target.value;
+      target.classList.toggle("input-valid", target.value.trim().length >= 2);
+    } else if (target.id === "posOrderNotesInput") {
+      draft.orderNotes = target.value;
+      target.classList.toggle("input-valid", target.value.trim().length >= 2);
+    } else if (target.id === "posInitialPayInput") {
       draft.initialPayment = Math.max(0, Number(target.value) || 0);
+      target.classList.toggle("input-valid", draft.initialPayment > 0);
     } else if (target.id === "posInitialPayRefInput") {
       draft.initialPaymentRef = target.value;
+      target.classList.toggle(
+        "input-valid",
+        normalizePaymentRef(target.value).length >= 4
+      );
+    } else if (target.id === "posPayAmountInput") {
+      const val = Number(target.value) || 0;
+      const active = getSelectedOrder(ctx.state);
+      const maxBal = active
+        ? getOrderFinancialSummary(active).remainingBalance
+        : 0;
+      const valid = val > 0 && roundCurrency(val) <= maxBal;
+      target.classList.toggle("input-valid", valid);
+      target.classList.toggle(
+        "input-error",
+        touchedFields.has("manualPayAmount") && !valid
+      );
+    } else if (target.id === "posPayRefInput") {
+      const valid = normalizePaymentRef(target.value).length >= 4;
+      target.classList.toggle("input-valid", valid);
+      target.classList.toggle(
+        "input-error",
+        touchedFields.has("manualPayRef") &&
+          manualPayMethod === "GCash" &&
+          !valid
+      );
     } else if (target.id === "posDiscountInput") {
       draft.discountAmount = Math.max(0, Number(target.value) || 0);
       updateLiveCalculations();
     } else if (target.id === "posFgBuyerInput") {
       fgClientName = target.value;
+      target.classList.toggle("input-valid", target.value.trim().length >= 2);
     } else if (target.id === "posFgRefInput") {
       fgPayRef = target.value;
+      target.classList.toggle(
+        "input-valid",
+        normalizePaymentRef(target.value).length >= 4
+      );
     } else if (target.id === "posFgRemarksInput") {
       fgRemarks = target.value;
     } else if (target.id === "posFgQtyInput") {
@@ -1288,6 +1427,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
       const maxQty = selectedItem ? Math.max(1, selectedItem.qty) : 1;
       const parsed = Math.max(1, Math.min(maxQty, Math.floor(Number(target.value) || 1)));
       fgQty = parsed;
+      target.classList.toggle("input-valid", parsed >= 1 && parsed <= maxQty);
       const totalLbl = document.getElementById("posFgTotalLabel");
       if (totalLbl && selectedItem) {
         totalLbl.textContent = `${fgQty} pcs \u00D7 ${formatPeso(
@@ -1301,14 +1441,49 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
         const raw = target.value.trim();
         const qty = raw === "" ? 0 : Math.max(0, Math.floor(Number(raw) || 0));
         draft.sizes[key] = qty;
-        // Strip accidental leading zeros like "01" -> "1" while keeping empty editable
         if (raw !== "" && raw !== String(qty)) {
           target.value = String(qty);
         }
+        target.classList.toggle("input-valid", qty > 0);
         updateLiveCalculations();
       }
     }
   });
+
+  container?.addEventListener("keydown", (e) => {
+    const target = e.target as HTMLInputElement;
+    const customPickerKey = target.getAttribute?.("data-ms-custom-input");
+    if (customPickerKey && e.key === "Enter") {
+      e.preventDefault();
+      addCustomEntryForPosPicker(customPickerKey, target.value);
+    }
+  });
+
+  function addCustomEntryForPosPicker(pickerKey: string, raw: string): void {
+    if (pickerKey === "pos-colorway") {
+      const cur = parseMultiValues(draft.colorway, /[/,|•]+/);
+      const { next, addedCount } = addCustomMultiValues(cur, raw, /[/,|]+/);
+      if (addedCount === 0) {
+        ctx.showToast("Enter a custom color name (not already selected).");
+        return;
+      }
+      draft.colorway = formatMultiValues(next, " / ");
+      render();
+      document.getElementById("posCustomColorInput")?.focus();
+      return;
+    }
+    if (pickerKey === "pos-design-specs") {
+      const cur = parseMultiValues(draft.designDetails, /[,|•]+/);
+      const { next, addedCount } = addCustomMultiValues(cur, raw, /[,|]+/);
+      if (addedCount === 0) {
+        ctx.showToast("Enter a custom design specification (not already selected).");
+        return;
+      }
+      draft.designDetails = formatMultiValues(next, ", ");
+      render();
+      document.getElementById("posCustomDesignSpecInput")?.focus();
+    }
+  }
 
   container?.addEventListener("focusin", (e) => {
     const target = e.target as HTMLInputElement;
@@ -1325,7 +1500,21 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
 
   container?.addEventListener("focusout", (e) => {
     const target = e.target as HTMLInputElement;
-    if (target.id === "posClientContactInput") {
+    if (target.id === "posClientInput") {
+      touchedFields.add("clientName");
+      const trimmed = target.value.trim();
+      const isValid = trimmed.length >= 2;
+      customerNameErrorMsg = isValid
+        ? ""
+        : trimmed.length === 0
+        ? "Please enter the customer's full name."
+        : "Customer name must be at least 2 characters.";
+      target.classList.toggle("input-valid", isValid);
+      target.classList.toggle("input-error", !isValid);
+      const errEl = document.getElementById("posClientNameError");
+      if (errEl) errEl.textContent = customerNameErrorMsg;
+    } else if (target.id === "posClientContactInput") {
+      touchedFields.add("clientContact");
       const check = validatePhMobileNumber(target.value, true);
       if (check.valid && check.normalized) {
         target.value = check.normalized;
@@ -1333,9 +1522,28 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
         contactErrorMsg = "";
         target.classList.remove("input-error");
         target.classList.add("input-valid");
-        const errEl = document.getElementById("posClientContactError");
-        if (errEl) errEl.textContent = "";
+      } else {
+        contactErrorMsg = check.error || PH_MOBILE_ERROR_MESSAGE;
+        target.classList.remove("input-valid");
+        target.classList.add("input-error");
       }
+      const errEl = document.getElementById("posClientContactError");
+      if (errEl) errEl.textContent = contactErrorMsg;
+    } else if (target.id === "posPayAmountInput") {
+      touchedFields.add("manualPayAmount");
+      const val = Number(target.value) || 0;
+      const active = getSelectedOrder(ctx.state);
+      const maxBal = active
+        ? getOrderFinancialSummary(active).remainingBalance
+        : 0;
+      const valid = val > 0 && roundCurrency(val) <= maxBal;
+      target.classList.toggle("input-valid", valid);
+      target.classList.toggle("input-error", !valid);
+    } else if (target.id === "posPayRefInput") {
+      touchedFields.add("manualPayRef");
+      const valid = normalizePaymentRef(target.value).length >= 4;
+      target.classList.toggle("input-valid", valid);
+      target.classList.toggle("input-error", manualPayMethod === "GCash" && !valid);
     } else if (target.id.startsWith("size") && target.value.trim() === "") {
       target.value = "0";
     }
@@ -1423,10 +1631,72 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
       return;
     }
 
+    const msToggle = target.closest<HTMLElement>("[data-ms-toggle]");
+    if (msToggle) {
+      const key = msToggle.getAttribute("data-ms-toggle") || "";
+      const val = msToggle.getAttribute("data-ms-value") || "";
+      if (key === "pos-colorway") {
+        const next = toggleMultiValue(
+          parseMultiValues(draft.colorway, /[/,|•]+/),
+          val
+        );
+        draft.colorway = formatMultiValues(next, " / ");
+        render();
+        return;
+      }
+      if (key === "pos-design-specs") {
+        const next = toggleMultiValue(
+          parseMultiValues(draft.designDetails, /[,|•]+/),
+          val
+        );
+        draft.designDetails = formatMultiValues(next, ", ");
+        render();
+        return;
+      }
+    }
+
+    const msRemove = target.closest<HTMLElement>("[data-ms-remove]");
+    if (msRemove) {
+      const key = msRemove.getAttribute("data-ms-remove") || "";
+      const val = msRemove.getAttribute("data-ms-value") || "";
+      if (key === "pos-colorway") {
+        const next = removeMultiValue(
+          parseMultiValues(draft.colorway, /[/,|•]+/),
+          val
+        );
+        draft.colorway = formatMultiValues(next, " / ");
+        render();
+        return;
+      }
+      if (key === "pos-design-specs") {
+        const next = removeMultiValue(
+          parseMultiValues(draft.designDetails, /[,|•]+/),
+          val
+        );
+        draft.designDetails = formatMultiValues(next, ", ");
+        render();
+        return;
+      }
+    }
+
+    const msAdd = target.closest<HTMLElement>("[data-ms-add]");
+    if (msAdd) {
+      const key = msAdd.getAttribute("data-ms-add") || "";
+      const inputEl = container.querySelector<HTMLInputElement>(
+        `[data-ms-custom-input="${key}"]`
+      );
+      if (inputEl) {
+        addCustomEntryForPosPicker(key, inputEl.value);
+      }
+      return;
+    }
+
     if (target.closest("#posNewOrderBtn")) {
       formMode = "create";
       draft = createBlankDraft();
+      customerNameErrorMsg = "";
       contactErrorMsg = "";
+      touchedFields.clear();
       render();
       return;
     }
@@ -1436,7 +1706,9 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
       if (active) {
         formMode = "edit";
         draft = createDraftFromOrder(active);
+        customerNameErrorMsg = "";
         contactErrorMsg = "";
+        touchedFields.clear();
         render();
       }
       return;
@@ -1818,6 +2090,33 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
     e.preventDefault();
     if (isSubmittingOrder) return;
 
+    touchedFields.add("clientName");
+    touchedFields.add("clientContact");
+
+    // Capture any un-clicked custom text left in the custom color / spec inputs before saving
+    const pendingCustomColor = (
+      document.getElementById("posCustomColorInput") as HTMLInputElement | null
+    )?.value.trim();
+    if (pendingCustomColor) {
+      const { next } = addCustomMultiValues(
+        parseMultiValues(draft.colorway, /[/,|•]+/),
+        pendingCustomColor,
+        /[/,|]+/
+      );
+      draft.colorway = formatMultiValues(next, " / ");
+    }
+    const pendingCustomSpec = (
+      document.getElementById("posCustomDesignSpecInput") as HTMLInputElement | null
+    )?.value.trim();
+    if (pendingCustomSpec) {
+      const { next } = addCustomMultiValues(
+        parseMultiValues(draft.designDetails, /[,|•]+/),
+        pendingCustomSpec,
+        /[,|]+/
+      );
+      draft.designDetails = formatMultiValues(next, ", ");
+    }
+
     const clientName = draft.clientName.trim();
     if (clientName.length < 2) {
       customerNameErrorMsg =
@@ -1927,6 +2226,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
 
         formMode = "create";
         draft = createBlankDraft();
+        touchedFields.clear();
         ctx.refreshAll();
         ctx.showToast(`Order #${existing.id} updated.`);
       } finally {
@@ -2054,6 +2354,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
       );
 
       draft = createBlankDraft();
+      touchedFields.clear();
       ctx.refreshAll();
       ctx.showToast(
         `Order #${newOrder.id} placed and payment link auto-generated!`
