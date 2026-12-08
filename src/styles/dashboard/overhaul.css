@@ -19,16 +19,16 @@ body,
   overscroll-behavior-x: none;
 }
 
-/* Optimized workspace spacing (Requirement 18) */
+/* Balanced, spacious system-wide workspace rhythm */
 .page-stage {
-  padding: 12px 16px 24px !important;
-  gap: 12px !important;
+  padding: 20px 24px 36px !important;
+  gap: 18px !important;
 }
 
 .page-view {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 18px;
 }
 
 .page-view[hidden] {
@@ -36,27 +36,27 @@ body,
 }
 
 .module-card {
-  padding: 14px 16px !important;
-  gap: 10px !important;
+  padding: 20px 22px !important;
+  gap: 16px !important;
 }
 
 .module-top {
-  gap: 8px !important;
-  padding-bottom: 6px;
+  gap: 12px !important;
+  padding-bottom: 12px;
 }
 
 .kpi-strip.compact-kpi-strip {
-  gap: 10px;
+  gap: 16px;
 }
 
 .kpi-strip.compact-kpi-strip .kpi-box {
-  padding: 10px 12px;
+  padding: 16px 18px;
 }
 
 .control-grid-2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 18px;
   align-items: start;
 }
 
@@ -65,16 +65,16 @@ body,
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px;
-  padding: 8px 12px;
+  gap: 12px;
+  padding: 12px 16px;
   background: var(--bg-card);
   border: 1px solid var(--border-color);
-  border-radius: 10px;
+  border-radius: 12px;
 }
 
 /* ================= COLLAPSIBLE SIDEBAR (DESKTOP & MOBILE) ================= */
 .sidebar-shell {
-  width: 232px;
+  width: 244px;
   transition: width 0.2s ease, transform 0.22s ease;
 }
 
@@ -83,13 +83,13 @@ body,
   flex-direction: row !important;
   align-items: center !important;
   justify-content: space-between;
-  gap: 6px;
-  padding: 11px 10px !important;
+  gap: 8px;
+  padding: 14px 14px !important;
 }
 
 .sidebar-logo {
-  width: 36px !important;
-  height: 36px !important;
+  width: 38px !important;
+  height: 38px !important;
 }
 
 .sidebar-collapse-btn {
@@ -172,8 +172,8 @@ body,
 
 /* ================= CLEAN TOP HEADER & UPPER-RIGHT MENUS ================= */
 .topbar {
-  padding: 9px 16px !important;
-  min-height: 54px;
+  padding: 12px 24px !important;
+  min-height: 60px;
 }
 
 .topbar-left {
@@ -457,7 +457,7 @@ body,
 .dash-diagram-top {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 18px;
   align-items: stretch;
 }
 
@@ -472,9 +472,9 @@ body,
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 8px;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
   background: var(--bg-subtle);
   border: 1px solid var(--border-color);
 }
@@ -507,7 +507,7 @@ body,
 .dash-order-list {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 10px;
   flex: 1;
 }
 
@@ -515,9 +515,9 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 8px;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 10px;
   background: var(--bg-subtle);
   border: 1px solid var(--border-color);
 }
@@ -712,19 +712,19 @@ body,
 
 .jm-modal-card {
   width: 100%;
-  max-width: 440px;
+  max-width: 460px;
   max-height: 92vh;
   overflow-y: auto;
   background: var(--bg-card);
   color: var(--text-primary);
   border: 1px solid var(--border-strong);
   border-radius: 14px;
-  padding: 16px 18px;
+  padding: 20px 22px;
   box-shadow: 0 20px 50px rgba(15, 23, 42, 0.34);
 }
 
 .jm-restock-modal {
-  max-width: 560px;
+  max-width: 600px;
 }
 
 .jm-receipt-modal {
@@ -735,9 +735,9 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding-bottom: 10px;
-  margin-bottom: 10px;
+  gap: 10px;
+  padding-bottom: 12px;
+  margin-bottom: 14px;
   border-bottom: 1px solid var(--border-color);
 }
 
@@ -772,9 +772,9 @@ body,
 .jm-modal-actions {
   display: flex;
   justify-content: flex-end;
-  gap: 8px;
-  margin-top: 12px;
-  padding-top: 10px;
+  gap: 10px;
+  margin-top: 16px;
+  padding-top: 14px;
   border-top: 1px solid var(--border-color);
 }
 
@@ -822,17 +822,17 @@ body,
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px;
-  padding: 9px 11px;
-  border-radius: 8px;
+  gap: 12px;
+  padding: 13px 15px;
+  border-radius: 10px;
   background: var(--bg-subtle);
   border: 1px solid var(--border-color);
-  font-size: 0.78rem;
+  font-size: 0.79rem;
 }
 
 .auto-link-url {
-  margin-top: 2px;
-  font-size: 0.73rem;
+  margin-top: 3px;
+  font-size: 0.74rem;
   word-break: break-all;
 }
 
@@ -842,8 +842,8 @@ body,
 }
 
 .compact-subform {
-  padding: 10px 11px;
-  border-radius: 8px;
+  padding: 14px 16px;
+  border-radius: 10px;
   background: var(--bg-subtle);
   border: 1px solid var(--border-color);
 }
@@ -853,13 +853,13 @@ body,
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px;
-  padding: 9px 11px;
-  border-radius: 8px;
+  gap: 12px;
+  padding: 13px 16px;
+  border-radius: 10px;
   background: var(--bg-subtle);
   border: 1px solid var(--border-color);
-  margin-top: 6px;
-  font-size: 0.82rem;
+  margin-top: 10px;
+  font-size: 0.83rem;
 }
 
 /* Receipt Preview Styling */
@@ -998,16 +998,16 @@ body,
 .notif-list-stack {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
 }
 
 .notif-card {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
-  border-radius: 9px;
+  gap: 14px;
+  padding: 14px 16px;
+  border-radius: 10px;
   border: 1px solid var(--border-color);
   background: var(--bg-subtle);
 }
@@ -1035,24 +1035,24 @@ body,
   background: var(--bg-subtle);
   border: 1px solid var(--border-color);
   border-radius: 10px;
-  padding: 11px 12px;
-  margin-bottom: 10px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
 }
 
 .size-matrix-box .matrix-title {
   display: block;
-  font-size: 0.73rem;
+  font-size: 0.74rem;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--text-secondary);
-  margin-bottom: 8px;
+  margin-bottom: 10px;
 }
 
 .size-grid {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 8px;
+  gap: 10px;
   width: 100%;
 }
 
@@ -1153,10 +1153,10 @@ body,
   border: 1px solid var(--border-color);
   border-left: 4px solid var(--brand-red);
   border-radius: 10px;
-  padding: 12px 14px;
+  padding: 16px 18px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 14px;
 }
 
 .staff-profile-head {
@@ -1164,20 +1164,20 @@ body,
   align-items: flex-start;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 12px;
 }
 
 .staff-profile-meta-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
+  gap: 12px;
 }
 
 .staff-meta-item {
   background: var(--bg-card);
   border: 1px solid var(--border-color);
   border-radius: 8px;
-  padding: 8px 10px;
+  padding: 11px 13px;
   min-width: 0;
 }
 
@@ -1869,10 +1869,11 @@ body,
   background: var(--bg-subtle);
   border: 1.5px solid var(--border-strong);
   border-radius: 10px;
-  padding: 10px 12px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
 
@@ -1924,9 +1925,9 @@ body,
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
-  min-height: 28px;
-  padding: 5px 7px;
+  gap: 6px;
+  min-height: 32px;
+  padding: 7px 9px;
   border-radius: 8px;
   background: var(--bg-card);
   border: 1px solid var(--border-color);
@@ -1980,7 +1981,7 @@ body,
 .ms-options-grid {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 7px;
 }
 
 .ms-option-chip {
@@ -2122,14 +2123,14 @@ body,
 }
 
 .dash-kpi-strip {
-  gap: 12px;
+  gap: 16px;
 }
 
 .kpi-box-with-icon {
   flex-direction: row !important;
   align-items: center;
-  gap: 12px !important;
-  padding: 13px 15px !important;
+  gap: 14px !important;
+  padding: 16px 18px !important;
 }
 
 .kpi-box-body {
@@ -2181,12 +2182,7 @@ body,
 
 .app-layout.sidebar-collapsed .sidebar-item {
   justify-content: center;
-  padding: 6px;
-}
-
-.app-layout.sidebar-collapsed .nav-icon-badge {
-  width: 34px;
-  height: 34px;
+  padding: 10px 8px;
 }
 
 /* ================= GLOBAL SEARCH BOX FORMATTING (NO CLIPPING / OVERLAP) ================= */

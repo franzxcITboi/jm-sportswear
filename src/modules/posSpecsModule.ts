@@ -1072,7 +1072,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
 
           <form id="posCreateOrderForm" novalidate>
             <!-- PHOTO 8: Jersey Design Template moved UP to top of Create Custom Order -->
-            <div class="upload-box" style="margin-bottom:8px;">
+            <div class="upload-box">
               <input type="file" id="posTemplateInput" accept="image/jpeg,image/png,image/webp,image/*" hidden />
               <div class="upload-left">
                 ${
@@ -1118,9 +1118,9 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
                 : phoneValid
                 ? "input-valid"
                 : "";
-              return `<div class="size-matrix-box" style="margin-bottom:8px;">
+              return `<div class="size-matrix-box">
               <span class="matrix-title">Customer Information</span>
-              <div class="field" style="margin-bottom:8px;">
+              <div class="field">
                 <label for="posClientInput">Customer Name *</label>
                 <input
                   type="text"

@@ -660,7 +660,7 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
   const panel1Html = `
     <div id="staffPanel1View" ${
       activePanel !== "staff-attendance" ? "hidden" : ""
-    } style="display:${activePanel === "staff-attendance" ? "flex" : "none"};flex-direction:column;gap:14px;">
+    } style="display:${activePanel === "staff-attendance" ? "flex" : "none"};flex-direction:column;gap:18px;">
       <!-- 1A. FULL-WIDTH LANDSCAPE STAFF OVERVIEW & PROFILES -->
       <section class="module-card staff-overview-landscape-card" id="staffProfilesSection">
         <div class="module-top">
@@ -1066,7 +1066,7 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
   const panel2Html = `
     <div id="staffPanel2View" ${
       activePanel !== "payroll-salary" ? "hidden" : ""
-    } style="display:${activePanel === "payroll-salary" ? "flex" : "none"};flex-direction:column;gap:12px;">
+    } style="display:${activePanel === "payroll-salary" ? "flex" : "none"};flex-direction:column;gap:18px;">
       <!-- 2A. Overall Monthly Salary of All Staff & Month/Year Selector -->
       <section class="module-card" id="overallMonthlySalarySection">
         <div class="module-top">
