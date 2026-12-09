@@ -559,3 +559,268 @@ export function buildSalesReportXlsxBytes(params: {
 
   return buildZipArchive(files);
 }
+
+export interface SalesLedgerExcelRow {
+  logNo: string;
+  orNumber: string;
+  isoDate: string;
+  dateTime: string;
+  categoryLabel: string;
+  orderRef: string;
+  particulars: string;
+  clientName: string;
+  qty: number;
+  unitPrice: number;
+  paymentType: string;
+  paymentMethod: string;
+  referenceNumber: string;
+  amountPaid: number;
+  liveBalance: number;
+  statusLabel: string;
+  remarks: string;
+}
+
+/**
+ * Generates a genuine, formatted `.xlsx` workbook for the Sales History Ledger
+ * using the exact filtered ledger rows & totals shown on screen.
+ */
+export function buildSalesLedgerXlsxBytes(params: {
+  filterSummary: string;
+  generatedAt: string;
+  rows: SalesLedgerExcelRow[];
+  rawFilteredEntries: SalesLogbookEntry[];
+}): Uint8Array {
+  const rev = computeSalesRevenueBreakdown(params.rawFilteredEntries);
+  const ledgerRows: ExcelCell[][] = [
+    [{ v: "JM MAKER SPORTSWEAR — SALES HISTORY LEDGER", s: ST_TITLE }],
+    [{ v: `Active Filters: ${params.filterSummary}`, s: ST_BOLD }],
+    [
+      {
+        v: `Generated: ${params.generatedAt} | Verified Transactions Only`,
+        s: ST_DEFAULT,
+      },
+    ],
+    [],
+    [
+      { v: "Transaction Date", s: ST_HEADER },
+      { v: "Transaction ID", s: ST_HEADER },
+      { v: "OR Number", s: ST_HEADER },
+      { v: "Category", s: ST_HEADER },
+      { v: "Order Ref", s: ST_HEADER },
+      { v: "Order Details / Item", s: ST_HEADER },
+      { v: "Customer", s: ST_HEADER },
+      { v: "Quantity (pcs)", s: ST_HEADER },
+      { v: "Unit Price (PHP)", s: ST_HEADER },
+      { v: "Payment Type", s: ST_HEADER },
+      { v: "Payment Method", s: ST_HEADER },
+      { v: "Reference Number", s: ST_HEADER },
+      { v: "Amount Paid (PHP)", s: ST_HEADER },
+      { v: "Remaining Balance (PHP)", s: ST_HEADER },
+      { v: "Payment Status", s: ST_HEADER },
+      { v: "Remarks", s: ST_HEADER },
+    ],
+  ];
+
+  const dataStartRow = 6;
+  let totalAmount = 0;
+
+  if (params.rows.length === 0) {
+    ledgerRows.push([
+      {
+        v: "No verified sales transactions match the selected filters.",
+        s: ST_DEFAULT,
+      },
+    ]);
+  } else {
+    for (const r of params.rows) {
+      const amt = roundCurrency(r.amountPaid);
+      totalAmount = roundCurrency(totalAmount + amt);
+      ledgerRows.push([
+        { v: r.isoDate || "", s: ST_DEFAULT },
+        { v: r.logNo || "", s: ST_BOLD },
+        { v: r.orNumber || "", s: ST_DEFAULT },
+        { v: r.categoryLabel, s: ST_BOLD },
+        { v: r.orderRef || "", s: ST_DEFAULT },
+        { v: r.particulars || "", s: ST_DEFAULT },
+        { v: r.clientName || "", s: ST_BOLD },
+        { v: Math.max(0, Number(r.qty) || 0), s: ST_INT },
+        { v: roundCurrency(r.unitPrice), s: ST_CURRENCY },
+        { v: r.paymentType || "", s: ST_DEFAULT },
+        { v: r.paymentMethod || "Cash", s: ST_DEFAULT },
+        { v: r.referenceNumber || "", s: ST_DEFAULT },
+        { v: amt, s: ST_CURRENCY },
+        { v: roundCurrency(r.liveBalance), s: ST_CURRENCY },
+        { v: r.statusLabel, s: ST_BOLD },
+        { v: r.remarks || "", s: ST_DEFAULT },
+      ]);
+    }
+
+    const dataEndRow = dataStartRow + params.rows.length - 1;
+    ledgerRows.push([
+      { v: "GRAND TOTAL", s: ST_TOTAL_LABEL },
+      { v: `${params.rows.length} txn(s)`, s: ST_TOTAL_LABEL },
+      { v: "", s: ST_TOTAL_LABEL },
+      { v: "", s: ST_TOTAL_LABEL },
+      { v: "", s: ST_TOTAL_LABEL },
+      { v: "Filtered Verified Sales Ledger Total", s: ST_TOTAL_LABEL },
+      { v: "", s: ST_TOTAL_LABEL },
+      { v: rev.totalUnitsSold, s: ST_TOTAL_INT },
+      { v: "", s: ST_TOTAL_LABEL },
+      { v: "", s: ST_TOTAL_LABEL },
+      { v: "", s: ST_TOTAL_LABEL },
+      { v: "", s: ST_TOTAL_LABEL },
+      {
+        v: totalAmount,
+        f: `SUM(M${dataStartRow}:M${dataEndRow})`,
+        s: ST_TOTAL_CURRENCY,
+      },
+      { v: "", s: ST_TOTAL_LABEL },
+      { v: "VERIFIED", s: ST_TOTAL_LABEL },
+      { v: "", s: ST_TOTAL_LABEL },
+    ]);
+  }
+
+  const ledgerSheet: ExcelSheetSpec = {
+    name: "Sales Ledger",
+    colWidths: [16, 15, 16, 16, 12, 34, 22, 14, 16, 18, 15, 20, 18, 20, 18, 30],
+    rows: ledgerRows,
+  };
+
+  const summarySheet: ExcelSheetSpec = {
+    name: "Summary",
+    colWidths: [28, 18, 18, 22],
+    rows: [
+      [{ v: "JM MAKER SPORTSWEAR — LEDGER EXPORT SUMMARY", s: ST_TITLE }],
+      [{ v: `Filters Applied: ${params.filterSummary}`, s: ST_BOLD }],
+      [{ v: `Generated: ${params.generatedAt}`, s: ST_DEFAULT }],
+      [],
+      [{ v: "CATEGORY TOTALS", s: ST_SECTION }],
+      [
+        { v: "Sales Category", s: ST_HEADER },
+        { v: "Transactions", s: ST_HEADER },
+        { v: "Units Sold (pcs)", s: ST_HEADER },
+        { v: "Verified Revenue (PHP)", s: ST_HEADER },
+      ],
+      [
+        { v: "Custom Orders", s: ST_BOLD },
+        { v: rev.customOrdersTxns, s: ST_INT },
+        { v: rev.customOrdersUnits, s: ST_INT },
+        { v: rev.customOrdersRevenue, s: ST_CURRENCY },
+      ],
+      [
+        { v: "Finished Goods", s: ST_BOLD },
+        { v: rev.stockSalesTxns, s: ST_INT },
+        { v: rev.stockSalesUnits, s: ST_INT },
+        { v: rev.stockSalesRevenue, s: ST_CURRENCY },
+      ],
+      [
+        { v: "GRAND TOTAL", s: ST_TOTAL_LABEL },
+        { v: rev.totalTransactions, f: "SUM(B7:B8)", s: ST_TOTAL_INT },
+        { v: rev.totalUnitsSold, f: "SUM(C7:C8)", s: ST_TOTAL_INT },
+        { v: rev.totalRevenue, f: "SUM(D7:D8)", s: ST_TOTAL_CURRENCY },
+      ],
+      [],
+      [{ v: "PAYMENT METHOD TOTALS", s: ST_SECTION }],
+      [
+        { v: "Payment Method", s: ST_HEADER },
+        { v: "Verified Amount (PHP)", s: ST_HEADER },
+      ],
+      [
+        { v: "Cash", s: ST_BOLD },
+        { v: rev.cashTotal, s: ST_CURRENCY },
+      ],
+      [
+        { v: "GCash", s: ST_BOLD },
+        { v: rev.gcashTotal, s: ST_CURRENCY },
+      ],
+      [
+        { v: "Bank Transfer", s: ST_BOLD },
+        { v: rev.bankTotal, s: ST_CURRENCY },
+      ],
+      [
+        { v: "Maya", s: ST_BOLD },
+        { v: rev.mayaTotal, s: ST_CURRENCY },
+      ],
+      [
+        { v: "TOTAL COLLECTED", s: ST_TOTAL_LABEL },
+        { v: rev.totalRevenue, f: "SUM(B13:B16)", s: ST_TOTAL_CURRENCY },
+      ],
+    ],
+  };
+
+  const sheets: ExcelSheetSpec[] = [ledgerSheet, summarySheet];
+
+  const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+  ${sheets
+    .map(
+      (_, i) =>
+        `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
+    )
+    .join("\n  ")}
+</Types>`;
+
+  const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>`;
+
+  const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    ${sheets
+      .map(
+        (sh, i) =>
+          `<sheet name="${escapeXml(sh.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`
+      )
+      .join("\n    ")}
+  </sheets>
+</workbook>`;
+
+  const workbookRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  ${sheets
+    .map(
+      (_, i) =>
+        `<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`
+    )
+    .join("\n  ")}
+  <Relationship Id="rId${sheets.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>`;
+
+  const files: Array<{ path: string; content: string }> = [
+    { path: "[Content_Types].xml", content: contentTypesXml },
+    { path: "_rels/.rels", content: rootRelsXml },
+    { path: "xl/workbook.xml", content: workbookXml },
+    { path: "xl/_rels/workbook.xml.rels", content: workbookRelsXml },
+    { path: "xl/styles.xml", content: STYLES_XML },
+    ...sheets.map((sh, i) => ({
+      path: `xl/worksheets/sheet${i + 1}.xml`,
+      content: buildWorksheetXml(sh),
+    })),
+  ];
+
+  return buildZipArchive(files);
+}
+
+/** Triggers a reliable browser/mobile download for a generated `.xlsx` workbook. */
+export function downloadXlsxBlob(xlsxBytes: Uint8Array, filename: string): string {
+  const safeBytes = new Uint8Array(xlsxBytes);
+  const blob = new Blob([safeBytes], {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  });
+  const blobUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = blobUrl;
+  a.download = filename;
+  a.rel = "noopener noreferrer";
+  a.style.display = "none";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  return blobUrl;
+}

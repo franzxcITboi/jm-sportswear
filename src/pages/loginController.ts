@@ -32,9 +32,11 @@ import {
   saveOwnerSession,
   saveRememberedEmail,
   signInOwnerAsync,
+  signOutOwnerAsync,
   validateLoginForm,
   validateOwnerRegistration,
 } from "../services/authService";
+import { claimActiveSessionAsync } from "../services/sessionLimitService";
 import {
   sendLoginEmailOtp,
   sendRecoveryEmailOtp,
@@ -797,6 +799,15 @@ export function initLoginController(
     (Boolean(callbackErrorDesc) ||
       /access_token=|type=signup|type=recovery|type=email/i.test(rawHash) ||
       /[?&](code|token_hash)=/i.test(rawSearch));
+  const sessionNoticeParam = searchParams.get("session_notice") || "";
+  if (sessionNoticeParam) {
+    showStatusMessage(sessionNoticeParam, "error");
+    try {
+      window.history.replaceState({}, document.title, window.location.pathname);
+    } catch {
+      // ignore
+    }
+  }
 
   if (hasSupabaseCallback) {
     void (async () => {
@@ -841,6 +852,16 @@ export function initLoginController(
     void (async () => {
       const existing = await hydrateOwnerSessionAsync();
       if (isSessionAuthenticated(existing) && existing) {
+        const claim = await claimActiveSessionAsync();
+        if (!claim.allowed) {
+          await signOutOwnerAsync();
+          showStatusMessage(
+            claim.error ||
+              `Maximum simultaneous active users reached (${claim.activeCount}/${claim.maxAllowed}). Please try again later.`,
+            "error"
+          );
+          return;
+        }
         markLogin2FAVerified(existing.email);
         callbacks.onAuthenticated(existing);
       }
@@ -1264,9 +1285,8 @@ export function initLoginController(
 
     setButtonLoading(loginBtn, true, "Signing In...", "SIGN IN");
     const result = await signInOwnerAsync(formData);
-    setButtonLoading(loginBtn, false, "Signing In...", "SIGN IN");
-
     if (!result.authenticated || !result.session) {
+      setButtonLoading(loginBtn, false, "Signing In...", "SIGN IN");
       const outcome = await recordAuthAttemptOutcome(cleanEmail, "signin", false);
       shakeEl(loginCard);
 
@@ -1282,6 +1302,21 @@ export function initLoginController(
         isOperationalErr && result.error
           ? result.error
           : "Invalid email or password. Please check your credentials and try again.",
+        "error"
+      );
+      return;
+    }
+
+    // Atomically enforce maximum simultaneous active users on the server before granting access
+    const sessionClaim = await claimActiveSessionAsync();
+    setButtonLoading(loginBtn, false, "Signing In...", "SIGN IN");
+
+    if (!sessionClaim.allowed) {
+      await signOutOwnerAsync();
+      shakeEl(loginCard);
+      showStatusMessage(
+        sessionClaim.error ||
+          `Maximum simultaneous active users reached (${sessionClaim.activeCount}/${sessionClaim.maxAllowed} active). Please wait for another user to sign out or an inactive session to expire.`,
         "error"
       );
       return;
@@ -1396,6 +1431,17 @@ export function initLoginController(
     }
 
     if (regResult.session) {
+      const claim = await claimActiveSessionAsync();
+      if (!claim.allowed) {
+        await signOutOwnerAsync();
+        setAuthMode(false);
+        showStatusMessage(
+          claim.error ||
+            `Owner account created, but maximum simultaneous active users reached (${claim.activeCount}/${claim.maxAllowed}). Please sign in once a slot opens.`,
+          "error"
+        );
+        return;
+      }
       markLogin2FAVerified(regResult.session.email);
       saveRememberedEmail(regResult.session.email, true);
       showStatusMessage(

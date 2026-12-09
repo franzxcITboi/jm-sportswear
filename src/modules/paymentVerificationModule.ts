@@ -101,6 +101,10 @@ export function initPaymentVerificationModule(ctx: ModuleContext): {
   let searchQuery = "";
   let rejectingSubmissionId: string | null = null;
   let revokingConfirmSubmissionId: string | null = null;
+  let confirmModalSubId: string | null = null;
+  let confirmModalBusy = false;
+  let confirmModalError: string | null = null;
+  let confirmModalErrorCode: string | null = null;
   let selectedLinkOrderId = "";
   let highlightedLinkToken = "";
   let inFlightSubmissionId: string | null = null;
@@ -608,6 +612,137 @@ export function initPaymentVerificationModule(ctx: ModuleContext): {
           </table>
         </div>
       </section>
+      ${renderTwoStepConfirmModalHtml(submissions, orders)}
+    `;
+  }
+
+  function renderTwoStepConfirmModalHtml(
+    submissions: PaymentProofSubmission[],
+    orders: CustomOrder[]
+  ): string {
+    if (!confirmModalSubId) return "";
+    const sub = submissions.find((s) => s.id === confirmModalSubId);
+    if (!sub) return "";
+    const linkedOrder = orders.find((o) => o.id === sub.orderId);
+    const currentRem = linkedOrder
+      ? computeRemainingBalance(linkedOrder.totalAmount, linkedOrder.amountPaid)
+      : null;
+    const projectedRem =
+      currentRem !== null ? Math.max(0, roundCurrency(currentRem - sub.amount)) : null;
+
+    return `
+      <div id="payTwoStepModalBackdrop" class="jm-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="payTwoStepModalTitle">
+        <div class="jm-modal-card" style="max-width:540px;">
+          <div class="jm-modal-head">
+            <div>
+              <span class="module-tag ${confirmModalBusy ? "tag-amber" : "tag-blue"}" style="margin-bottom:4px;display:inline-flex;">
+                ${confirmModalBusy ? "Step 2 of 2 • Saving to Database..." : "Step 1 of 2 • Review & Confirm Payment"}
+              </span>
+              <h3 id="payTwoStepModalTitle" style="margin:2px 0 0;">Confirm Payment Verification</h3>
+            </div>
+            <button type="button" class="preview-close-btn" id="payTwoStepCloseBtn" aria-label="Close confirmation modal" ${
+              confirmModalBusy ? "disabled" : ""
+            }>&times;</button>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:12px;margin-top:8px;">
+            <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;background:var(--bg-subtle);border:1px solid var(--border-color);border-radius:10px;padding:12px;">
+              <div>
+                <div style="font-size:0.7rem;text-transform:uppercase;letter-spacing:0.04em;color:var(--text-muted);font-weight:700;">Customer</div>
+                <div style="font-size:0.88rem;font-weight:700;color:var(--text-primary);margin-top:2px;">${escapeHtml(sub.buyerName)}</div>
+              </div>
+              <div>
+                <div style="font-size:0.7rem;text-transform:uppercase;letter-spacing:0.04em;color:var(--text-muted);font-weight:700;">Order Reference</div>
+                <div style="font-size:0.88rem;font-weight:700;color:var(--text-primary);margin-top:2px;">Order #${escapeHtml(sub.orderId)} &bull; ${escapeHtml(sub.submissionCode)}</div>
+              </div>
+              <div>
+                <div style="font-size:0.7rem;text-transform:uppercase;letter-spacing:0.04em;color:var(--text-muted);font-weight:700;">Payment Amount</div>
+                <div style="font-size:1.05rem;font-weight:800;color:var(--green-text);margin-top:2px;">${formatPeso(sub.amount, true)}</div>
+              </div>
+              <div>
+                <div style="font-size:0.7rem;text-transform:uppercase;letter-spacing:0.04em;color:var(--text-muted);font-weight:700;">Current Status</div>
+                <div style="margin-top:3px;"><span class="status-pill status-pending">${escapeHtml(formatProofStatusLabel(sub.status))}</span></div>
+              </div>
+              <div>
+                <div style="font-size:0.7rem;text-transform:uppercase;letter-spacing:0.04em;color:var(--text-muted);font-weight:700;">Method &amp; Reference #</div>
+                <div style="font-size:0.84rem;font-weight:600;color:var(--text-primary);margin-top:2px;">${escapeHtml(sub.paymentMethod)} &bull; <code>${escapeHtml(sub.referenceNumber)}</code></div>
+              </div>
+              <div>
+                <div style="font-size:0.7rem;text-transform:uppercase;letter-spacing:0.04em;color:var(--text-muted);font-weight:700;">Balance After Confirm</div>
+                <div style="font-size:0.84rem;font-weight:700;color:${
+                  projectedRem === 0 ? "var(--green-text)" : "var(--text-primary)"
+                };margin-top:2px;">
+                  ${
+                    currentRem !== null && projectedRem !== null
+                      ? `${formatPeso(currentRem, true)} &rarr; ${
+                          projectedRem === 0 ? "PAID (₱0.00)" : formatPeso(projectedRem, true)
+                        }`
+                      : "Verified into Sales History"
+                  }
+                </div>
+              </div>
+            </div>
+
+            ${
+              sub.proofImageDataUrl
+                ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;border:1px solid var(--border-color);border-radius:10px;padding:8px 10px;">
+                    <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+                      <img src="${escapeHtml(sub.proofImageDataUrl)}" alt="Payment Proof" style="width:48px;height:48px;object-fit:cover;border-radius:6px;border:1px solid var(--border-color);flex-shrink:0;" />
+                      <div style="min-width:0;">
+                        <div style="font-size:0.8rem;font-weight:600;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(sub.proofFileName || "Payment Screenshot")}</div>
+                        <div style="font-size:0.72rem;color:var(--text-muted);">Submitted ${escapeHtml(sub.submittedAt)}</div>
+                      </div>
+                    </div>
+                    <button type="button" class="btn btn-light btn-sm" data-preview-src="${escapeHtml(
+                      sub.proofImageDataUrl
+                    )}" data-preview-title="Payment Proof — #${escapeHtml(sub.orderId)}">Inspect Proof</button>
+                  </div>`
+                : ""
+            }
+
+            <p style="margin:0;font-size:0.8rem;color:var(--text-secondary);line-height:1.45;">
+              Please confirm that you have received <strong>${formatPeso(sub.amount, true)}</strong> via <strong>${escapeHtml(sub.paymentMethod)}</strong> (Ref: <code>${escapeHtml(sub.referenceNumber)}</code>). Clicking <strong>Confirm &amp; Credit Payment</strong> will permanently update the order balance and record this verified transaction in Supabase.
+            </p>
+
+            ${
+              confirmModalError
+                ? `<div role="alert" style="background:rgba(220,38,38,0.08);border:1px solid rgba(220,38,38,0.45);border-left:4px solid var(--brand-red);border-radius:8px;padding:10px 12px;color:var(--brand-red);font-size:0.81rem;line-height:1.45;">
+                    <strong style="display:block;margin-bottom:3px;">${
+                      confirmModalErrorCode === "DUPLICATE_REFERENCE"
+                        ? "Duplicate Reference Number Blocked"
+                        : "Payment Confirmation Failed"
+                    }</strong>
+                    <span>${escapeHtml(confirmModalError)}</span>
+                  </div>`
+                : ""
+            }
+
+            <div class="jm-modal-actions" style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--border-color);">
+              <button type="button" class="btn btn-light" id="payTwoStepCancelBtn" ${
+                confirmModalBusy ? "disabled" : ""
+              }>Cancel</button>
+              ${
+                confirmModalError
+                  ? `<button type="button" class="btn btn-danger-outline" id="payTwoStepSwitchRejectBtn" data-switch-reject-id="${escapeHtml(
+                      sub.id
+                    )}" ${confirmModalBusy ? "disabled" : ""}>Reject Proof Instead</button>`
+                  : ""
+              }
+              <button type="button" class="btn btn-red" id="payTwoStepFinalConfirmBtn" data-final-confirm-sub-id="${escapeHtml(
+                sub.id
+              )}" ${confirmModalBusy ? "disabled" : ""}>
+                ${
+                  confirmModalBusy
+                    ? "Confirming Payment..."
+                    : confirmModalError
+                    ? "Retry Confirmation"
+                    : "Confirm & Credit Payment"
+                }
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
     `;
   }
 
@@ -739,36 +874,120 @@ export function initPaymentVerificationModule(ctx: ModuleContext): {
       return;
     }
 
+    // Step 1: Open Two-Step Payment Confirmation Modal with full transaction review
     const approveBtn = target.closest("[data-approve-sub-id]") as HTMLElement | null;
     if (approveBtn) {
       const subId = approveBtn.getAttribute("data-approve-sub-id") || "";
-      if (!subId || inFlightSubmissionId === subId) return;
+      if (!subId || inFlightSubmissionId === subId || confirmModalBusy) return;
 
-      const confirmed = await ctx.confirmAction({
-        title: "Confirm Payment",
-        message:
-          "Are you sure you want to confirm that this payment has been received and verified?",
-        confirmLabel: "Confirm",
-      });
-      if (!confirmed) return;
-
-      inFlightSubmissionId = subId;
+      confirmModalSubId = subId;
+      confirmModalBusy = false;
+      confirmModalError = null;
+      confirmModalErrorCode = null;
       render();
-      const res = await paymentAdapter.verifySubmissionAsync(
-        ctx.state,
-        getOwnerSession(),
-        subId,
-        "Approved"
-      );
-      inFlightSubmissionId = null;
+      return;
+    }
 
-      if (!res.success) {
+    // Two-Step Modal: Close / Cancel (disabled while DB write is in-flight)
+    if (
+      target.id === "payTwoStepModalBackdrop" ||
+      target.closest("#payTwoStepCloseBtn") ||
+      target.closest("#payTwoStepCancelBtn")
+    ) {
+      if (confirmModalBusy) return;
+      confirmModalSubId = null;
+      confirmModalError = null;
+      confirmModalErrorCode = null;
+      render();
+      return;
+    }
+
+    // Two-Step Modal: Switch directly to inline Reject flow if duplicate/invalid proof
+    const switchRejectBtn = target.closest(
+      "#payTwoStepSwitchRejectBtn"
+    ) as HTMLElement | null;
+    if (switchRejectBtn) {
+      if (confirmModalBusy) return;
+      const subId = switchRejectBtn.getAttribute("data-switch-reject-id") || "";
+      confirmModalSubId = null;
+      confirmModalError = null;
+      confirmModalErrorCode = null;
+      rejectingSubmissionId = subId || null;
+      render();
+      const inputEl = document.getElementById(
+        `rejectReasonInput_${subId}`
+      ) as HTMLInputElement | null;
+      if (inputEl) {
+        inputEl.value = "Duplicate reference number — please resubmit new payment receipt";
+        inputEl.focus();
+      }
+      return;
+    }
+
+    // Step 2: Execute authoritative Supabase confirmation inside modal
+    const finalConfirmBtn = target.closest(
+      "#payTwoStepFinalConfirmBtn"
+    ) as HTMLElement | null;
+    if (finalConfirmBtn) {
+      const subId = finalConfirmBtn.getAttribute("data-final-confirm-sub-id") || "";
+      if (!subId || confirmModalBusy || inFlightSubmissionId === subId) return;
+
+      const sub = (ctx.state.paymentProofSubmissions || []).find(
+        (s) => s.id === subId
+      );
+      if (!sub) {
+        confirmModalError = "Payment proof record could not be found. Refresh and try again.";
         render();
-        ctx.showToast(res.error || "Failed to verify payment.");
         return;
       }
-      ctx.refreshAll();
-      ctx.showToast("Payment verified and credited to order, receipt, and sales report.");
+
+      confirmModalBusy = true;
+      confirmModalError = null;
+      confirmModalErrorCode = null;
+      inFlightSubmissionId = subId;
+      render();
+
+      try {
+        const res = await paymentAdapter.verifySubmissionAsync(
+          ctx.state,
+          getOwnerSession(),
+          subId,
+          "Approved"
+        );
+
+        if (!res.success) {
+          confirmModalError =
+            res.error || "Unable to confirm payment in Supabase database.";
+          confirmModalErrorCode = res.code || null;
+          ctx.showToast(confirmModalError);
+          return;
+        }
+
+        // Only close modal & show success AFTER database confirms the operation
+        confirmModalSubId = null;
+        confirmModalError = null;
+        confirmModalErrorCode = null;
+        ctx.refreshAll();
+        ctx.showToast(
+          `Payment verified and credited (${sub.submissionCode} • ${formatPeso(
+            sub.amount,
+            true
+          )}).`
+        );
+      } catch (err) {
+        confirmModalError =
+          err instanceof Error
+            ? err.message
+            : "Unexpected error while confirming payment. Previous status was preserved.";
+        confirmModalErrorCode = null;
+        ctx.showToast(confirmModalError);
+      } finally {
+        confirmModalBusy = false;
+        inFlightSubmissionId = null;
+        if (confirmModalSubId) {
+          render();
+        }
+      }
       return;
     }
 
@@ -901,6 +1120,15 @@ export function initPaymentVerificationModule(ctx: ModuleContext): {
       ctx.showToast(
         "Payment confirmation revoked by owner. Order balance, link, and sales records synchronized."
       );
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && confirmModalSubId && !confirmModalBusy) {
+      confirmModalSubId = null;
+      confirmModalError = null;
+      confirmModalErrorCode = null;
+      render();
     }
   });
 

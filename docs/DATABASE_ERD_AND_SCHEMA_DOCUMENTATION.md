@@ -1,13 +1,13 @@
 # JM Maker Sportswear Management System — Database Implementation, ERD & Schema Documentation
 
 > [!NOTE]
-> Grounded 100% in the **live production Supabase PostgreSQL database** (`sarlozgvoktmwrksxnst`, PostgreSQL 17, Migrations `0001`–`0016` applied): **22 `public` tables** (+ `auth.users`), **371 columns**, **225 constraints**, **114 indexes** (including 4 GIN indexes for multi-select arrays), **43 SQL functions/RPCs**, **28 triggers**, **100% RLS enabled**, and **17 operational tables in `supabase_realtime`**.
+> Grounded 100% in the **live production Supabase PostgreSQL database** (`sarlozgvoktmwrksxnst`, PostgreSQL 17, Migrations `0001`–`0020` applied): **23 `public` tables** (+ `auth.users`), **2 views** (`v_monthly_sales_summary`, `v_staff_monthly_salary_summary`), **367 columns**, **225 constraints**, **114 indexes** (including 5 GIN indexes for multi-select arrays), **46 SQL functions/RPCs**, **31 triggers**, **100% RLS enabled (23/23)**, and **18 operational tables in `supabase_realtime`**.
 
 ---
 
 ## 1. Updated Entity Relationship Diagram (ERD)
 
-All 22 live `public` tables and Supabase `auth.users`, showing Primary Keys (`PK`), Foreign Keys (`FK`), Unique Keys (`UK`), key data types, and exact cardinality (`||--||` 1:1, `||--o{` 1:N optional, `|o--o{` optional parent to many children).
+All **23 live `public` tables** and Supabase `auth.users`, showing Primary Keys (`PK`), Foreign Keys (`FK`), Unique Keys (`UK`), key data types, and exact cardinality (`||--||` 1:1, `||--o{` 1:N optional, `|o--o{` optional parent to many children). Obsolete 0-row tables (`auth_handoff_requests` and `staff_tasks`) and obsolete view `v_staff_performance_summary` were safely removed in Migration `0018` after explicit owner approval.
 
 ```mermaid
 erDiagram
@@ -57,11 +57,25 @@ erDiagram
         timestamptz locked_until
     }
 
-    auth_handoff_requests {
+    app_security_settings {
+        uuid owner_id PK,FK
+        int max_concurrent_sessions
+        int session_inactivity_minutes
+        timestamptz updated_at
+    }
+
+    active_user_sessions {
         uuid id PK
-        text email
-        text status
+        uuid workspace_owner_id FK
+        uuid auth_user_id FK
+        text user_email
+        text user_display_name
+        text session_key UK
+        text device_label
+        timestamptz last_heartbeat_at
         timestamptz expires_at
+        timestamptz revoked_at
+        text revoked_reason
     }
 
     customers {
@@ -117,6 +131,8 @@ erDiagram
         text sku_code UK
         text item_name
         text category
+        text size_info
+        text_arr size_options
         text color_info
         text_arr color_options
         text product_description
@@ -125,6 +141,14 @@ erDiagram
         numeric unit_price
         int low_stock_threshold
         text status
+    }
+
+    inventory_item_sizes {
+        uuid id PK
+        uuid owner_id FK
+        uuid inventory_item_id FK
+        text size_code UK
+        int qty
     }
 
     inventory_movements {
@@ -137,6 +161,7 @@ erDiagram
         int qty_change
         int previous_qty
         int new_qty
+        text idempotency_key UK
     }
 
     payment_verification_links {
@@ -249,16 +274,6 @@ erDiagram
         text payment_method
     }
 
-    staff_tasks {
-        uuid id PK
-        uuid owner_id FK
-        uuid staff_member_id FK
-        uuid linked_order_id FK
-        uuid linked_inventory_item_id FK
-        text task_code UK
-        text status
-    }
-
     notifications {
         uuid id PK
         uuid owner_id FK
@@ -275,19 +290,22 @@ erDiagram
         uuid owner_id FK
         uuid staff_member_id FK
         uuid related_order_id FK
-        uuid related_task_id FK
         text module
         text action
         text action_type
     }
 
-    %% AUTH & OWNERSHIP RELATIONSHIPS
+    %% AUTH, CONCURRENT SESSIONS & OWNERSHIP RELATIONSHIPS
     auth_users ||--|| owner_profiles : "1:1 profile (CASCADE)"
     auth_users |o--o| staff_members : "0..1 future staff login (SET NULL)"
+    auth_users ||--o{ active_user_sessions : "1:N active browser slots (CASCADE)"
+    owner_profiles ||--|| app_security_settings : "1:1 session policy (CASCADE)"
+    owner_profiles ||--o{ active_user_sessions : "workspace active slots (CASCADE)"
     owner_profiles ||--o{ owner_verification_methods : "1:N max 3 emails + 3 phones (CASCADE)"
     owner_profiles ||--o{ customers : "owns workspace (CASCADE)"
     owner_profiles ||--o{ custom_orders : "owns workspace (CASCADE)"
     owner_profiles ||--o{ inventory_items : "owns workspace (CASCADE)"
+    owner_profiles ||--o{ inventory_item_sizes : "owns workspace (CASCADE)"
     owner_profiles ||--o{ staff_members : "owns workspace (CASCADE)"
     owner_profiles ||--o{ sales_transactions : "owns workspace (CASCADE)"
     owner_profiles ||--o{ notifications : "owns workspace (CASCADE)"
@@ -301,13 +319,14 @@ erDiagram
     custom_orders |o--o{ inventory_items : "1:N completed custom pickup (CASCADE)"
     custom_orders |o--o{ inventory_movements : "1:N stock release log (SET NULL)"
 
-    %% PAYMENTS & VERIFIED SALES
+    %% PAYMENTS, FINISHED GOODS SIZES & VERIFIED SALES
     custom_orders |o--o{ payment_verification_links : "1:N tokenized links (SET NULL)"
     payment_verification_links ||--o{ payment_proof_submissions : "1:N buyer proofs (RESTRICT)"
     custom_orders |o--o{ payment_proof_submissions : "1:N order proofs (SET NULL)"
     owner_profiles |o--o{ payment_proof_submissions : "1:N verified_by (SET NULL)"
     payment_proof_submissions |o--o| sales_transactions : "1:1 idempotent ledger entry (SET NULL)"
     custom_orders |o--o{ sales_transactions : "1:N installments & settlements (SET NULL)"
+    inventory_items ||--o{ inventory_item_sizes : "1:N per-size stock XS-XXL (CASCADE)"
     inventory_items |o--o{ sales_transactions : "1:N walk-in stock sales (SET NULL)"
     inventory_items |o--o{ inventory_movements : "1:N stock movements (SET NULL)"
 
@@ -321,9 +340,6 @@ erDiagram
     staff_members ||--o{ staff_salary_records : "1:N weekly/period payroll (CASCADE)"
     staff_salary_records ||--o{ staff_salary_payments : "1:N disbursements (CASCADE)"
     staff_members ||--o{ staff_salary_payments : "1:N salary payouts (CASCADE)"
-    staff_members ||--o{ staff_tasks : "1:N tasks (CASCADE)"
-    custom_orders |o--o{ staff_tasks : "1:N order tasks (SET NULL)"
-    inventory_items |o--o{ staff_tasks : "1:N inventory tasks (SET NULL)"
 
     %% ALERTS & IMMUTABLE AUDIT
     custom_orders |o--o{ notifications : "1:N order alerts (SET NULL)"
@@ -331,7 +347,6 @@ erDiagram
     payment_proof_submissions |o--o{ notifications : "1:N proof alerts (SET NULL)"
     staff_members |o--o{ audit_logs : "1:N actor log (SET NULL)"
     custom_orders |o--o{ audit_logs : "1:N order log (SET NULL)"
-    staff_tasks |o--o{ audit_logs : "1:N task log (SET NULL)"
 ```
 
 ---
@@ -361,9 +376,29 @@ erDiagram
    - `staff_attendance_records` enforces one record per staff per day (`UNIQUE (owner_id, staff_member_id, attendance_date)`).
    - `staff_overtime_records` enforces `overtime_pay = overtime_hours * 100` via `trg_staff_overtime_records_compute` and links optionally to `staff_attendance_records` and `staff_salary_records`.
    - `staff_salary_records` computes `total_earned`, `remaining_balance`, and `status` via `trg_staff_salary_records_compute`, and receives itemized payouts in `staff_salary_payments`.
-7. **Immutable Audit Trail & Server-Only Auth Tables**
+7. **Concurrent Active User Session Limiting (`app_security_settings`, `active_user_sessions`)**
+   - Enforces a configurable cap on simultaneous authenticated users (default `3`, configurable `1–10`) and automatic inactivity timeout (default `15 min`, configurable `2–120 min`) using transaction-scoped advisory locking (`pg_advisory_xact_lock`) inside `claim_active_session()`.
+   - Multi-tab friendly: multiple tabs within the same browser profile share one opaque random `session_key` (never stores passwords, JWTs, or auth tokens) so extra tabs reuse 1 slot instead of exhausting concurrent slots.
+   - Direct client `INSERT`/`UPDATE`/`DELETE` are revoked; all mutations flow exclusively through 6 `SECURITY DEFINER` RPCs (`claim_active_session`, `heartbeat_active_session`, `release_active_session`, `get_concurrent_session_status`, `update_concurrent_session_config`, `revoke_active_session_by_id`).
+8. **Finished Goods Per-Size Stock Tracking (`inventory_item_sizes`)**
+   - `inventory_item_sizes` mirrors `order_size_items` for Finished Goods (`UNIQUE (inventory_item_id, size_code)`), allowing independent stock quantities per size (`XS`, `S`, `M`, `L`, `XL`, `XXL`, plus custom sizes).
+   - `restock_inventory_item_by_size()` atomically updates per-size counts, recomputes `inventory_items.qty` / `size_info` / `status`, enforces idempotency via `inventory_movements.idempotency_key`, and writes full stock movement and audit logs in a single transaction.
+   - `record_walk_in_stock_sale(..., p_size_code)` supports size-specific deductions when selling Finished Goods.
+9. **Immutable Audit Trail & Server-Only Auth Tables**
    - `audit_logs` blocks all `UPDATE` and `DELETE` operations via `trg_audit_logs_immutable`.
-   - `auth_email_otp_challenges`, `auth_rate_limits`, and `auth_handoff_requests` have RLS enabled with zero `anon`/`authenticated` policies; only the backend `auth-otp` Edge Function (`service_role`) and narrow `SECURITY DEFINER` RPCs can access them.
+   - `auth_email_otp_challenges` and `auth_rate_limits` have RLS enabled with zero `anon`/`authenticated` policies; only the backend `auth-otp` Edge Function (`service_role`) and narrow `SECURITY DEFINER` RPCs can access them.
+
+---
+
+## 2A. Security–Functionality–Usability Triad Architectural Alignment
+
+Per owner confirmation, the **Security–Functionality–Usability Triad** is implemented architecturally across all modules and documented here (without adding a decorative triangle widget to the UI):
+
+| Pillar | System Implementation |
+|---|---|
+| **Security** | 100% RLS across all 23 `public` tables; advisory-locked concurrent active user limits (default 3, configurable); inactivity expiration & remote revocation; progressive SMTP OTP (`3m -> 5m -> 8m`, 5-request cap + 10m cooldown) & brute-force lockout; zero passwords/JWTs in session logs; immutable `audit_logs`; server-side duplicate reference & idempotency enforcement (`approve_payment_proof`, `restock_inventory_item_by_size`). |
+| **Functionality** | Atomic two-step Payment Confirmation modal (`approve_payment_proof` + `revoke_payment_proof_confirmation`); unified filtered Sales History Ledger driving multi-page PDF export, multi-sheet `.xlsx` Excel export, and desktop printing from one identical source; per-size Finished Goods restocking (`inventory_item_sizes`) & size-aware walk-in sales; cross-account Realtime sync across 18 tables. |
+| **Usability** | Single-row mobile header with viewport-safe (`position: fixed`) notification & profile popovers; floating fixed toast notifications always visible while scrolled; scroll-safe in-place modal pickers; inline actionable error banners inside modals with Retry / Reject shortcuts; mobile/Messenger WebView PDF download fallbacks; live auto-totaling size grids matching Custom Orders. |
 
 ---
 
@@ -371,24 +406,24 @@ erDiagram
 
 | Website Module / File | Primary Tables Accessed | RPCs Invoked | CRUD Ops | Realtime Sync |
 |---|---|---|---|---|
-| **Login & Progressive OTP** (`index.html`, `loginController.ts`, `auth-otp`) | `auth.users`, `owner_profiles`, `owner_verification_methods`, `auth_email_otp_challenges`, `auth_rate_limits` | `get_auth_limit_status`, `record_verification_send_success`, `record_auth_attempt_outcome`, `find_auth_user_by_email_for_otp` | C / R / U | N/A (Auth Flow) |
-| **Main Dashboard** (`overviewModule.ts`) | `sales_transactions`, `custom_orders`, `inventory_items`, `order_size_items` (4 relocated KPI panels + graph + recent orders + stock) | `get_store_workspace_owner_id` | R | Yes (Live auto-refresh) |
-| **Finished Goods Inventory** (`inventoryModule.ts`) | `inventory_items`, `inventory_movements`, `sales_transactions`, `notifications`, `audit_logs` | `record_walk_in_stock_sale` | C / R / U / D | Yes (`inventory_items`, `inventory_movements`) |
-| **Custom Orders & POS** (`posSpecsModule.ts`) | `customers`, `custom_orders`, `order_size_items`, `order_fulfillment_checklists`, `payment_verification_links`, `sales_transactions`, `notifications`, `audit_logs` | `record_order_payment`, `record_walk_in_stock_sale`, `recalculate_order_payment_status` | C / R / U / D | Yes (All order & payment tables) |
+| **Login & Progressive OTP** (`index.html`, `loginController.ts`, `auth-otp`, `sessionLimitService.ts`) | `auth.users`, `owner_profiles`, `owner_verification_methods`, `auth_email_otp_challenges`, `auth_rate_limits`, `app_security_settings`, `active_user_sessions` | `get_auth_limit_status`, `record_verification_send_success`, `record_auth_attempt_outcome`, `find_auth_user_by_email_for_otp`, `claim_active_session` | C / R / U | N/A (Auth Flow) |
+| **Main Dashboard** (`overviewModule.ts`, `dashboardController.ts`) | `sales_transactions`, `custom_orders`, `inventory_items`, `order_size_items`, `active_user_sessions` | `get_store_workspace_owner_id`, `claim_active_session`, `heartbeat_active_session`, `release_active_session` | R / Session Heartbeat | Yes (Live auto-refresh) |
+| **Finished Goods Inventory** (`inventoryModule.ts`) | `inventory_items`, `inventory_item_sizes`, `inventory_movements`, `sales_transactions`, `notifications`, `audit_logs` | `restock_inventory_item_by_size`, `record_walk_in_stock_sale` | C / R / U / D | Yes (`inventory_items`, `inventory_item_sizes`, `inventory_movements`) |
+| **Custom Orders & POS** (`posSpecsModule.ts`) | `customers`, `custom_orders`, `order_size_items`, `order_fulfillment_checklists`, `payment_verification_links`, `sales_transactions`, `inventory_item_sizes`, `notifications`, `audit_logs` | `record_order_payment`, `record_walk_in_stock_sale`, `recalculate_order_payment_status` | C / R / U / D | Yes (All order & payment tables) |
 | **Order Fulfillment** (`fulfillmentModule.ts`) | `custom_orders`, `order_fulfillment_checklists`, `inventory_items`, `inventory_movements`, `notifications`, `audit_logs` | (Synced via `syncSystemStateToSupabase`) | R / U | Yes (`custom_orders`, `order_fulfillment_checklists`, `order_size_items`) |
-| **Payment Proofs** (`paymentVerificationModule.ts`) | `payment_verification_links`, `payment_proof_submissions`, `custom_orders`, `sales_transactions`, `notifications`, `audit_logs` | `approve_payment_proof`, `reject_payment_proof` | C / R / U | Yes (`payment_verification_links`, `payment_proof_submissions`, `sales_transactions`) |
-| **Buyer Payment Portal** (`buyer.html`, `buyerController.ts`) | `payment_verification_links`, `payment_proof_submissions`, `notifications` (via RPCs only) | `resolve_payment_verification_link`, `submit_tokenized_payment_proof` | R / C (Token-gated) | Triggers Owner Realtime Push |
-| **Sales History Ledger** (`salesLogbookModule.ts`) | `sales_transactions`, `custom_orders`, `customers`, `inventory_items` | — | R (Search, Filter, Print) | Yes (`sales_transactions`) |
-| **Sales Reports & Backup** (`salesReportsModule.ts`) | `sales_transactions`, `owner_profiles` (+ full workspace export/restore) | `reset_owner_store_data` *(see audit note below)* | R / Export / Restore | Yes |
+| **Payment Proofs** (`paymentVerificationModule.ts`) | `payment_verification_links`, `payment_proof_submissions`, `custom_orders`, `sales_transactions`, `notifications`, `audit_logs` | `approve_payment_proof`, `reject_payment_proof`, `revoke_payment_proof_confirmation`, `revoke_payment_verification_link` | C / R / U | Yes (`payment_verification_links`, `payment_proof_submissions`, `sales_transactions`) |
+| **Buyer Payment Portal** (`buyer.html`, `buyerController.ts`) | `payment_verification_links`, `payment_proof_submissions`, `sales_transactions`, `notifications` (via RPCs only) | `resolve_payment_verification_link`, `submit_tokenized_payment_proof` | R / C (Token-gated) | Triggers Owner Realtime Push |
+| **Sales History Ledger** (`salesLogbookModule.ts`, `pdfExport.ts`, `excelExport.ts`) | `sales_transactions`, `custom_orders`, `customers`, `inventory_items` | — | R (Search, Filter, Print, Export PDF, Export `.xlsx`) | Yes (`sales_transactions`) |
+| **Sales Reports & Backup** (`salesReportsModule.ts`) | `sales_transactions`, `owner_profiles` (+ full workspace export/restore) | `reset_owner_store_data` (repaired in Migration `0018`) | R / Export / Restore | Yes |
 | **Staff Monitoring & Payroll** (`staffMonitoringModule.ts`) | `staff_members`, `staff_attendance_records`, `staff_overtime_records`, `staff_salary_records`, `staff_salary_payments`, `audit_logs` | `approve_staff_overtime`, `calculate_and_save_weekly_payroll`, `record_staff_salary_payment_v2` | C / R / U / D | Yes (All 5 staff tables synced across all accounts) |
 | **Notifications & Alerts** (`notificationsModule.ts`) | `notifications` | — | R / U (Mark Read) | Yes (`notifications`) |
-| **Owner Profile & Security Modal** (`avatarModal.ts`) | `owner_profiles`, `owner_verification_methods` | `add_owner_verification_method`, `update_owner_verification_method`, `initiate_verification_method_challenge`, `confirm_verification_method_challenge` | C / R / U / D (Private `auth.uid()`) | Yes (`owner_verification_methods`) |
+| **Owner Profile & Security Modal** (`avatarModal.ts`, `sessionLimitService.ts`) | `owner_profiles`, `owner_verification_methods`, `app_security_settings`, `active_user_sessions` | `add_owner_verification_method`, `update_owner_verification_method`, `initiate_verification_method_challenge`, `confirm_verification_method_challenge`, `get_concurrent_session_status`, `update_concurrent_session_config`, `revoke_active_session_by_id` | C / R / U / D | Yes (`owner_verification_methods`, `active_user_sessions`) |
 
 ---
 
 ## 4. SQL Implementation & Applied Migrations Summary
 
-All **16 migrations** are versioned in `supabase/migrations/` and applied live on Supabase (`sarlozgvoktmwrksxnst`):
+All **20 migrations** are versioned in `supabase/migrations/` and applied live on Supabase (`sarlozgvoktmwrksxnst`):
 
 | # | Migration File | Key Structural Changes |
 |---|---|---|
@@ -401,73 +436,49 @@ All **16 migrations** are versioned in `supabase/migrations/` and applied live o
 | 0011 | `202612030011_sales_category_payment_sync_and_verification_methods.sql` | `sales_category`, `owner_verification_methods` (3-email/3-phone cap trigger), atomic order balance sync |
 | 0012–0013 | `...0012` & `...0013` | `auth_rate_limits`, `auth_handoff_requests`, `auth_email_otp_challenges` (SMTP 6-digit OTP) |
 | 0014 | `202612050014_standardize_plural_table_names.sql` | Renamed `sales_logbook` → `sales_transactions` & `staff_attendance` → `staff_attendance_records` |
-| 0015 | `202612080015_shared_workspace_sync_and_progressive_otp.sql` | Shared multi-account workspace (`is_authorized_store_admin()`, `get_store_workspace_owner_id()`), 16-table shared RLS, `Asia/Manila` dates, progressive OTP (`3m -> 5m -> 8m`, max 5 requests -> 10m cooldown), 15-table Realtime |
-| **0016** | **[202612080016_db_integrity_hardening_and_realtime_sync.sql](../supabase/migrations/202612080016_db_integrity_hardening_and_realtime_sync.sql)** | **Auto-synced `text[]` multi-select array columns + 4 GIN indexes on `inventory_items` & `custom_orders`, progressive OTP CHECK constraints, composite Sales & OTP indexes, and added `order_size_items` & `order_fulfillment_checklists` to `supabase_realtime` (17 tables total)** |
+| 0015 | `202612080015_shared_workspace_sync_and_progressive_otp.sql` | Shared multi-account workspace (`is_authorized_store_admin()`, `get_store_workspace_owner_id()`), shared RLS, `Asia/Manila` dates, progressive OTP (`3m -> 5m -> 8m`, max 5 requests -> 10m cooldown) |
+| 0016 | `202612080016_db_integrity_hardening_and_realtime_sync.sql` | Auto-synced `text[]` multi-select array columns + 4 GIN indexes on `inventory_items` & `custom_orders`, progressive OTP CHECK constraints, Realtime for `order_size_items` & `order_fulfillment_checklists` |
+| 0017 | `202612090017_finish_goods_sizes_and_payment_sync.sql` | Added `inventory_items.size_options text[]` + GIN index, `revoke_payment_proof_confirmation` & `revoke_payment_verification_link` RPCs |
+| **0018** | **[202612090018_sessions_size_stock_payments_and_cleanup.sql](../supabase/migrations/202612090018_sessions_size_stock_payments_and_cleanup.sql)** | **Added `app_security_settings`, `active_user_sessions` + 6 atomic session RPCs; added `inventory_item_sizes`, `inventory_movements.idempotency_key` + `restock_inventory_item_by_size()` + size-aware `record_walk_in_stock_sale()`; dropped stale `sales_logbook_payment_type_check` & upgraded `approve_payment_proof()` / `submit_tokenized_payment_proof()`; executed owner-approved cleanup dropping 0-row `auth_handoff_requests` (+ 6 RPCs), 0-row `staff_tasks` (+ `v_staff_performance_summary` + `audit_logs.related_task_id`), duplicate `idx_customers_owner_lower_name`, and repaired `reset_owner_store_data()`.** |
+| **0019** | **[202612090019_fix_audit_action_types_and_restock_rpc.sql](../supabase/migrations/202612090019_fix_audit_action_types_and_restock_rpc.sql)** | **Extended `chk_audit_logs_action_type` to allow `'security'` and aligned `restock_inventory_item_by_size()` to emit `'inventory_update'`.** |
+| **0020** | **[202612090020_fix_claim_active_session_found_bug.sql](../supabase/migrations/202612090020_fix_claim_active_session_found_bug.sql)** | **Replaced PL/pgSQL `FOUND` check after `SELECT count(*)` with explicit `v_has_existing` boolean in `claim_active_session()` so new sessions insert reliably and 4th simultaneous login is strictly blocked.** |
 
-### Migration 016 SQL Implementation (Applied Live)
+### Approved Database Audit & Safe Cleanup Summary (Migration `0018`)
 
-```sql
--- Auto-synced multi-select arrays + GIN indexes + OTP checks + 17-table Realtime
-ALTER TABLE public.inventory_items
-  ADD COLUMN IF NOT EXISTS color_options text[] NOT NULL DEFAULT '{}'::text[],
-  ADD COLUMN IF NOT EXISTS specification_options text[] NOT NULL DEFAULT '{}'::text[];
-
-ALTER TABLE public.custom_orders
-  ADD COLUMN IF NOT EXISTS color_options text[] NOT NULL DEFAULT '{}'::text[],
-  ADD COLUMN IF NOT EXISTS design_spec_options text[] NOT NULL DEFAULT '{}'::text[];
-
-CREATE INDEX IF NOT EXISTS idx_inventory_items_color_options_gin ON public.inventory_items USING gin (color_options);
-CREATE INDEX IF NOT EXISTS idx_inventory_items_spec_options_gin  ON public.inventory_items USING gin (specification_options);
-CREATE INDEX IF NOT EXISTS idx_custom_orders_color_options_gin   ON public.custom_orders USING gin (color_options);
-CREATE INDEX IF NOT EXISTS idx_custom_orders_design_spec_options_gin ON public.custom_orders USING gin (design_spec_options);
-CREATE INDEX IF NOT EXISTS idx_sales_transactions_owner_category_date ON public.sales_transactions (owner_id, sales_category, transaction_date DESC);
-CREATE INDEX IF NOT EXISTS idx_auth_email_otp_email_purpose_created   ON public.auth_email_otp_challenges (email_hash, purpose, created_at DESC);
-
-ALTER TABLE public.auth_email_otp_challenges
-  ADD CONSTRAINT chk_auth_otp_progressive_expiry CHECK (request_sequence >= 1 AND expiry_minutes IN (3, 5, 8));
-ALTER TABLE public.auth_rate_limits
-  ADD CONSTRAINT chk_auth_rate_limits_otp_request_count CHECK (otp_request_count >= 0);
-
-ALTER PUBLICATION supabase_realtime ADD TABLE public.order_size_items;
-ALTER PUBLICATION supabase_realtime ADD TABLE public.order_fulfillment_checklists;
-```
-
-> [!TIP]
-> **Optional DBA Maintenance SQL (Destructive Operations Left for Manual Execution):**
-> Our live database audit identified two minor pre-existing cleanup items intentionally left untouched by automated non-destructive migrations:
-> 1. Remove duplicate index `idx_customers_owner_lower_name` on `public.customers` (identical to `idx_customers_owner_name`):
->    `DROP INDEX IF EXISTS public.idx_customers_owner_lower_name;`
-> 2. Update `public.reset_owner_store_data()` so line 15 references `public.sales_transactions` (renamed in Migration `014`) instead of the legacy `public.sales_logbook`, and resolves `public.get_store_workspace_owner_id()`.
+- **Retained Active Tables (20 existing + 3 new = 23 `public` tables):** `owner_profiles`, `owner_verification_methods`, `auth_email_otp_challenges`, `auth_rate_limits`, `app_security_settings` *(new)*, `active_user_sessions` *(new)*, `customers`, `custom_orders`, `order_size_items`, `order_fulfillment_checklists`, `inventory_items`, `inventory_item_sizes` *(new)*, `inventory_movements`, `payment_verification_links`, `payment_proof_submissions`, `sales_transactions`, `staff_members`, `staff_attendance_records`, `staff_overtime_records`, `staff_salary_records`, `staff_salary_payments`, `notifications`, `audit_logs`.
+- **Removed After Explicit Owner Approval (0 historical rows verified prior to drop):**
+  1. `public.auth_handoff_requests` + 6 unused `SECURITY DEFINER` RPCs (`create_auth_handoff_request`, `poll_auth_handoff_status`, `claim_auth_handoff_on_origin`, `approve_auth_handoff_from_device`, `complete_same_device_handoff`, `cancel_auth_handoff_request`) — superseded by direct 6-digit Gmail SMTP OTP.
+  2. `public.staff_tasks` + dependent view `public.v_staff_performance_summary` + NULL column `public.audit_logs.related_task_id` — 0 UI modules and 0 rows.
+  3. Obsolete constraint `sales_logbook_payment_type_check` on `sales_transactions` (blocked `'Partial Payment'`) and duplicate index `idx_customers_owner_lower_name` on `customers`.
+  4. Repaired `public.reset_owner_store_data()` to reference `public.sales_transactions`, `public.inventory_item_sizes`, and `public.get_store_workspace_owner_id()`.
+- **Supabase-Managed Auth Tables (`auth.*`):** Completely untouched. All production business records preserved 100% intact.
 
 ---
 
 ## 5. Live Database Audit & Integrity Testing Report
 
-Executed directly against live Supabase PostgreSQL (`sarlozgvoktmwrksxnst`) after Migration `016`:
+Executed directly against live Supabase PostgreSQL (`sarlozgvoktmwrksxnst`) after Migrations `0018`–`0020` (all write tests wrapped in rolled-back transactions so `0` live rows were mutated):
 
 | Test Category | Test Case & Assertion | Live Result | Status |
 |---|---|---|---|
-| **Multi-Select Parsing** | `parse_multiselect_text_array('Red / Black / Gold / red / Neon Lime')` deduplicates case-insensitively | `["Red","Black","Gold","Neon Lime"]` | **PASS** |
-| **Multi-Select Specs** | `parse_multiselect_text_array('V-Neck, Round Neck, Polo Collar, Chest Crest, Back Print, Custom Sleeve Trim')` | All 6 specs preserved | **PASS** |
-| **Existing Row Backfill** | Existing `custom_orders` (`1001`–`1005`) & `inventory_items` (`INV-C-1001`) backfilled into `text[]` arrays | `yellow / purple` → `["yellow","purple"]` | **PASS** |
-| **Order Balance Reconciliation** | Count rows where `remaining_balance <> GREATEST(0, total_amount - amount_paid)` | `0` mismatches across 5 orders | **PASS** |
-| **Size Breakdown Integrity** | Count orders where `total_qty <> SUM(order_size_items.quantity)` | `0` mismatches across 30 size rows | **PASS** |
-| **Checklist 1:1 Integrity** | Count orders missing an `order_fulfillment_checklists` row | `0` missing checklists | **PASS** |
-| **Payroll & OT Formulas** | Salary balance & overtime (`hours × ₱100`) mismatch count | `0` salary & `0` OT mismatches | **PASS** |
-| **Cross-Account Workspace** | Single canonical `owner_id` across `customers`, `custom_orders`, `staff_members`, `sales_transactions` | `single_workspace_owner_ok = true` | **PASS** |
-| **Realtime Publication** | `supabase_realtime` covers all operational tables incl. `order_size_items` & `order_fulfillment_checklists` | `17` tables published (`true`) | **PASS** |
-| **CHECK Constraint (OTP)** | Reject `INSERT` with invalid `expiry_minutes = 99` via `chk_auth_otp_progressive_expiry` | Rejected (`check_violation`) | **PASS** |
-| **CHECK Constraint (Stock)** | Reject `INSERT` into `inventory_items` with `qty = -5` | Rejected (`check_violation`) | **PASS** |
-| **FK Referential Integrity** | Reject orphan `order_size_items` insert with nonexistent `order_id` | Rejected (`foreign_key_violation`) | **PASS** |
+| **Concurrent Session Cap (Slots 1–3)** | `claim_active_session` admits 3 distinct browsers (`activeCount: 1 -> 2 -> 3`) | `allowed = true` for all 3 | **PASS** |
+| **Multi-Tab Slot Reuse** | Same browser `session_key` opening Tab 2 calls `claim_active_session` | `reused = true`, `activeCount = 3` (no extra slot used) | **PASS** |
+| **4th Simultaneous User Blocked** | 4th distinct browser calls `claim_active_session` while 3/3 active | `allowed = false`, clear limit message + security audit log | **PASS** |
+| **Session Heartbeat & Release** | `heartbeat_active_session` returns `active = true`; `release_active_session` frees slot 3; 4th user then admitted | `released = 1`, 4th user `allowed = true` | **PASS** |
+| **Configurable Limit Update** | `update_concurrent_session_config(2, 10)` updates workspace cap & inactivity timeout | `success = true` | **PASS** |
+| **Size-Specific Restock RPC** | `restock_inventory_item_by_size` adds `{S:10, M:15, L:20, XL:5}` (`+50 pcs`) onto `Bulls` (`75 -> 125 pcs`) | `success = true`, `delta = 50`, `sizeBreakdown` persisted | **PASS** |
+| **Restock Idempotency Guard** | Re-submitting same `idempotency_key` (`qa_idem_key_001`) | Blocked (`Duplicate restock prevented`) | **PASS** |
+| **Payment Duplicate Ref Diagnostic** | `approve_payment_proof` on pending proof `PAY-2026-0003` (ref `2153454`) | `code = DUPLICATE_REFERENCE`, `conflictingLogNo = TXN-2026-008` | **PASS** |
+| **Obsolete Object Cleanup** | Verify `auth_handoff_requests`, `staff_tasks`, `v_staff_performance_summary`, `audit_logs.related_task_id`, `sales_logbook_payment_type_check`, `idx_customers_owner_lower_name` removed | All removed; 23 active tables + 2 views intact | **PASS** |
+| **Realtime Publication** | `supabase_realtime` covers all operational tables incl. `active_user_sessions` & `inventory_item_sizes` | `18` tables published (`true`) | **PASS** |
 | **Audit Immutability** | Reject `UPDATE` on `audit_logs` via `trg_audit_logs_immutable` | Rejected (`Audit logs are immutable`) | **PASS** |
-| **Atomic Trigger & Rollback** | Insert synthetic product + custom order → verify auto-populated `text[]` arrays, `remaining_balance = 5000`, `Partially Paid`, auto-checklist → forced `ROLLBACK` → verify `0` rows persisted | All assertions matched; `0` residual rows | **PASS** |
-| **Security Advisors** | Supabase `get_advisors(security)` | `0` ERROR findings; 22/22 tables RLS enabled | **PASS** |
+| **Security Advisors** | Supabase `get_advisors(security)` | `0` ERROR findings; `23/23` tables RLS enabled | **PASS** |
 
 ---
 
-## 6. Complete Live Database Schema Documentation (22 Tables / 371 Columns)
+## 6. Complete Live Database Schema Documentation (23 Tables / 367 Columns)
 
-Every table and column below is extracted directly from live PostgreSQL `information_schema.columns` and `pg_constraint` after Migration `016`.
+Every table and column below mirrors live PostgreSQL `information_schema.columns` and `pg_constraint` after Migrations `0018`–`0020`.
 
 ### `public.owner_profiles` (21 columns | 2 indexes)
 
@@ -563,25 +574,35 @@ Server-only persistent OTP window counters (max 5 requests -> 10-minute cooldown
 | `otp_request_count` | `INTEGER` | â€” | â€” | NOT NULL, DEFAULT 0, CHECK (2) | Count of OTP requests sent in current window (triggers 10-min cooldown at 5). |
 | `otp_window_started_at` | `TIMESTAMPTZ` | â€” | â€” | NULLABLE | Timestamp when current OTP request window began. |
 
-### `public.auth_handoff_requests` (13 columns | 3 indexes)
+### `public.app_security_settings` (4 columns | 1 index)
 
-Legacy cross-device auth handoff table retained for backwards compatibility (0 active rows; superseded by direct 6-digit Gmail SMTP OTP).
+Workspace-level concurrent session policy controlling maximum simultaneous authenticated users (default `3`, configurable `1–10`) and inactivity auto-expiration window (default `15 min`, configurable `2–120 min`). Direct client writes are revoked; updated exclusively via `update_concurrent_session_config()`.
 
 | Column Name | Data Type | PK | Foreign Key | Constraints | Description |
 |---|---|---|---|---|---|
-| `id` | `UUID` | **PK** | â€” | NOT NULL, DEFAULT gen_random_uuid() | Unique UUID primary key. |
-| `email_hash` | `TEXT` | â€” | â€” | NOT NULL | Email hash field for auth_handoff_requests. |
-| `device_nonce_hash` | `TEXT` | â€” | â€” | NOT NULL | Device nonce hash field for auth_handoff_requests. |
-| `flow_type` | `TEXT` | â€” | â€” | NOT NULL, DEFAULT 'login_handoff' | Flow type field for auth_handoff_requests. |
-| `status` | `TEXT` | â€” | â€” | NOT NULL, DEFAULT 'pending', CHECK (1) | Status field for auth_handoff_requests. |
-| `pairing_code_hash` | `TEXT` | â€” | â€” | NULLABLE | Pairing code hash field for auth_handoff_requests. |
-| `pairing_expires_at` | `TIMESTAMPTZ` | â€” | â€” | NULLABLE | Pairing expires at field for auth_handoff_requests. |
-| `pairing_attempts` | `INTEGER` | â€” | â€” | NOT NULL, DEFAULT 0, CHECK (1) | Pairing attempts field for auth_handoff_requests. |
-| `approved_by_user_id` | `UUID` | â€” | â€” | NULLABLE | Approved by user id field for auth_handoff_requests. |
-| `approved_at` | `TIMESTAMPTZ` | â€” | â€” | NULLABLE | Approved at field for auth_handoff_requests. |
-| `consumed_at` | `TIMESTAMPTZ` | â€” | â€” | NULLABLE | Consumed at field for auth_handoff_requests. |
-| `expires_at` | `TIMESTAMPTZ` | â€” | â€” | NOT NULL, DEFAULT (now() + '00:15:00') | Expires at field for auth_handoff_requests. |
-| `created_at` | `TIMESTAMPTZ` | â€” | â€” | NOT NULL, DEFAULT now() | UTC timestamp when the record was created. |
+| `owner_id` | `UUID` | **PK** | REFERENCES `owner_profiles(id)` ON DELETE CASCADE | NOT NULL | Canonical store workspace owner UUID. |
+| `max_concurrent_sessions` | `INTEGER` | — | — | NOT NULL, DEFAULT 3, CHECK (1..10) | Maximum simultaneous authenticated user sessions allowed. |
+| `session_inactivity_minutes` | `INTEGER` | — | — | NOT NULL, DEFAULT 15, CHECK (2..120) | Minutes of idle inactivity before an active session slot expires automatically. |
+| `updated_at` | `TIMESTAMPTZ` | — | — | NOT NULL, DEFAULT now() | Last modified timestamp maintained by `trg_app_security_settings_updated_at`. |
+
+### `public.active_user_sessions` (12 columns | 4 indexes)
+
+Database-backed active authenticated user session tracker enforced atomically with `pg_advisory_xact_lock`. Stores ONLY opaque random `session_key`, display metadata, and timestamps — never passwords, JWTs, or auth tokens. Published to `supabase_realtime`.
+
+| Column Name | Data Type | PK | Foreign Key | Constraints | Description |
+|---|---|---|---|---|---|
+| `id` | `UUID` | **PK** | — | NOT NULL, DEFAULT gen_random_uuid() | Unique session slot UUID. |
+| `workspace_owner_id` | `UUID` | — | REFERENCES `owner_profiles(id)` ON DELETE CASCADE | NOT NULL | Canonical store workspace owner UUID. |
+| `auth_user_id` | `UUID` | — | REFERENCES `auth.users(id)` ON DELETE CASCADE | NOT NULL | Authenticated user owning this browser session slot. |
+| `user_email` | `TEXT` | — | — | NOT NULL, CHECK (length >= 3) | Display email of the signed-in owner/manager. |
+| `user_display_name` | `TEXT` | — | — | NOT NULL, DEFAULT 'JM Maker Owner/Manager' | Display name of the signed-in owner/manager. |
+| `session_key` | `TEXT` | — | — | NOT NULL, UNIQUE, CHECK (length >= 16) | Opaque random per-browser identifier shared across tabs of the same browser (multi-tab safe). |
+| `device_label` | `TEXT` | — | — | NOT NULL, DEFAULT 'Web Browser' | Human-readable browser/device label (e.g., `Chrome on Windows`). |
+| `created_at` | `TIMESTAMPTZ` | — | — | NOT NULL, DEFAULT now() | Timestamp when the slot was claimed. |
+| `last_heartbeat_at` | `TIMESTAMPTZ` | — | — | NOT NULL, DEFAULT now() | Most recent heartbeat timestamp while user was active. |
+| `expires_at` | `TIMESTAMPTZ` | — | — | NOT NULL, CHECK (`expires_at > created_at`) | Automatic server-side slot expiration timestamp. |
+| `revoked_at` | `TIMESTAMPTZ` | — | — | NULLABLE | Non-null once slot is released via logout, inactivity expiry, or admin revocation. |
+| `revoked_reason` | `TEXT` | — | — | NULLABLE | Reason slot closed (`logout`, `expired_inactivity`, `revoked_by_admin`). |
 
 ### `public.customers` (10 columns | 4 indexes)
 
@@ -668,52 +689,68 @@ Normalized per-order jersey size breakdown (XS, S, M, L, XL, XXL) enforcing 1 ro
 | `quality_checked` | `BOOLEAN` | â€” | â€” | NOT NULL, DEFAULT false | Quality checked field for order_fulfillment_checklists. |
 | `updated_at` | `TIMESTAMPTZ` | â€” | â€” | NOT NULL, DEFAULT now() | UTC timestamp automatically updated on modification via set_updated_at() trigger. |
 
-### `public.inventory_items` (19 columns | 6 indexes)
+### `public.inventory_items` (20 columns | 7 indexes)
 
-Finished goods stock apparel and completed custom order pickup batches, storing multi-select color_info/color_options[], product_description/specification_options[], pricing, quantities, low-stock threshold, and stock status.
-
-| Column Name | Data Type | PK | Foreign Key | Constraints | Description |
-|---|---|---|---|---|---|
-| `id` | `UUID` | **PK** | â€” | NOT NULL, DEFAULT gen_random_uuid() | Unique UUID primary key. |
-| `owner_id` | `UUID` | â€” | REFERENCES `owner_profiles(id)` ON DELETE CASCADE | NOT NULL, COMPOSITE UNIQUE (owner_id, sku_code) | Workspace or personal owner UUID referencing owner_profiles(id). |
-| `sku_code` | `TEXT` | â€” | â€” | NOT NULL, COMPOSITE UNIQUE (owner_id, sku_code), CHECK (1) | Sku code field for inventory_items. |
-| `item_name` | `TEXT` | â€” | â€” | NOT NULL, CHECK (1) | Item name field for inventory_items. |
-| `category` | `TEXT` | â€” | â€” | NOT NULL, DEFAULT 'Stock Apparel', CHECK (2) | Category field for inventory_items. |
-| `linked_order_id` | `UUID` | â€” | REFERENCES `custom_orders(id)` ON DELETE CASCADE | CHECK (1) | Linked order id field for inventory_items. |
-| `qty` | `INTEGER` | â€” | â€” | NOT NULL, DEFAULT 0, CHECK (1) | Qty field for inventory_items. |
-| `unit_price` | `NUMERIC(10,2)` | â€” | â€” | NOT NULL, CHECK (1) | Unit price field for inventory_items. |
-| `low_stock_threshold` | `INTEGER` | â€” | â€” | NOT NULL, DEFAULT 10, CHECK (1) | Low stock threshold field for inventory_items. |
-| `status` | `TEXT` | â€” | â€” | NOT NULL, DEFAULT 'In Stock', CHECK (1) | Status field for inventory_items. |
-| `image_url` | `TEXT` | â€” | â€” | NULLABLE | Image url field for inventory_items. |
-| `created_at` | `TIMESTAMPTZ` | â€” | â€” | NOT NULL, DEFAULT now() | UTC timestamp when the record was created. |
-| `updated_at` | `TIMESTAMPTZ` | â€” | â€” | NOT NULL, DEFAULT now() | UTC timestamp automatically updated on modification via set_updated_at() trigger. |
-| `product_description` | `TEXT` | â€” | â€” | NOT NULL, DEFAULT '' | Human-readable multi-select product specifications/details. |
-| `product_subcategory` | `TEXT` | â€” | â€” | NOT NULL, DEFAULT 'Stock Jersey' | Product subcategory field for inventory_items. |
-| `size_info` | `TEXT` | â€” | â€” | NOT NULL, DEFAULT 'Assorted' | Size info field for inventory_items. |
-| `color_info` | `TEXT` | â€” | â€” | NOT NULL, DEFAULT 'Standard' | Human-readable multi-select product colors (e.g., 'Red / Black / Gold'). |
-| `color_options` | `TEXT[]` | â€” | â€” | NOT NULL, DEFAULT '{}' | Auto-synced deduplicated PostgreSQL text[] array of selected/custom colors (GIN indexed). |
-| `specification_options` | `TEXT[]` | â€” | â€” | NOT NULL, DEFAULT '{}' | Auto-synced deduplicated PostgreSQL text[] array of product specifications (GIN indexed). |
-
-### `public.inventory_movements` (14 columns | 5 indexes)
-
-Chronological stock movement audit ledger recording restocks, manual adjustments, finished goods sales, and completed custom order releases.
+Finished goods stock apparel and completed custom order pickup batches, storing multi-select `size_info`/`size_options[]`, `color_info`/`color_options[]`, `product_description`/`specification_options[]`, pricing, total quantities, low-stock threshold, and stock status.
 
 | Column Name | Data Type | PK | Foreign Key | Constraints | Description |
 |---|---|---|---|---|---|
-| `id` | `UUID` | **PK** | â€” | NOT NULL, DEFAULT gen_random_uuid() | Unique UUID primary key. |
-| `owner_id` | `UUID` | â€” | REFERENCES `owner_profiles(id)` ON DELETE CASCADE | NOT NULL, COMPOSITE UNIQUE (owner_id, movement_code) | Workspace or personal owner UUID referencing owner_profiles(id). |
-| `inventory_item_id` | `UUID` | â€” | REFERENCES `inventory_items(id)` ON DELETE SET NULL | NULLABLE | Inventory item id field for inventory_movements. |
-| `related_order_id` | `UUID` | â€” | REFERENCES `custom_orders(id)` ON DELETE SET NULL | NULLABLE | Related order id field for inventory_movements. |
-| `movement_code` | `TEXT` | â€” | â€” | NOT NULL, COMPOSITE UNIQUE (owner_id, movement_code), CHECK (1) | Movement code field for inventory_movements. |
-| `item_name` | `TEXT` | â€” | â€” | NOT NULL, CHECK (1) | Item name field for inventory_movements. |
-| `movement_type` | `TEXT` | â€” | â€” | NOT NULL, CHECK (1) | Movement type field for inventory_movements. |
-| `qty_change` | `INTEGER` | â€” | â€” | NOT NULL | Qty change field for inventory_movements. |
-| `previous_qty` | `INTEGER` | â€” | â€” | NOT NULL, CHECK (1) | Previous qty field for inventory_movements. |
-| `new_qty` | `INTEGER` | â€” | â€” | NOT NULL, CHECK (1) | New qty field for inventory_movements. |
-| `reference_code` | `TEXT` | â€” | â€” | NOT NULL, DEFAULT '' | Reference code field for inventory_movements. |
-| `reason` | `TEXT` | â€” | â€” | NOT NULL, DEFAULT '' | Reason field for inventory_movements. |
-| `actor_name` | `TEXT` | â€” | â€” | NOT NULL, DEFAULT 'JM Maker Owner/Manager' | Actor name field for inventory_movements. |
-| `created_at` | `TIMESTAMPTZ` | â€” | â€” | NOT NULL, DEFAULT now() | UTC timestamp when the record was created. |
+| `id` | `UUID` | **PK** | — | NOT NULL, DEFAULT gen_random_uuid() | Unique UUID primary key. |
+| `owner_id` | `UUID` | — | REFERENCES `owner_profiles(id)` ON DELETE CASCADE | NOT NULL, COMPOSITE UNIQUE (owner_id, sku_code) | Workspace owner UUID referencing `owner_profiles(id)`. |
+| `sku_code` | `TEXT` | — | — | NOT NULL, COMPOSITE UNIQUE (owner_id, sku_code), CHECK (1) | Unique SKU code per workspace. |
+| `item_name` | `TEXT` | — | — | NOT NULL, CHECK (1) | Product name. |
+| `category` | `TEXT` | — | — | NOT NULL, DEFAULT 'Stock Apparel', CHECK (2) | `Stock Apparel` (Finished Goods) or `Completed Custom`. |
+| `linked_order_id` | `UUID` | — | REFERENCES `custom_orders(id)` ON DELETE CASCADE | CHECK (1) | Linked custom order UUID when category is `Completed Custom`. |
+| `qty` | `INTEGER` | — | — | NOT NULL, DEFAULT 0, CHECK (`qty >= 0`) | Total stock quantity across all sizes. |
+| `unit_price` | `NUMERIC(10,2)` | — | — | NOT NULL, CHECK (`unit_price >= 0`) | Selling price per piece in PHP. |
+| `low_stock_threshold` | `INTEGER` | — | — | NOT NULL, DEFAULT 10, CHECK (`>= 0`) | Threshold below which item status becomes `Low Stock`. |
+| `status` | `TEXT` | — | — | NOT NULL, DEFAULT 'In Stock', CHECK (1) | `In Stock`, `Low Stock`, `Out of Stock`, `Pending Release`, or `Released`. |
+| `image_url` | `TEXT` | — | — | NULLABLE | Product thumbnail image URL / data URI. |
+| `created_at` | `TIMESTAMPTZ` | — | — | NOT NULL, DEFAULT now() | UTC creation timestamp. |
+| `updated_at` | `TIMESTAMPTZ` | — | — | NOT NULL, DEFAULT now() | Auto-updated modification timestamp. |
+| `product_description` | `TEXT` | — | — | NOT NULL, DEFAULT '' | Human-readable multi-select product specifications/details. |
+| `product_subcategory` | `TEXT` | — | — | NOT NULL, DEFAULT 'Stock Jersey' | Finished-goods apparel subcategory. |
+| `size_info` | `TEXT` | — | — | NOT NULL, DEFAULT 'Assorted' | Human-readable summary of available sizes (e.g., `S, M, L, XL`). |
+| `size_options` | `TEXT[]` | — | — | NOT NULL, DEFAULT '{}' | Auto-synced PostgreSQL `text[]` array of sizes (GIN indexed). |
+| `color_info` | `TEXT` | — | — | NOT NULL, DEFAULT 'Standard' | Human-readable multi-select product colors (e.g., `Red / Black / Gold`). |
+| `color_options` | `TEXT[]` | — | — | NOT NULL, DEFAULT '{}' | Auto-synced deduplicated PostgreSQL `text[]` array of colors (GIN indexed). |
+| `specification_options` | `TEXT[]` | — | — | NOT NULL, DEFAULT '{}' | Auto-synced deduplicated PostgreSQL `text[]` array of product specs (GIN indexed). |
+
+### `public.inventory_item_sizes` (7 columns | 4 indexes)
+
+Normalized per-size Finished Goods stock breakdown (`XS`, `S`, `M`, `L`, `XL`, `XXL`, and custom sizes) mirroring `order_size_items`. Updated atomically via `restock_inventory_item_by_size()` and deducted by `record_walk_in_stock_sale(..., p_size_code)`. Published to `supabase_realtime`.
+
+| Column Name | Data Type | PK | Foreign Key | Constraints | Description |
+|---|---|---|---|---|---|
+| `id` | `UUID` | **PK** | — | NOT NULL, DEFAULT gen_random_uuid() | Unique size-stock row UUID. |
+| `owner_id` | `UUID` | — | REFERENCES `owner_profiles(id)` ON DELETE CASCADE | NOT NULL | Workspace owner UUID. |
+| `inventory_item_id` | `UUID` | — | REFERENCES `inventory_items(id)` ON DELETE CASCADE | NOT NULL, COMPOSITE UNIQUE (`inventory_item_id`, `size_code`) | Parent Finished Goods product UUID. |
+| `size_code` | `TEXT` | — | — | NOT NULL, COMPOSITE UNIQUE (`inventory_item_id`, `size_code`), CHECK (length 1..24) | Size code (e.g., `XS`, `S`, `M`, `L`, `XL`, `XXL`, `3XL`). |
+| `qty` | `INTEGER` | — | — | NOT NULL, DEFAULT 0, CHECK (`qty >= 0`) | Available pieces for this specific size. |
+| `created_at` | `TIMESTAMPTZ` | — | — | NOT NULL, DEFAULT now() | UTC creation timestamp. |
+| `updated_at` | `TIMESTAMPTZ` | — | — | NOT NULL, DEFAULT now() | Auto-updated modification timestamp. |
+
+### `public.inventory_movements` (15 columns | 6 indexes)
+
+Chronological stock movement audit ledger recording restocks (with per-size deltas and idempotency protection), manual adjustments, finished goods sales, and completed custom order releases.
+
+| Column Name | Data Type | PK | Foreign Key | Constraints | Description |
+|---|---|---|---|---|---|
+| `id` | `UUID` | **PK** | — | NOT NULL, DEFAULT gen_random_uuid() | Unique UUID primary key. |
+| `owner_id` | `UUID` | — | REFERENCES `owner_profiles(id)` ON DELETE CASCADE | NOT NULL, COMPOSITE UNIQUE (owner_id, movement_code) | Workspace owner UUID. |
+| `inventory_item_id` | `UUID` | — | REFERENCES `inventory_items(id)` ON DELETE SET NULL | NULLABLE | Associated Finished Goods item UUID. |
+| `related_order_id` | `UUID` | — | REFERENCES `custom_orders(id)` ON DELETE SET NULL | NULLABLE | Associated Custom Order UUID (when applicable). |
+| `movement_code` | `TEXT` | — | — | NOT NULL, COMPOSITE UNIQUE (owner_id, movement_code), CHECK (1) | Sequential movement code (`MOV-YYYY-NNNN`). |
+| `item_name` | `TEXT` | — | — | NOT NULL, CHECK (1) | Snapshot of product name at time of movement. |
+| `movement_type` | `TEXT` | — | — | NOT NULL, CHECK (1) | `Initial Stock`, `Restock`, `Manual Adjustment`, `Walk-In Sale`, `Custom Completed`, or `Order Released`. |
+| `qty_change` | `INTEGER` | — | — | NOT NULL | Signed piece delta (`+` restock, `-` sale/deduction). |
+| `previous_qty` | `INTEGER` | — | — | NOT NULL, CHECK (`>= 0`) | Total quantity immediately before movement. |
+| `new_qty` | `INTEGER` | — | — | NOT NULL, CHECK (`>= 0`) | Total quantity immediately after movement. |
+| `reference_code` | `TEXT` | — | — | NOT NULL, DEFAULT '' | SKU, transaction ID, or order code reference. |
+| `reason` | `TEXT` | — | — | NOT NULL, DEFAULT '' | Movement note including per-size delta breakdown (e.g., `S:+10, M:+15`). |
+| `actor_name` | `TEXT` | — | — | NOT NULL, DEFAULT 'JM Maker Owner/Manager' | Owner/manager who executed the movement. |
+| `idempotency_key` | `TEXT` | — | — | NULLABLE, PARTIAL UNIQUE (`owner_id`, `idempotency_key`) WHERE NOT NULL | Prevents duplicate restock submissions on retries or double-clicks. |
+| `created_at` | `TIMESTAMPTZ` | — | — | NOT NULL, DEFAULT now() | UTC timestamp when the record was created. |
 
 ### `public.payment_verification_links` (12 columns | 5 indexes)
 
@@ -932,28 +969,6 @@ Individual salary disbursement payments applied against staff_salary_records wit
 | `reference_note` | `TEXT` | â€” | â€” | NOT NULL, DEFAULT '' | Reference note field for staff_salary_payments. |
 | `idempotency_key` | `TEXT` | â€” | â€” | NULLABLE | Idempotency key field for staff_salary_payments. |
 
-### `public.staff_tasks` (15 columns | 6 indexes)
-
-Schema-supported staff production task table linked to staff_members, custom_orders, and inventory_items (currently 0 rows; preserved in schema & sync for future workflow assignment).
-
-| Column Name | Data Type | PK | Foreign Key | Constraints | Description |
-|---|---|---|---|---|---|
-| `id` | `UUID` | **PK** | â€” | NOT NULL, DEFAULT gen_random_uuid() | Unique UUID primary key. |
-| `owner_id` | `UUID` | â€” | REFERENCES `owner_profiles(id)` ON DELETE CASCADE | NOT NULL, COMPOSITE UNIQUE (owner_id, task_code) | Workspace or personal owner UUID referencing owner_profiles(id). |
-| `staff_member_id` | `UUID` | â€” | REFERENCES `staff_members(id)` ON DELETE CASCADE | NOT NULL | Staff member id field for staff_tasks. |
-| `linked_order_id` | `UUID` | â€” | REFERENCES `custom_orders(id)` ON DELETE SET NULL | NULLABLE | Linked order id field for staff_tasks. |
-| `linked_inventory_item_id` | `UUID` | â€” | REFERENCES `inventory_items(id)` ON DELETE SET NULL | NULLABLE | Linked inventory item id field for staff_tasks. |
-| `task_code` | `TEXT` | â€” | â€” | NOT NULL, COMPOSITE UNIQUE (owner_id, task_code), CHECK (1) | Task code field for staff_tasks. |
-| `title` | `TEXT` | â€” | â€” | NOT NULL, CHECK (1) | Title field for staff_tasks. |
-| `description` | `TEXT` | â€” | â€” | NOT NULL, DEFAULT '' | Description field for staff_tasks. |
-| `task_type` | `TEXT` | â€” | â€” | NOT NULL, DEFAULT 'Order Production', CHECK (1) | Task type field for staff_tasks. |
-| `priority` | `TEXT` | â€” | â€” | NOT NULL, DEFAULT 'Normal', CHECK (1) | Priority field for staff_tasks. |
-| `status` | `TEXT` | â€” | â€” | NOT NULL, DEFAULT 'Pending', CHECK (2) | Status field for staff_tasks. |
-| `due_date` | `DATE` | â€” | â€” | NULLABLE | Due date field for staff_tasks. |
-| `completed_at` | `TIMESTAMPTZ` | â€” | â€” | CHECK (1) | Completed at field for staff_tasks. |
-| `created_at` | `TIMESTAMPTZ` | â€” | â€” | NOT NULL, DEFAULT now() | UTC timestamp when the record was created. |
-| `updated_at` | `TIMESTAMPTZ` | â€” | â€” | NOT NULL, DEFAULT now() | UTC timestamp automatically updated on modification via set_updated_at() trigger. |
-
 ### `public.notifications` (12 columns | 6 indexes)
 
 System alert center storing unread/read notifications for new orders, payment proof submissions, verified payments, fulfillment milestones, and low/out-of-stock warnings.
@@ -973,25 +988,24 @@ System alert center storing unread/read notifications for new orders, payment pr
 | `target_page` | `TEXT` | â€” | â€” | NOT NULL, CHECK (1) | Target page field for notifications. |
 | `created_at` | `TIMESTAMPTZ` | â€” | â€” | NOT NULL, DEFAULT now() | UTC timestamp when the record was created. |
 
-### `public.audit_logs` (14 columns | 6 indexes)
+### `public.audit_logs` (13 columns | 5 indexes)
 
-Append-only immutable system activity log protected by trg_audit_logs_immutable (blocks UPDATE and DELETE except during explicit store reset).
+Append-only immutable system activity log protected by `trg_audit_logs_immutable` (blocks `UPDATE` and `DELETE` except during explicit store reset). Legacy `related_task_id` column was dropped in Migration `0018`, and `action_type` was extended with `'security'` in Migration `0019`.
 
 | Column Name | Data Type | PK | Foreign Key | Constraints | Description |
 |---|---|---|---|---|---|
-| `id` | `UUID` | **PK** | â€” | NOT NULL, DEFAULT gen_random_uuid() | Unique UUID primary key. |
-| `owner_id` | `UUID` | â€” | REFERENCES `owner_profiles(id)` ON DELETE CASCADE | NOT NULL | Workspace or personal owner UUID referencing owner_profiles(id). |
-| `related_order_id` | `UUID` | â€” | REFERENCES `custom_orders(id)` ON DELETE SET NULL | NULLABLE | Related order id field for audit_logs. |
-| `module` | `TEXT` | â€” | â€” | NOT NULL, CHECK (1) | Module field for audit_logs. |
-| `action` | `TEXT` | â€” | â€” | NOT NULL, CHECK (1) | Action field for audit_logs. |
-| `created_at` | `TIMESTAMPTZ` | â€” | â€” | NOT NULL, DEFAULT now() | UTC timestamp when the record was created. |
-| `staff_member_id` | `UUID` | â€” | REFERENCES `staff_members(id)` ON DELETE SET NULL | NULLABLE | Staff member id field for audit_logs. |
-| `related_task_id` | `UUID` | â€” | REFERENCES `staff_tasks(id)` ON DELETE SET NULL | NULLABLE | Related task id field for audit_logs. |
-| `actor_name` | `TEXT` | â€” | â€” | NOT NULL, DEFAULT 'JM Maker Owner/Manager' | Actor name field for audit_logs. |
-| `actor_role` | `TEXT` | â€” | â€” | NOT NULL, DEFAULT 'owner_manager' | Actor role field for audit_logs. |
-| `action_type` | `TEXT` | â€” | â€” | NOT NULL, DEFAULT 'system', CHECK (1) | Action type field for audit_logs. |
-| `record_affected` | `TEXT` | â€” | â€” | NOT NULL, DEFAULT '' | Record affected field for audit_logs. |
-| `previous_value` | `TEXT` | â€” | â€” | NULLABLE | Previous value field for audit_logs. |
-| `updated_value` | `TEXT` | â€” | â€” | NULLABLE | Updated value field for audit_logs. |
+| `id` | `UUID` | **PK** | — | NOT NULL, DEFAULT gen_random_uuid() | Unique UUID primary key. |
+| `owner_id` | `UUID` | — | REFERENCES `owner_profiles(id)` ON DELETE CASCADE | NOT NULL | Workspace owner UUID. |
+| `related_order_id` | `UUID` | — | REFERENCES `custom_orders(id)` ON DELETE SET NULL | NULLABLE | Linked custom order UUID when applicable. |
+| `module` | `TEXT` | — | — | NOT NULL, CHECK (1) | Module name (e.g., `Concurrent Session Limit`, `Payment Verification`). |
+| `action` | `TEXT` | — | — | NOT NULL, CHECK (1) | Human-readable audit description. |
+| `created_at` | `TIMESTAMPTZ` | — | — | NOT NULL, DEFAULT now() | UTC timestamp when the log entry was created. |
+| `staff_member_id` | `UUID` | — | REFERENCES `staff_members(id)` ON DELETE SET NULL | NULLABLE | Linked staff UUID when applicable. |
+| `actor_name` | `TEXT` | — | — | NOT NULL, DEFAULT 'JM Maker Owner/Manager' | Display name of the actor who performed the operation. |
+| `actor_role` | `TEXT` | — | — | NOT NULL, DEFAULT 'owner_manager' | Role of the actor. |
+| `action_type` | `TEXT` | — | — | NOT NULL, DEFAULT 'system', CHECK (`login`, `logout`, `order_update`, `task_update`, `inventory_update`, `price_change`, `payment`, `backup`, `staff_admin`, `security`, `system`) | Event classification. |
+| `record_affected` | `TEXT` | — | — | NOT NULL, DEFAULT '' | Human-readable affected record identifier. |
+| `previous_value` | `TEXT` | — | — | NULLABLE | Value before change. |
+| `updated_value` | `TEXT` | — | — | NULLABLE | Value after change. |
 
 

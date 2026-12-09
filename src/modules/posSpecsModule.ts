@@ -402,6 +402,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
   let isSubmittingPayment = false;
   // Finished Goods Quick Sale state inside POS
   let fgItemId = "";
+  let fgSizeCode = "";
   let fgQty = 1;
   let fgClientName = "";
   let fgPayMethod: PaymentMethod = "Cash";
@@ -878,8 +879,23 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
     const activeFgItem =
       stockedFgItems.find((i) => i.id === fgItemId) || stockedFgItems[0] || null;
     if (activeFgItem) fgItemId = activeFgItem.id;
+    const fgSizeEntries = activeFgItem?.sizeBreakdown
+      ? Object.entries(activeFgItem.sizeBreakdown).filter(([, q]) => q > 0)
+      : [];
+    if (fgSizeEntries.length > 0) {
+      if (!fgSizeEntries.some(([sz]) => sz === fgSizeCode)) {
+        fgSizeCode = fgSizeEntries[0][0];
+      }
+    } else {
+      fgSizeCode = "";
+    }
+    const fgAvailableMaxQty = activeFgItem
+      ? fgSizeCode && activeFgItem.sizeBreakdown?.[fgSizeCode]
+        ? activeFgItem.sizeBreakdown[fgSizeCode]
+        : activeFgItem.qty
+      : 1;
     const clampedFgQty = activeFgItem
-      ? Math.min(activeFgItem.qty, Math.max(1, fgQty))
+      ? Math.min(fgAvailableMaxQty, Math.max(1, fgQty))
       : 1;
     const fgTotalAmt = activeFgItem
       ? roundCurrency(clampedFgQty * (activeFgItem.unitPrice || 0))
@@ -924,6 +940,25 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
                         .join("")}
                     </select>
                   </div>
+                  ${
+                    fgSizeEntries.length > 0
+                      ? `<div class="field">
+                          <label for="posFgSizeSelect">Select Size *</label>
+                          <select id="posFgSizeSelect" required>
+                            ${fgSizeEntries
+                              .map(
+                                ([sz, q]) =>
+                                  `<option value="${escapeHtml(sz)}" ${
+                                    sz === fgSizeCode ? "selected" : ""
+                                  }>${escapeHtml(sz)} &mdash; ${q} pc${
+                                    q === 1 ? "" : "s"
+                                  } in stock</option>`
+                              )
+                              .join("")}
+                          </select>
+                        </div>`
+                      : ""
+                  }
                   <div class="form-grid-2">
                     <div class="field">
                       <label for="posFgBuyerInput">Customer Name</label>
@@ -932,8 +967,8 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
                       )}" placeholder="Walk-In Customer" />
                     </div>
                     <div class="field">
-                      <label for="posFgQtyInput">Units Sold (Max ${activeFgItem.qty}) *</label>
-                      <input type="number" id="posFgQtyInput" min="1" max="${activeFgItem.qty}" step="1" value="${clampedFgQty}" required />
+                      <label for="posFgQtyInput">Units Sold (Max ${fgAvailableMaxQty}) *</label>
+                      <input type="number" id="posFgQtyInput" min="1" max="${fgAvailableMaxQty}" step="1" value="${clampedFgQty}" required />
                     </div>
                   </div>
                   <div class="form-grid-2">
@@ -1424,7 +1459,11 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
       const selectedItem = (ctx.state.inventory || []).find(
         (i) => i.id === fgItemId && i.category === "Stock Apparel"
       );
-      const maxQty = selectedItem ? Math.max(1, selectedItem.qty) : 1;
+      const sizeMax =
+        fgSizeCode && selectedItem?.sizeBreakdown?.[fgSizeCode]
+          ? selectedItem.sizeBreakdown[fgSizeCode]
+          : selectedItem?.qty ?? 1;
+      const maxQty = Math.max(1, sizeMax);
       const parsed = Math.max(1, Math.min(maxQty, Math.floor(Number(target.value) || 1)));
       fgQty = parsed;
       target.classList.toggle("input-valid", parsed >= 1 && parsed <= maxQty);
@@ -1584,6 +1623,14 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
 
     if (target.id === "posFgItemSelect") {
       fgItemId = target.value;
+      fgSizeCode = "";
+      fgQty = 1;
+      render();
+      return;
+    }
+
+    if (target.id === "posFgSizeSelect") {
+      fgSizeCode = target.value;
       fgQty = 1;
       render();
       return;
@@ -1847,14 +1894,27 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
         return;
       }
 
+      const selectedSize =
+        (
+          document.getElementById("posFgSizeSelect") as HTMLSelectElement | null
+        )?.value || fgSizeCode || "";
+      const maxStockForSale =
+        selectedSize && item.sizeBreakdown?.[selectedSize] !== undefined
+          ? item.sizeBreakdown[selectedSize]
+          : item.qty;
+
       const qtySold = Math.floor(
         Number(
           (document.getElementById("posFgQtyInput") as HTMLInputElement | null)
             ?.value || String(fgQty)
         ) || 0
       );
-      if (qtySold < 1 || qtySold > item.qty) {
-        ctx.showToast(`Enter a valid quantity between 1 and ${item.qty} pcs.`);
+      if (qtySold < 1 || qtySold > maxStockForSale) {
+        ctx.showToast(
+          `Enter a valid quantity between 1 and ${maxStockForSale} pcs${
+            selectedSize ? ` (Size ${selectedSize})` : ""
+          }.`
+        );
         return;
       }
 
@@ -1899,10 +1959,9 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
       try {
         const confirmed = await ctx.confirmAction({
           title: "Record Finished Goods Sale",
-          message: `Record ${qtySold} pc(s) of "${item.itemName}" to ${buyer} for ${formatPeso(
-            totalSale,
-            true
-          )} via ${method}?`,
+          message: `Record ${qtySold} pc(s) of "${item.itemName}"${
+            selectedSize ? ` (Size ${selectedSize})` : ""
+          } to ${buyer} for ${formatPeso(totalSale, true)} via ${method}?`,
           confirmLabel: "Confirm Sale",
         });
         if (!confirmed) return;
@@ -1916,6 +1975,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
             qty: qtySold,
             paymentMethod: method,
             referenceNumber: refNum || null,
+            sizeCode: selectedSize || null,
           });
           if (!rpcRes.success) {
             ctx.showToast(rpcRes.error || "Unable to save Finished Goods sale.");
@@ -1932,6 +1992,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
           paymentMethod: method,
           referenceNumber: refNum,
           remarks: remarksVal,
+          sizeCode: selectedSize || undefined,
           logNo: rpcLogNo,
           orNumber: rpcOrNumber,
         });

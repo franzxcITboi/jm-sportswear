@@ -172,36 +172,47 @@ body,
 
 /* ================= CLEAN TOP HEADER & UPPER-RIGHT MENUS ================= */
 .topbar {
-  padding: 12px 24px !important;
+  padding: 12px 24px;
   min-height: 60px;
+  flex-wrap: nowrap;
 }
 
 .topbar-left {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
 }
 
 .topbar-page-title {
   font-family: var(--font-display);
-  font-size: 1.72rem !important;
+  font-size: 1.72rem;
   font-weight: 700;
   letter-spacing: 0.03em;
   text-transform: uppercase;
   line-height: 1;
   margin: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .topbar-right {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
   gap: 8px;
 }
 
 /* Notification Preview Popover */
 .notif-preview-wrap {
   position: relative;
+  display: flex;
+  align-items: center;
 }
 
 .notif-preview-popover {
@@ -214,8 +225,12 @@ body,
   border: 1px solid var(--border-strong);
   border-radius: 12px;
   box-shadow: 0 14px 36px rgba(15, 23, 42, 0.2);
-  z-index: 80;
+  z-index: 120;
   overflow: hidden;
+}
+
+.notif-preview-popover[hidden] {
+  display: none !important;
 }
 
 .notif-preview-head {
@@ -330,12 +345,16 @@ body,
 /* Upper-Right Combined Owner Profile / Settings / Sign-Out Dropdown */
 .header-profile-wrap {
   position: relative;
+  display: flex;
+  align-items: center;
 }
 
 .header-profile-pill {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 7px;
+  height: 38px;
   padding: 4px 10px 4px 5px;
   border-radius: 999px;
   border: 1px solid var(--border-strong);
@@ -344,8 +363,14 @@ body,
   font-family: inherit;
   font-size: 0.8rem;
   font-weight: 600;
+  line-height: 1;
   cursor: pointer;
   transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.header-profile-pill svg {
+  display: block;
+  flex-shrink: 0;
 }
 
 .header-profile-pill:hover {

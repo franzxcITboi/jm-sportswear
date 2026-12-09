@@ -9,7 +9,6 @@ import type {
   AuditLogEntry,
   StaffMember,
   StaffPermissions,
-  StaffTask,
 } from "../../types/system.types";
 import { escapeHtml } from "../../utils/dom";
 
@@ -26,18 +25,9 @@ export interface StaffPerformanceRow {
 
 export function computeStaffPerformance(
   staffMembers: StaffMember[],
-  staffTasks: StaffTask[],
   auditLogs: AuditLogEntry[]
 ): StaffPerformanceRow[] {
   return staffMembers.map((staff) => {
-    const tasks = staffTasks.filter((t) => t.staffMemberId === staff.id);
-    const pendingTasks = tasks.filter((t) => t.status === "Pending").length;
-    const inProgressTasks = tasks.filter((t) => t.status === "In Progress").length;
-    const completedTasks = tasks.filter((t) => t.status === "Completed").length;
-    const activeTotal = tasks.filter((t) => t.status !== "Cancelled").length;
-    const completionRatePct =
-      activeTotal > 0 ? Math.round((completedTasks / activeTotal) * 100) : 0;
-
     const actorLogs = auditLogs.filter(
       (a) =>
         a.staffMemberId === staff.id ||
@@ -47,11 +37,11 @@ export function computeStaffPerformance(
 
     return {
       staff,
-      totalTasks: tasks.length,
-      pendingTasks,
-      inProgressTasks,
-      completedTasks,
-      completionRatePct,
+      totalTasks: 0,
+      pendingTasks: 0,
+      inProgressTasks: 0,
+      completedTasks: 0,
+      completionRatePct: 0,
       loggedActionsCount: actorLogs.length,
       lastActivityTime: actorLogs[0]?.timestamp || staff.lastLoginAt || "No activity yet",
     };
@@ -76,8 +66,6 @@ export function formatActionTypeLabel(type?: AuditActionType): string {
       return "User Logout";
     case "order_update":
       return "Order Update";
-    case "task_update":
-      return "Task Update";
     case "inventory_update":
       return "Inventory Update";
     case "price_change":
@@ -88,6 +76,8 @@ export function formatActionTypeLabel(type?: AuditActionType): string {
       return "Backup & Restore";
     case "staff_admin":
       return "Staff & Access";
+    case "security":
+      return "Session & Security";
     default:
       return "System Activity";
   }
@@ -104,24 +94,8 @@ export function generateNextStaffCode(existing: StaffMember[]): string {
   return `STF-${String(next).padStart(3, "0")}`;
 }
 
-export function generateNextTaskCode(existing: StaffTask[]): string {
-  const year = new Date().getFullYear();
-  const used = new Set(
-    existing
-      .map((t) => {
-        const parts = t.taskCode.split("-");
-        return Number.parseInt(parts[parts.length - 1] || "", 10);
-      })
-      .filter((n) => !Number.isNaN(n))
-  );
-  let next = used.size > 0 ? Math.max(...used) + 1 : 1;
-  while (used.has(next)) next += 1;
-  return `TSK-${year}-${String(next).padStart(3, "0")}`;
-}
-
 export function buildPrintableStaffMonitoringReportHtml(
   perfRows: StaffPerformanceRow[],
-  tasks: StaffTask[],
   auditLogs: AuditLogEntry[]
 ): string {
   const staffTableRows =
@@ -133,29 +107,11 @@ export function buildPrintableStaffMonitoringReportHtml(
               <td>${escapeHtml(r.staff.fullName)}</td>
               <td>${escapeHtml(r.staff.positionTitle)} (${escapeHtml(r.staff.roleLevel)})</td>
               <td>${escapeHtml(r.staff.availabilityStatus)} / ${escapeHtml(r.staff.accountStatus)}</td>
-              <td>${r.completedTasks} / ${r.totalTasks} (${r.completionRatePct}%)</td>
               <td>${r.loggedActionsCount}</td>
             </tr>`
           )
           .join("")
-      : `<tr><td colspan="6">No staff members registered yet.</td></tr>`;
-
-  const taskRows =
-    tasks.length > 0
-      ? tasks
-          .slice(0, 25)
-          .map(
-            (t) => `<tr>
-              <td>${escapeHtml(t.taskCode)}</td>
-              <td>${escapeHtml(t.title)}</td>
-              <td>${escapeHtml(t.taskType)}</td>
-              <td>${escapeHtml(t.priority)}</td>
-              <td>${escapeHtml(t.status)}</td>
-              <td>${escapeHtml(t.completedAt || t.dueDate || "—")}</td>
-            </tr>`
-          )
-          .join("")
-      : `<tr><td colspan="6">No staff tasks assigned yet.</td></tr>`;
+      : `<tr><td colspan="5">No staff members registered yet.</td></tr>`;
 
   const logRows =
     auditLogs.length > 0
@@ -184,7 +140,7 @@ export function buildPrintableStaffMonitoringReportHtml(
         <h2>JM MAKER SPORTSWEAR — STAFF MONITORING &amp; AUDIT TRAIL REPORT</h2>
         <p>Generated: ${new Date().toLocaleString()}</p>
       </div>
-      <h3>1. Staff Directory &amp; Task Accomplishments</h3>
+      <h3>1. Staff Directory &amp; Logged Activity</h3>
       <table class="print-table">
         <thead>
           <tr>
@@ -192,27 +148,12 @@ export function buildPrintableStaffMonitoringReportHtml(
             <th>Staff Member</th>
             <th>Position / Role</th>
             <th>Status</th>
-            <th>Tasks Completed</th>
             <th>Logged Actions</th>
           </tr>
         </thead>
         <tbody>${staffTableRows}</tbody>
       </table>
-      <h3 style="margin-top:14px;">2. Assigned Tasks &amp; Completion Tracking</h3>
-      <table class="print-table">
-        <thead>
-          <tr>
-            <th>Task Code</th>
-            <th>Title</th>
-            <th>Type</th>
-            <th>Priority</th>
-            <th>Status</th>
-            <th>Due / Completed</th>
-          </tr>
-        </thead>
-        <tbody>${taskRows}</tbody>
-      </table>
-      <h3 style="margin-top:14px;">3. Immutable Activity &amp; Login Audit Trail (Latest 30)</h3>
+      <h3 style="margin-top:14px;">2. Immutable Activity &amp; Login Audit Trail (Latest 30)</h3>
       <table class="print-table">
         <thead>
           <tr>

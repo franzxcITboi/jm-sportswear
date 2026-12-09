@@ -380,7 +380,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 12px;
 }
 
@@ -388,7 +388,9 @@
   display: flex;
   align-items: center;
   gap: 12px;
+  flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
 }
 
 .mobile-menu-btn {
@@ -430,7 +432,10 @@
 .topbar-right {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  justify-content: flex-end;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  margin-left: auto;
   gap: 8px;
 }
 
@@ -490,6 +495,16 @@
 
 .notif-pill-btn {
   color: var(--text-primary);
+  height: 38px;
+  min-width: 38px;
+  padding: 0 11px;
+  justify-content: center;
+  line-height: 1;
+}
+
+.notif-pill-btn svg {
+  display: block;
+  flex-shrink: 0;
 }
 
 .notif-badge {
@@ -657,16 +672,26 @@
 }
 
 .dashboard-toast {
-  margin: 12px 20px 0;
+  position: fixed;
+  top: 68px;
+  right: 20px;
+  max-width: min(460px, calc(100vw - 24px));
+  z-index: 260;
+  margin: 0;
   background: var(--bg-card);
   color: var(--text-primary);
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--border-strong);
   border-left: 4px solid var(--brand-red);
-  padding: 10px 15px;
+  padding: 11px 16px;
   border-radius: var(--radius-sm);
   font-size: 0.83rem;
   font-weight: 600;
-  box-shadow: var(--card-shadow);
+  line-height: 1.4;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.22);
+}
+
+.dashboard-toast[hidden] {
+  display: none !important;
 }
 
 .subnav-bar {

@@ -14,10 +14,8 @@ import {
   formatMultiValues,
   parseMultiValues,
   PREDEFINED_JERSEY_COLORS,
-  PREDEFINED_PRODUCT_SIZES,
   PREDEFINED_PRODUCT_SPECS,
   removeMultiValue,
-  renderMultiSelectComboboxHtml,
   renderMultiSelectPickerHtml,
   renderMultiValueBadgesHtml,
   toggleMultiValue,
@@ -29,6 +27,7 @@ import {
   deleteInventoryItemInSupabase,
   fetchInventoryItemsFromSupabase,
   recordWalkInStockSaleInSupabase,
+  restockInventoryItemBySizeInSupabase,
   saveInventoryItemToSupabase,
 } from "../services/supabaseRepository";
 import {
@@ -72,6 +71,61 @@ const FINISHED_GOODS_CATEGORIES = [
   "General Apparel",
 ];
 
+const DEFAULT_RESTOCK_SIZES = ["XS", "S", "M", "L", "XL", "XXL"];
+
+function sortSizeCodes(codes: string[]): string[] {
+  const rank = new Map<string, number>([
+    ["XS", 1],
+    ["S", 2],
+    ["M", 3],
+    ["L", 4],
+    ["XL", 5],
+    ["XXL", 6],
+    ["2XL", 6],
+    ["3XL", 7],
+    ["XXXL", 7],
+    ["4XL", 8],
+  ]);
+  return [...codes].sort((a, b) => {
+    const ra = rank.get(a.toUpperCase()) ?? 99;
+    const rb = rank.get(b.toUpperCase()) ?? 99;
+    if (ra !== rb) return ra - rb;
+    return a.localeCompare(b);
+  });
+}
+
+function validateSizeQtyString(raw: string): {
+  valid: boolean;
+  value: number;
+  error: string;
+} {
+  const trimmed = String(raw ?? "").trim();
+  if (trimmed === "") {
+    return { valid: true, value: 0, error: "" };
+  }
+  if (!/^\d+$/.test(trimmed)) {
+    return {
+      valid: false,
+      value: 0,
+      error: "Whole number >= 0 only",
+    };
+  }
+  const n = Number(trimmed);
+  if (!Number.isFinite(n) || n < 0 || n > 100000) {
+    return {
+      valid: false,
+      value: 0,
+      error: "Must be 0–100,000",
+    };
+  }
+  return { valid: true, value: n, error: "" };
+}
+
+function createRestockIdempotencyKey(itemId: string): string {
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `rst_${itemId || "new"}_${Date.now()}_${rand}`;
+}
+
 export function initInventoryModule(ctx: ModuleContext): { render: () => void } {
   const container = document.getElementById("inventoryPageContent");
 
@@ -91,8 +145,17 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
     threshold: "",
   };
   const modalTouched = new Set<string>();
-  let sizeComboOpen = false;
-  let sizeComboQuery = "";
+  let modalSizeList: string[] = [...DEFAULT_RESTOCK_SIZES];
+  let modalSizeQtyMap: Record<string, string> = {
+    XS: "0",
+    S: "0",
+    M: "0",
+    L: "0",
+    XL: "0",
+    XXL: "0",
+  };
+  let sizeMatrixEditedInEditMode = false;
+  let restockIdempotencyKey = "";
   let modalSaveError = "";
   let inventoryLoadError = "";
   let isReloadingInventory = false;
@@ -103,6 +166,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
   let isSubmittingRestock = false;
   let saleModalOpen = false;
   let saleItemId = "";
+  let saleSizeCode = "";
   let saleQty = 1;
   let saleBuyerName = "";
   let saleMethod: PaymentMethod = "Cash";
@@ -218,16 +282,284 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
     }
   }
 
-  function renderSizeComboboxHtml(): string {
-    return renderMultiSelectComboboxHtml({
-      comboboxKey: "inv-sizes",
-      label: "Size Specifications",
-      predefinedOptions: PREDEFINED_PRODUCT_SIZES,
-      selectedValues: parseMultiValues(modalDraft.sizeInfo, /[,/|•]+/),
-      inputId: "invSizeComboInput",
-      queryText: sizeComboQuery,
-      isOpen: sizeComboOpen,
-    });
+  function computeSizeAllocationSummary(existingItem?: InventoryItem): {
+    totalEntered: number;
+    hasInvalidCell: boolean;
+    invalidDetails: string[];
+    cleanQuantities: Record<string, number>;
+    activeParts: string[];
+    activeSizeCodes: string[];
+    currentTotal: number;
+    projectedTotal: number;
+  } {
+    let totalEntered = 0;
+    let hasInvalidCell = false;
+    const invalidDetails: string[] = [];
+    const cleanQuantities: Record<string, number> = {};
+    const activeParts: string[] = [];
+    const activeSizeCodes: string[] = [];
+
+    for (const sz of modalSizeList) {
+      const check = validateSizeQtyString(modalSizeQtyMap[sz] ?? "0");
+      if (!check.valid) {
+        hasInvalidCell = true;
+        invalidDetails.push(`${sz}: ${check.error}`);
+      } else {
+        cleanQuantities[sz] = check.value;
+        if (check.value > 0) {
+          totalEntered += check.value;
+          activeSizeCodes.push(sz);
+          activeParts.push(
+            modalMode === "restock"
+              ? `${sz}: +${check.value}`
+              : `${sz}: ${check.value}`
+          );
+        }
+      }
+    }
+
+    const currentTotal = existingItem ? existingItem.qty : 0;
+    const projectedTotal =
+      modalMode === "restock" ? currentTotal + totalEntered : totalEntered;
+
+    return {
+      totalEntered,
+      hasInvalidCell,
+      invalidDetails,
+      cleanQuantities,
+      activeParts,
+      activeSizeCodes,
+      currentTotal,
+      projectedTotal,
+    };
+  }
+
+  function renderSizeBreakdownMatrixHtml(existingItem?: InventoryItem): string {
+    const summary = computeSizeAllocationSummary(existingItem);
+    const isRestock = modalMode === "restock";
+    const isEdit = modalMode === "edit";
+    const isLegacyUntracked = Boolean(
+      existingItem &&
+        existingItem.qty > 0 &&
+        (!existingItem.sizeBreakdown ||
+          Object.keys(existingItem.sizeBreakdown).length === 0)
+    );
+
+    const cellsHtml = modalSizeList
+      .map((sz) => {
+        const rawVal = modalSizeQtyMap[sz] ?? "0";
+        const check = validateSizeQtyString(rawVal);
+        const curSizeQty = existingItem?.sizeBreakdown?.[sz] ?? 0;
+        const isCustom = !DEFAULT_RESTOCK_SIZES.includes(sz);
+        const cls = !check.valid
+          ? "input-error"
+          : check.value > 0
+          ? "input-valid"
+          : "";
+        return `
+          <div class="field size-cell" style="margin-bottom:0;">
+            <label for="invSizeQty_${escapeHtml(sz)}" style="display:flex;align-items:center;justify-content:center;gap:4px;">
+              <span>${escapeHtml(sz)}</span>
+              ${
+                isCustom
+                  ? `<button type="button" data-remove-custom-size="${escapeHtml(
+                      sz
+                    )}" title="Remove custom size ${escapeHtml(
+                      sz
+                    )}" style="border:none;background:transparent;color:var(--brand-red);cursor:pointer;font-size:0.78rem;padding:0 2px;line-height:1;">&times;</button>`
+                  : ""
+              }
+            </label>
+            ${
+              isRestock
+                ? `<div style="font-size:0.66rem;color:var(--text-muted);text-align:center;margin-bottom:2px;">Cur: <strong>${curSizeQty}</strong></div>`
+                : ""
+            }
+            <input
+              type="number"
+              id="invSizeQty_${escapeHtml(sz)}"
+              data-inv-size-qty="${escapeHtml(sz)}"
+              min="0"
+              step="1"
+              inputmode="numeric"
+              value="${escapeHtml(rawVal)}"
+              class="${cls}"
+              aria-label="${escapeHtml(sz)} ${
+          isRestock ? "additional stock" : "stock quantity"
+        }"
+            />
+            ${
+              !check.valid
+                ? `<span class="field-error-text" style="font-size:0.66rem;text-align:center;">${escapeHtml(
+                    check.error
+                  )}</span>`
+                : ""
+            }
+          </div>
+        `;
+      })
+      .join("");
+
+    const matrixTitle = isRestock
+      ? "Restock Quantity by Size (XS – XXL)"
+      : isEdit
+      ? "Stock Quantity by Size (XS – XXL)"
+      : "Initial Stock by Size (XS – XXL)";
+
+    const badgeText = isRestock
+      ? `Total Restock: +${summary.totalEntered} pcs`
+      : `Total Stock: ${summary.totalEntered} pcs`;
+
+    const summaryLine = isRestock
+      ? summary.totalEntered > 0
+        ? `Adding <strong>+${summary.totalEntered} pcs</strong> (${escapeHtml(
+            summary.activeParts.join(" • ")
+          )}) &bull; Current: <strong>${summary.currentTotal} pcs</strong> &rarr; New Total: <strong style="color:var(--green-text);">${summary.projectedTotal} pcs</strong>`
+        : `Enter additional pieces per size above (Current total: <strong>${summary.currentTotal} pcs</strong>).`
+      : isEdit && isLegacyUntracked && !sizeMatrixEditedInEditMode
+      ? `Current legacy total: <strong>${summary.currentTotal} pcs</strong> (no per-size split saved yet). Leave zeros untouched to keep ${summary.currentTotal} pcs, or enter exact per-size stock above to switch to size-tracked inventory.`
+      : summary.totalEntered > 0
+      ? `Total Allocated: <strong>${summary.totalEntered} pcs</strong> (${escapeHtml(
+          summary.activeParts.join(" • ")
+        )})`
+      : `Enter stock quantities for one or more sizes above (Total: <strong>0 pcs</strong>).`;
+
+    const showZeroError =
+      modalTouched.has("qty") &&
+      !summary.hasInvalidCell &&
+      modalMode !== "edit" &&
+      summary.totalEntered < 1;
+
+    return `
+      <div class="size-matrix-box" data-inv-size-matrix>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+          <span class="matrix-title" style="margin:0;">${matrixTitle} *</span>
+          <span id="invSizeTotalBadge" class="status-pill ${
+            summary.hasInvalidCell
+              ? "status-out"
+              : summary.totalEntered > 0
+              ? "status-available"
+              : "status-pending"
+          }">${badgeText}</span>
+        </div>
+
+        <div class="size-grid">
+          ${cellsHtml}
+        </div>
+
+        <div class="ms-custom-row" style="margin-top:8px;">
+          <input
+            type="text"
+            id="invAddCustomSizeInput"
+            placeholder="Add custom size (e.g., 3XL, 4XL, FREE)..."
+            maxlength="20"
+          />
+          <button type="button" id="invAddCustomSizeBtn" class="btn btn-light btn-sm">+ Add Size</button>
+        </div>
+
+        <div id="invSizeTotalSummary" style="margin-top:8px;font-size:0.77rem;color:var(--text-secondary);background:var(--bg-card);border:1px solid var(--border-color);border-radius:8px;padding:7px 10px;line-height:1.45;">
+          ${summaryLine}
+        </div>
+        <div id="invSizeMatrixError" class="field-error-text" style="margin-top:4px;">${
+          summary.hasInvalidCell
+            ? escapeHtml(`Invalid size quantity (${summary.invalidDetails.join("; ")}).`)
+            : showZeroError
+            ? "Enter at least 1 piece in one or more sizes."
+            : ""
+        }</div>
+      </div>
+    `;
+  }
+
+  function patchSizeMatrixInPlace(existingItem?: InventoryItem): void {
+    if (!container) return;
+    const existingEl = container.querySelector<HTMLElement>(
+      "[data-inv-size-matrix]"
+    );
+    if (!existingEl) return;
+    const temp = document.createElement("div");
+    temp.innerHTML = renderSizeBreakdownMatrixHtml(existingItem);
+    const replacement = temp.firstElementChild as HTMLElement | null;
+    if (replacement) existingEl.replaceWith(replacement);
+  }
+
+  function updateSizeSummaryLiveInPlace(existingItem?: InventoryItem): void {
+    const summary = computeSizeAllocationSummary(existingItem);
+    const badgeEl = document.getElementById("invSizeTotalBadge");
+    const summaryEl = document.getElementById("invSizeTotalSummary");
+    const errEl = document.getElementById("invSizeMatrixError");
+    const isRestock = modalMode === "restock";
+
+    if (badgeEl) {
+      badgeEl.textContent = isRestock
+        ? `Total Restock: +${summary.totalEntered} pcs`
+        : `Total Stock: ${summary.totalEntered} pcs`;
+      badgeEl.className = `status-pill ${
+        summary.hasInvalidCell
+          ? "status-out"
+          : summary.totalEntered > 0
+          ? "status-available"
+          : "status-pending"
+      }`;
+    }
+
+    if (summaryEl) {
+      if (isRestock) {
+        summaryEl.innerHTML =
+          summary.totalEntered > 0
+            ? `Adding <strong>+${summary.totalEntered} pcs</strong> (${escapeHtml(
+                summary.activeParts.join(" • ")
+              )}) &bull; Current: <strong>${summary.currentTotal} pcs</strong> &rarr; New Total: <strong style="color:var(--green-text);">${summary.projectedTotal} pcs</strong>`
+            : `Enter additional pieces per size above (Current total: <strong>${summary.currentTotal} pcs</strong>).`;
+      } else {
+        summaryEl.innerHTML =
+          summary.totalEntered > 0
+            ? `Total Allocated: <strong>${summary.totalEntered} pcs</strong> (${escapeHtml(
+                summary.activeParts.join(" • ")
+              )})`
+            : `Enter stock quantities for one or more sizes above (Total: <strong>0 pcs</strong>).`;
+      }
+    }
+
+    if (errEl) {
+      if (summary.hasInvalidCell) {
+        errEl.textContent = `Invalid size quantity (${summary.invalidDetails.join("; ")}).`;
+      } else if (
+        modalTouched.has("qty") &&
+        modalMode !== "edit" &&
+        summary.totalEntered < 1
+      ) {
+        errEl.textContent = "Enter at least 1 piece in one or more sizes.";
+      } else {
+        errEl.textContent = "";
+      }
+    }
+  }
+
+  function addCustomSizeToMatrix(raw: string): void {
+    const clean = raw
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9\-_]/g, "")
+      .slice(0, 16);
+    if (!clean) {
+      ctx.showToast("Enter a custom size label (e.g., 3XL, 4XL, FREE).");
+      return;
+    }
+    if (modalSizeList.includes(clean)) {
+      ctx.showToast(`Size ${clean} is already in the size grid.`);
+      return;
+    }
+    modalSizeList = sortSizeCodes([...modalSizeList, clean]);
+    modalSizeQtyMap[clean] = "0";
+    const activeItem =
+      modalMode === "edit" || modalMode === "restock"
+        ? ctx.state.inventory.find((i) => i.id === targetItemId)
+        : undefined;
+    patchSizeMatrixInPlace(activeItem);
+    document
+      .getElementById(`invSizeQty_${clean}`)
+      ?.focus({ preventScroll: true });
   }
 
   function renderColorPickerHtml(): string {
@@ -298,56 +630,6 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
       const targetEl = document.getElementById(refocusInputId);
       targetEl?.focus({ preventScroll: true });
     }
-  }
-
-  /**
-   * Patches the Size Specifications combobox in-place without remounting
-   * the modal — prevents any scroll jump during multi-size selection.
-   */
-  function patchSizeComboboxInPlace(refocusInput = false): void {
-    if (!container) return;
-    const existing = container.querySelector<HTMLElement>(
-      `[data-ms-combobox="inv-sizes"]`
-    );
-    if (!existing) {
-      render();
-      return;
-    }
-    const temp = document.createElement("div");
-    temp.innerHTML = renderSizeComboboxHtml();
-    const replacement = temp.firstElementChild as HTMLElement | null;
-    if (!replacement) return;
-    existing.replaceWith(replacement);
-
-    if (refocusInput) {
-      const inputEl = document.getElementById(
-        "invSizeComboInput"
-      ) as HTMLInputElement | null;
-      if (inputEl) {
-        inputEl.focus({ preventScroll: true });
-        const len = inputEl.value.length;
-        try {
-          inputEl.setSelectionRange(len, len);
-        } catch {
-          // ignore
-        }
-      }
-    }
-  }
-
-  function addCustomSizeFromCombo(raw: string): void {
-    const cur = parseMultiValues(modalDraft.sizeInfo, /[,/|•]+/);
-    const { next, addedCount } = addCustomMultiValues(cur, raw, /[,/|]+/);
-    if (addedCount === 0) {
-      if (raw.trim()) {
-        ctx.showToast("This size is already selected.");
-      }
-      return;
-    }
-    modalDraft.sizeInfo = formatMultiValues(next, ", ");
-    sizeComboQuery = "";
-    sizeComboOpen = true;
-    patchSizeComboboxInPlace(true);
   }
 
   function render(): void {
@@ -423,6 +705,22 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
                 item.sizeInfo || "Assorted"
               )}
                       </div>
+                      ${
+                        item.sizeBreakdown &&
+                        Object.keys(item.sizeBreakdown).length > 0
+                          ? `<div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:4px;">
+                              ${sortSizeCodes(Object.keys(item.sizeBreakdown))
+                                .filter((sz) => (item.sizeBreakdown?.[sz] ?? 0) > 0)
+                                .map(
+                                  (sz) =>
+                                    `<span class="module-tag tag-blue" style="font-size:0.68rem;padding:1px 6px;">${escapeHtml(
+                                      sz
+                                    )}: ${item.sizeBreakdown?.[sz] ?? 0}</span>`
+                                )
+                                .join("")}
+                            </div>`
+                          : ""
+                      }
                       <div style="margin-top:4px;display:flex;flex-wrap:wrap;align-items:center;gap:5px;">
                         ${renderMultiValueBadgesHtml(item.colorInfo, /[/,|•]+/, true, "Standard")}
                       </div>
@@ -580,17 +878,6 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
                 modalTouched.has("name") && !nameValid
                   ? "Product name is required (at least 2 characters)."
                   : "";
-              const qtyNum = Number(modalDraft.qty);
-              const qtyValid =
-                modalDraft.qty.trim() !== "" &&
-                Number.isFinite(qtyNum) &&
-                (modalMode === "edit" ? qtyNum >= 0 : qtyNum >= 1);
-              const qtyErr =
-                modalTouched.has("qty") && !qtyValid
-                  ? modalMode === "edit"
-                    ? "Enter a stock quantity of 0 or more."
-                    : "Enter at least 1 piece to stock."
-                  : "";
               const priceNum = Number(modalDraft.price);
               const priceValid =
                 modalDraft.price.trim() !== "" &&
@@ -634,26 +921,13 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
               </div>
             </div>
 
-            ${renderSizeComboboxHtml()}
+            ${renderSizeBreakdownMatrixHtml(activeModalItem)}
 
             ${renderColorPickerHtml()}
 
             ${renderSpecsPickerHtml()}
 
-            <div class="form-grid-3">
-              <div class="field">
-                <label for="invModalQty">${
-                  modalMode === "edit"
-                    ? "Stock Quantity (pcs) *"
-                    : "Quantity to Stock (pcs) *"
-                }</label>
-                <input type="number" id="invModalQty" min="${
-                  modalMode === "edit" ? "0" : "1"
-                }" value="${escapeHtml(modalDraft.qty)}" class="${
-                  qtyErr ? "input-error" : qtyValid ? "input-valid" : ""
-                }" required />
-                <span id="invModalQtyError" class="field-error-text">${escapeHtml(qtyErr)}</span>
-              </div>
+            <div class="form-grid-2">
               <div class="field">
                 <label for="invModalPrice">Unit Price (\u20B1) *</label>
                 <input type="number" id="invModalPrice" min="1" step="0.01" value="${escapeHtml(
@@ -664,10 +938,10 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
                 <span id="invModalPriceError" class="field-error-text">${escapeHtml(priceErr)}</span>
               </div>
               <div class="field">
-                <label for="invModalThreshold">Low-Stock Alert</label>
+                <label for="invModalThreshold">Low-Stock Alert Threshold</label>
                 <input type="number" id="invModalThreshold" min="1" value="${escapeHtml(
                   modalDraft.threshold
-                )}" class="${thresholdHasVal ? "input-valid" : ""}" />
+                )}" placeholder="10" class="${thresholdHasVal ? "input-valid" : ""}" />
               </div>
             </div>`;
             })()}
@@ -850,7 +1124,23 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
           availableStock.find((i) => i.id === saleItemId) || availableStock[0];
         if (!selItem) return "";
         saleItemId = selItem.id;
-        const clampedQty = Math.min(selItem.qty, Math.max(1, saleQty));
+        const saleSizeEntries = selItem.sizeBreakdown
+          ? sortSizeCodes(Object.keys(selItem.sizeBreakdown))
+              .map((sz) => [sz, selItem.sizeBreakdown?.[sz] ?? 0] as const)
+              .filter(([, q]) => q > 0)
+          : [];
+        if (saleSizeEntries.length > 0) {
+          if (!saleSizeEntries.some(([sz]) => sz === saleSizeCode)) {
+            saleSizeCode = saleSizeEntries[0][0];
+          }
+        } else {
+          saleSizeCode = "";
+        }
+        const saleMaxQty =
+          saleSizeCode && selItem.sizeBreakdown?.[saleSizeCode]
+            ? selItem.sizeBreakdown[saleSizeCode]
+            : selItem.qty;
+        const clampedQty = Math.min(saleMaxQty, Math.max(1, saleQty));
         const saleTotal = roundCurrency(clampedQty * (selItem.unitPrice || 0));
         return `
           <div id="invRecordSaleModal" class="jm-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="invSaleModalTitle">
@@ -887,6 +1177,26 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
                   </select>
                 </div>
 
+                ${
+                  saleSizeEntries.length > 0
+                    ? `<div class="field">
+                        <label for="invSaleSizeSelect">Select Size *</label>
+                        <select id="invSaleSizeSelect" required>
+                          ${saleSizeEntries
+                            .map(
+                              ([sz, q]) =>
+                                `<option value="${escapeHtml(sz)}" ${
+                                  sz === saleSizeCode ? "selected" : ""
+                                }>${escapeHtml(sz)} &mdash; ${q} pc${
+                                  q === 1 ? "" : "s"
+                                } available</option>`
+                            )
+                            .join("")}
+                        </select>
+                      </div>`
+                    : ""
+                }
+
                 <div class="form-grid-2">
                   <div class="field">
                     <label for="invSaleBuyerInput">Customer Name</label>
@@ -895,8 +1205,8 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
                     )}" placeholder="Walk-In Customer" />
                   </div>
                   <div class="field">
-                    <label for="invSaleQtyInput">Quantity Sold (Max ${selItem.qty}) *</label>
-                    <input type="number" id="invSaleQtyInput" min="1" max="${selItem.qty}" step="1" value="${clampedQty}" required />
+                    <label for="invSaleQtyInput">Quantity Sold (Max ${saleMaxQty}) *</label>
+                    <input type="number" id="invSaleQtyInput" min="1" max="${saleMaxQty}" step="1" value="${clampedQty}" required />
                   </div>
                 </div>
 
@@ -957,6 +1267,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
       return;
     }
     saleItemId = itemId || stockWithQty[0].id;
+    saleSizeCode = "";
     saleQty = 1;
     saleBuyerName = "";
     saleMethod = "Cash";
@@ -974,8 +1285,34 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
   function hydrateModalDraftFromItem(mode: ModalMode, item?: InventoryItem): void {
     modalTouched.clear();
     modalSaveError = "";
-    sizeComboOpen = false;
-    sizeComboQuery = "";
+    sizeMatrixEditedInEditMode = false;
+    restockIdempotencyKey = createRestockIdempotencyKey(item?.id || "new");
+
+    const sizeSet = new Set<string>(DEFAULT_RESTOCK_SIZES);
+    if (item?.sizeBreakdown) {
+      for (const sz of Object.keys(item.sizeBreakdown)) {
+        const clean = sz.trim().toUpperCase();
+        if (clean) sizeSet.add(clean);
+      }
+    }
+    if (item?.sizeInfo) {
+      for (const tok of parseMultiValues(item.sizeInfo, /[,/|•]+/)) {
+        const clean = tok.trim().toUpperCase();
+        if (clean && clean !== "ASSORTED" && clean.length <= 16) {
+          sizeSet.add(clean);
+        }
+      }
+    }
+    modalSizeList = sortSizeCodes(Array.from(sizeSet));
+    modalSizeQtyMap = {};
+    for (const sz of modalSizeList) {
+      if (mode === "edit" && item?.sizeBreakdown && item.sizeBreakdown[sz] !== undefined) {
+        modalSizeQtyMap[sz] = String(item.sizeBreakdown[sz]);
+      } else {
+        modalSizeQtyMap[sz] = "0";
+      }
+    }
+
     if (mode === "new" || !item) {
       modalDraft = {
         name: "",
@@ -1023,8 +1360,6 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
     modalOpen = false;
     modalTouched.clear();
     modalSaveError = "";
-    sizeComboOpen = false;
-    sizeComboQuery = "";
     stagedImage = undefined;
     stagedImageName = undefined;
     render();
@@ -1073,27 +1408,19 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
             ? "Product name is required (at least 2 characters)."
             : "";
       }
-    } else if (target.id === "invSizeComboInput") {
-      sizeComboQuery = target.value;
-      sizeComboOpen = true;
-      patchSizeComboboxInPlace(true);
-    } else if (target.id === "invModalQty") {
-      modalDraft.qty = target.value;
-      const n = Number(target.value);
-      const valid =
-        target.value.trim() !== "" &&
-        Number.isFinite(n) &&
-        (modalMode === "edit" ? n >= 0 : n >= 1);
-      target.classList.toggle("input-valid", valid);
-      target.classList.toggle("input-error", modalTouched.has("qty") && !valid);
-      const errEl = document.getElementById("invModalQtyError");
-      if (errEl) {
-        errEl.textContent =
-          modalTouched.has("qty") && !valid
-            ? modalMode === "edit"
-              ? "Enter a stock quantity of 0 or more."
-              : "Enter at least 1 piece to stock."
-            : "";
+    } else if (target.hasAttribute("data-inv-size-qty")) {
+      const sz = target.getAttribute("data-inv-size-qty") || "";
+      if (sz) {
+        modalSizeQtyMap[sz] = target.value;
+        if (modalMode === "edit") sizeMatrixEditedInEditMode = true;
+        const check = validateSizeQtyString(target.value);
+        target.classList.toggle("input-error", !check.valid);
+        target.classList.toggle("input-valid", check.valid && check.value > 0);
+        const activeItem =
+          modalMode === "edit" || modalMode === "restock"
+            ? ctx.state.inventory.find((i) => i.id === targetItemId)
+            : undefined;
+        updateSizeSummaryLiveInPlace(activeItem);
       }
     } else if (target.id === "invModalPrice") {
       modalDraft.price = target.value;
@@ -1122,7 +1449,12 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
       saleRemarks = target.value;
     } else if (target.id === "invSaleQtyInput") {
       const sel = ctx.state.inventory.find((i) => i.id === saleItemId);
-      const maxQ = sel ? sel.qty : 1;
+      const maxQ =
+        saleSizeCode && sel?.sizeBreakdown?.[saleSizeCode]
+          ? sel.sizeBreakdown[saleSizeCode]
+          : sel
+          ? sel.qty
+          : 1;
       saleQty = Math.min(maxQ, Math.max(1, Math.floor(Number(target.value) || 1)));
       const qtyEl = document.getElementById("invSaleQtyPreview");
       const totEl = document.getElementById("invSaleTotalPreview");
@@ -1146,23 +1478,21 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
           ? ""
           : "Product name is required (at least 2 characters).";
       }
-    } else if (target.id === "invModalQty") {
+    } else if (target.hasAttribute("data-inv-size-qty")) {
       modalTouched.add("qty");
-      const n = Number(target.value);
-      const valid =
-        target.value.trim() !== "" &&
-        Number.isFinite(n) &&
-        (modalMode === "edit" ? n >= 0 : n >= 1);
-      target.classList.toggle("input-valid", valid);
-      target.classList.toggle("input-error", !valid);
-      const errEl = document.getElementById("invModalQtyError");
-      if (errEl) {
-        errEl.textContent = valid
-          ? ""
-          : modalMode === "edit"
-          ? "Enter a stock quantity of 0 or more."
-          : "Enter at least 1 piece to stock.";
+      const sz = target.getAttribute("data-inv-size-qty") || "";
+      const check = validateSizeQtyString(target.value);
+      if (check.valid && target.value.trim() === "") {
+        target.value = "0";
+        if (sz) modalSizeQtyMap[sz] = "0";
       }
+      target.classList.toggle("input-error", !check.valid);
+      target.classList.toggle("input-valid", check.valid && check.value > 0);
+      const activeItem =
+        modalMode === "edit" || modalMode === "restock"
+          ? ctx.state.inventory.find((i) => i.id === targetItemId)
+          : undefined;
+      updateSizeSummaryLiveInPlace(activeItem);
     } else if (target.id === "invModalPrice") {
       modalTouched.add("price");
       const n = Number(target.value);
@@ -1178,42 +1508,12 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
     }
   });
 
-  container?.addEventListener("focusin", (e) => {
-    const target = e.target as HTMLElement;
-    if (target.id === "invSizeComboInput" && !sizeComboOpen) {
-      sizeComboOpen = true;
-      patchSizeComboboxInPlace(true);
-    }
-  });
-
   container?.addEventListener("keydown", (e) => {
     const target = e.target as HTMLInputElement;
-    if (target.id === "invSizeComboInput") {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        if (target.value.trim()) {
-          addCustomSizeFromCombo(target.value);
-        } else if (!sizeComboOpen) {
-          sizeComboOpen = true;
-          patchSizeComboboxInPlace(true);
-        }
-        return;
-      }
-      if (e.key === "Escape" && sizeComboOpen) {
-        e.preventDefault();
-        e.stopPropagation();
-        sizeComboOpen = false;
-        patchSizeComboboxInPlace(true);
-        return;
-      }
-      if (e.key === "Backspace" && !target.value) {
-        const cur = parseMultiValues(modalDraft.sizeInfo, /[,/|•]+/);
-        if (cur.length > 0) {
-          modalDraft.sizeInfo = formatMultiValues(cur.slice(0, -1), ", ");
-          patchSizeComboboxInPlace(true);
-        }
-        return;
-      }
+    if (target.id === "invAddCustomSizeInput" && e.key === "Enter") {
+      e.preventDefault();
+      addCustomSizeToMatrix(target.value);
+      return;
     }
     const pickerKey = target.getAttribute?.("data-ms-custom-input");
     if (pickerKey && e.key === "Enter") {
@@ -1242,6 +1542,14 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
 
     if (target.id === "invSaleItemSelect") {
       saleItemId = target.value;
+      saleSizeCode = "";
+      saleQty = 1;
+      render();
+      return;
+    }
+
+    if (target.id === "invSaleSizeSelect") {
+      saleSizeCode = target.value;
       saleQty = 1;
       render();
       return;
@@ -1320,69 +1628,29 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
       return;
     }
 
-    // Size Specifications multi-select combobox interactions (all in-place, zero scroll jump)
-    const comboRemove = target.closest<HTMLElement>("[data-ms-combo-remove]");
-    if (comboRemove) {
-      e.stopPropagation();
-      const val = comboRemove.getAttribute("data-ms-value") || "";
-      const next = removeMultiValue(
-        parseMultiValues(modalDraft.sizeInfo, /[,/|•]+/),
-        val
-      );
-      modalDraft.sizeInfo = formatMultiValues(next, ", ");
-      patchSizeComboboxInPlace(false);
-      return;
-    }
-
-    const comboOption = target.closest<HTMLElement>("[data-ms-combo-option]");
-    if (comboOption) {
-      e.stopPropagation();
-      const val = comboOption.getAttribute("data-ms-value") || "";
-      const next = toggleMultiValue(
-        parseMultiValues(modalDraft.sizeInfo, /[,/|•]+/),
-        val
-      );
-      modalDraft.sizeInfo = formatMultiValues(next, ", ");
-      sizeComboQuery = "";
-      sizeComboOpen = true;
-      patchSizeComboboxInPlace(false);
-      return;
-    }
-
-    const comboAddCustom = target.closest<HTMLElement>(
-      "[data-ms-combo-add-custom]"
-    );
-    if (comboAddCustom) {
-      e.stopPropagation();
-      const val = comboAddCustom.getAttribute("data-ms-value") || sizeComboQuery;
-      addCustomSizeFromCombo(val);
-      return;
-    }
-
-    const comboToggle = target.closest<HTMLElement>("[data-ms-combo-toggle]");
-    if (comboToggle) {
-      e.stopPropagation();
-      sizeComboOpen = !sizeComboOpen;
-      patchSizeComboboxInPlace(sizeComboOpen);
-      return;
-    }
-
-    const comboControl = target.closest<HTMLElement>("[data-ms-combo-control]");
-    if (comboControl) {
-      if (!sizeComboOpen) {
-        sizeComboOpen = true;
-        patchSizeComboboxInPlace(true);
-      } else {
-        document
-          .getElementById("invSizeComboInput")
-          ?.focus({ preventScroll: true });
+    if (target.closest("#invAddCustomSizeBtn")) {
+      const inp = document.getElementById(
+        "invAddCustomSizeInput"
+      ) as HTMLInputElement | null;
+      if (inp) {
+        addCustomSizeToMatrix(inp.value);
       }
       return;
     }
 
-    if (sizeComboOpen && !target.closest('[data-ms-combobox="inv-sizes"]')) {
-      sizeComboOpen = false;
-      patchSizeComboboxInPlace(false);
+    const removeSizeBtn = target.closest<HTMLElement>("[data-remove-custom-size]");
+    if (removeSizeBtn) {
+      const sz = removeSizeBtn.getAttribute("data-remove-custom-size") || "";
+      if (sz && !DEFAULT_RESTOCK_SIZES.includes(sz)) {
+        modalSizeList = modalSizeList.filter((s) => s !== sz);
+        delete modalSizeQtyMap[sz];
+        const activeItem =
+          modalMode === "edit" || modalMode === "restock"
+            ? ctx.state.inventory.find((i) => i.id === targetItemId)
+            : undefined;
+        patchSizeMatrixInPlace(activeItem);
+      }
+      return;
     }
 
     const msToggle = target.closest<HTMLElement>("[data-ms-toggle]");
@@ -1717,15 +1985,26 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
         return;
       }
 
+      const selectedSize =
+        (
+          document.getElementById("invSaleSizeSelect") as HTMLSelectElement | null
+        )?.value || saleSizeCode || "";
+      const maxSaleStock =
+        selectedSize && item.sizeBreakdown?.[selectedSize] !== undefined
+          ? item.sizeBreakdown[selectedSize]
+          : item.qty;
+
       const qtyVal = Math.floor(
         Number(
           (document.getElementById("invSaleQtyInput") as HTMLInputElement | null)
             ?.value || saleQty
         ) || 0
       );
-      if (qtyVal < 1 || qtyVal > item.qty) {
+      if (qtyVal < 1 || qtyVal > maxSaleStock) {
         ctx.showToast(
-          `Enter a quantity between 1 and ${item.qty} pcs available.`
+          `Enter a quantity between 1 and ${maxSaleStock} pcs available${
+            selectedSize ? ` (Size ${selectedSize})` : ""
+          }.`
         );
         return;
       }
@@ -1755,10 +2034,9 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
       try {
         const confirmed = await ctx.confirmAction({
           title: "Confirm Finished Goods Sale",
-          message: `Record Finished Goods sale of ${qtyVal} pcs "${item.itemName}" to ${buyer} for ${formatPeso(
-            totalAmt,
-            true
-          )} via ${method}?`,
+          message: `Record Finished Goods sale of ${qtyVal} pcs "${item.itemName}"${
+            selectedSize ? ` (Size ${selectedSize})` : ""
+          } to ${buyer} for ${formatPeso(totalAmt, true)} via ${method}?`,
           confirmLabel: "Confirm Sale",
         });
         if (!confirmed) return;
@@ -1772,6 +2050,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
             qty: qtyVal,
             paymentMethod: method,
             referenceNumber: refNum || null,
+            sizeCode: selectedSize || null,
           });
           if (!rpcRes.success) {
             ctx.showToast(rpcRes.error || "Unable to record finished goods sale.");
@@ -1788,6 +2067,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
           paymentMethod: method,
           referenceNumber: refNum || undefined,
           remarks: notes || undefined,
+          sizeCode: selectedSize || undefined,
           logNo: rpcLogNo,
           orNumber: rpcOrNumber,
         });
@@ -1819,20 +2099,15 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
     modalTouched.add("qty");
     modalTouched.add("price");
 
-    // Capture any un-clicked custom text left in size / color / spec inputs before saving
-    const pendingSize = (
-      (document.getElementById("invSizeComboInput") as HTMLInputElement | null)
-        ?.value ?? sizeComboQuery
-    ).trim();
-    if (pendingSize) {
-      const { next } = addCustomMultiValues(
-        parseMultiValues(modalDraft.sizeInfo, /[,/|•]+/),
-        pendingSize,
-        /[,/|]+/
-      );
-      modalDraft.sizeInfo = formatMultiValues(next, ", ");
-      sizeComboQuery = "";
-    }
+    // Sync any latest size input values straight from DOM before validating
+    container
+      .querySelectorAll<HTMLInputElement>("[data-inv-size-qty]")
+      .forEach((inp) => {
+        const sz = inp.getAttribute("data-inv-size-qty") || "";
+        if (sz) modalSizeQtyMap[sz] = inp.value;
+      });
+
+    // Capture any un-clicked custom text left in color / spec inputs before saving
     const pendingColor = (
       document.getElementById("invCustomColorInput") as HTMLInputElement | null
     )?.value.trim();
@@ -1863,14 +2138,8 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
     const category =
       (document.getElementById("invModalCategory") as HTMLSelectElement | null)
         ?.value || modalDraft.category || "Stock Jersey";
-    const sizeInfo = modalDraft.sizeInfo.trim() || "Assorted";
     const colorInfo = modalDraft.colorInfo.trim() || "Standard";
     const specs = modalDraft.specs.trim();
-    const qty = Number(
-      (document.getElementById("invModalQty") as HTMLInputElement | null)?.value ||
-        modalDraft.qty ||
-        "0"
-    );
     const price = Number(
       (document.getElementById("invModalPrice") as HTMLInputElement | null)?.value ||
         modalDraft.price ||
@@ -1883,6 +2152,12 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
     const threshold =
       rawThreshold !== "" ? Math.max(1, Number(rawThreshold) || 10) : 10;
 
+    const activeExistingItem =
+      modalMode === "edit" || modalMode === "restock"
+        ? ctx.state.inventory.find((i) => i.id === targetItemId)
+        : undefined;
+    const sizeSummary = computeSizeAllocationSummary(activeExistingItem);
+
     if (!name || name.length < 2) {
       render();
       ctx.showToast("Please enter the product name (at least 2 characters).");
@@ -1893,23 +2168,57 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
       ctx.showToast("Please enter a valid unit price greater than \u20B10.");
       return;
     }
-    if (modalMode !== "edit" && qty < 1) {
+    if (sizeSummary.hasInvalidCell) {
       render();
-      ctx.showToast("Quantity to stock must be at least 1 pc.");
+      ctx.showToast(
+        `Invalid stock quantity (${sizeSummary.invalidDetails.join("; ")}).`
+      );
       return;
     }
-    if (modalMode === "edit" && qty < 0) {
+    if (modalMode !== "edit" && sizeSummary.totalEntered < 1) {
       render();
-      ctx.showToast("Stock quantity cannot be negative.");
+      ctx.showToast("Enter at least 1 piece in one or more sizes to stock.");
       return;
     }
 
+    const qty = sizeSummary.totalEntered;
+    const derivedSizeInfo =
+      sizeSummary.activeSizeCodes.length > 0
+        ? sizeSummary.activeSizeCodes.join(", ")
+        : activeExistingItem?.sizeInfo || "Assorted";
+    const sizeSummaryLabel =
+      sizeSummary.activeParts.length > 0
+        ? sizeSummary.activeParts.join(", ")
+        : derivedSizeInfo;
+
+    const isLegacyUntrackedEdit = Boolean(
+      modalMode === "edit" &&
+        activeExistingItem &&
+        activeExistingItem.qty > 0 &&
+        (!activeExistingItem.sizeBreakdown ||
+          Object.keys(activeExistingItem.sizeBreakdown).length === 0) &&
+        !sizeMatrixEditedInEditMode
+    );
+    const effectiveEditQty = isLegacyUntrackedEdit
+      ? activeExistingItem!.qty
+      : qty;
+
     const confirmMsg =
       modalMode === "edit"
-        ? `Save updated details for "${name}" (${qty} pcs at ${formatPeso(price, true)})?`
+        ? `Save updated details for "${name}" (${effectiveEditQty} pcs${
+            !isLegacyUntrackedEdit && sizeSummary.activeParts.length > 0
+              ? ` • ${sizeSummaryLabel}`
+              : ""
+          } at ${formatPeso(price, true)})?`
         : modalMode === "restock"
-        ? `Add +${qty} pcs restock to "${name}" at ${formatPeso(price, true)}?`
-        : `Add "${name}" (${qty} pcs at ${formatPeso(price, true)}) to Finished Goods Inventory?`;
+        ? `Add +${qty} pcs restock to "${name}" (${sizeSummaryLabel}) at ${formatPeso(
+            price,
+            true
+          )}?`
+        : `Add "${name}" (${qty} pcs • ${sizeSummaryLabel} at ${formatPeso(
+            price,
+            true
+          )}) to Finished Goods Inventory?`;
 
     isSubmittingRestock = true;
     const confirmed = await ctx.confirmAction({
@@ -1927,34 +2236,21 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
       return;
     }
 
+    const activeIdempotencyKey =
+      restockIdempotencyKey || createRestockIdempotencyKey(targetItemId || "new");
+
     try {
       setModalSavingUi(true, "");
 
-      const persistCandidate = async (
+      const persistMetadataOnly = async (
         candidate: InventoryItem,
-        movementMeta:
-          | {
-              movementCode: string;
-              movementType: InventoryMovementType;
-              qtyChange: number;
-              previousQty: number;
-              newQty: number;
-              referenceCode: string;
-              reason: string;
-            }
-          | undefined,
-        auditMeta: {
+        auditMeta?: {
           action: string;
           recordAffected: string;
           previousValue: string;
           updatedValue: string;
         }
-      ): Promise<{
-        ok: boolean;
-        savedItem?: InventoryItem;
-        movementDbId?: string;
-        auditDbId?: string;
-      }> => {
+      ): Promise<{ ok: boolean; savedItem?: InventoryItem; auditDbId?: string }> => {
         if (!isSupabaseConfigured()) {
           return { ok: true, savedItem: candidate };
         }
@@ -1970,8 +2266,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
         const dbRes = await saveInventoryItemToSupabase({
           personalOwnerId: session.userId,
           item: candidate,
-          movement: movementMeta ? { ...movementMeta, actorName } : undefined,
-          audit: { ...auditMeta, actorName },
+          audit: auditMeta ? { ...auditMeta, actorName } : undefined,
         });
         if (!dbRes.success || !dbRes.data) {
           const errMsg =
@@ -1984,7 +2279,6 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
         return {
           ok: true,
           savedItem: dbRes.data.item,
-          movementDbId: dbRes.data.movementDbId,
           auditDbId: dbRes.data.auditDbId,
         };
       };
@@ -1996,73 +2290,109 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
           return;
         }
         const prevQty = existing.qty;
+        const nextSizeBreakdown: Record<string, number> = {};
+        for (const [k, v] of Object.entries(sizeSummary.cleanQuantities)) {
+          if (v > 0) nextSizeBreakdown[k] = v;
+        }
+
         const candidate: InventoryItem = {
           ...existing,
           itemName: name,
           productSubcategory: category,
-          sizeInfo,
+          sizeInfo: isLegacyUntrackedEdit ? existing.sizeInfo : derivedSizeInfo,
           colorInfo,
           description: specs,
           unitPrice: price,
           lowStockThreshold: threshold,
-          qty,
-          status: computeStockStatus(qty, threshold),
+          qty: isLegacyUntrackedEdit ? existing.qty : prevQty,
+          status: computeStockStatus(effectiveEditQty, threshold),
           imageUrl: stagedImage || existing.imageUrl,
         };
-        const movCode = qty !== prevQty ? nextUniqueMovementCode() : undefined;
-        const movMeta =
-          qty !== prevQty && movCode
+
+        const persisted = await persistMetadataOnly(
+          candidate,
+          isLegacyUntrackedEdit
             ? {
-                movementCode: movCode,
-                movementType: "Manual Adjustment" as InventoryMovementType,
+                action: `Updated finished product "${candidate.itemName}" (${effectiveEditQty} pcs, ${formatPeso(price, true)}).`,
+                recordAffected: candidate.itemName,
+                previousValue: `${prevQty} pcs`,
+                updatedValue: `${effectiveEditQty} pcs`,
+              }
+            : undefined
+        );
+        if (!persisted.ok || !persisted.savedItem) return;
+
+        Object.assign(existing, persisted.savedItem);
+
+        if (!isLegacyUntrackedEdit) {
+          if (isSupabaseConfigured() && isUuid(existing.dbId)) {
+            const sizeRpc = await restockInventoryItemBySizeInSupabase({
+              inventoryItemId: existing.dbId,
+              sizeQuantities: sizeSummary.cleanQuantities,
+              mode: "set",
+              unitPrice: price,
+              lowStockThreshold: threshold,
+              reason: "Product stock updated by size",
+              idempotencyKey: activeIdempotencyKey,
+            });
+            if (!sizeRpc.success || !sizeRpc.data) {
+              const errMsg =
+                sizeRpc.error || "Failed to save per-size stock in Supabase.";
+              setModalSavingUi(false, errMsg);
+              ctx.showToast(errMsg);
+              return;
+            }
+            existing.qty = sizeRpc.data.newQty;
+            existing.sizeInfo = sizeRpc.data.sizeInfo;
+            existing.sizeBreakdown =
+              Object.keys(sizeRpc.data.sizeBreakdown).length > 0
+                ? sizeRpc.data.sizeBreakdown
+                : undefined;
+            existing.status = sizeRpc.data.status;
+            if (sizeRpc.data.movementCode && existing.qty !== prevQty) {
+              const movEntry = recordInventoryMovement(ctx.state, {
+                inventoryItemId: existing.id,
+                itemName: existing.itemName,
+                movementType: "Manual Adjustment",
+                qtyChange: existing.qty - prevQty,
+                previousQty: prevQty,
+                newQty: existing.qty,
+                referenceCode: existing.id,
+                reason: `Updated stock by size (${sizeSummaryLabel})`,
+              });
+              movEntry.movementCode = sizeRpc.data.movementCode;
+              movEntry.id = sizeRpc.data.movementCode;
+            }
+          } else {
+            existing.qty = qty;
+            existing.sizeInfo = derivedSizeInfo;
+            existing.sizeBreakdown =
+              Object.keys(nextSizeBreakdown).length > 0
+                ? nextSizeBreakdown
+                : undefined;
+            existing.status = computeStockStatus(qty, threshold);
+            if (qty !== prevQty) {
+              recordInventoryMovement(ctx.state, {
+                inventoryItemId: existing.id,
+                itemName: existing.itemName,
+                movementType: "Manual Adjustment",
                 qtyChange: qty - prevQty,
                 previousQty: prevQty,
                 newQty: qty,
                 referenceCode: existing.id,
-                reason: "Product details updated",
-              }
-            : undefined;
-        const auditMeta = {
-          action: `Updated finished product "${candidate.itemName}" (${qty} pcs, ${formatPeso(price, true)}).`,
-          recordAffected: candidate.itemName,
-          previousValue: `${prevQty} pcs`,
-          updatedValue: `${qty} pcs`,
-        };
-
-        const persisted = await persistCandidate(candidate, movMeta, auditMeta);
-        if (!persisted.ok || !persisted.savedItem) return;
-
-        Object.assign(existing, persisted.savedItem);
-        if (movMeta) {
-          const movEntry = recordInventoryMovement(ctx.state, {
-            inventoryItemId: existing.id,
-            itemName: existing.itemName,
-            movementType: movMeta.movementType,
-            qtyChange: movMeta.qtyChange,
-            previousQty: movMeta.previousQty,
-            newQty: movMeta.newQty,
-            referenceCode: movMeta.referenceCode,
-            reason: movMeta.reason,
-          });
-          movEntry.movementCode = movMeta.movementCode;
-          movEntry.id = movMeta.movementCode;
-          if (persisted.movementDbId) movEntry.dbId = persisted.movementDbId;
-        }
-        appendAuditLog(ctx.state, "Inventory", auditMeta.action, {
-          actionType: "inventory_update",
-          recordAffected: auditMeta.recordAffected,
-          previousValue: auditMeta.previousValue,
-          updatedValue: auditMeta.updatedValue,
-        });
-        if (persisted.auditDbId && ctx.state.auditLogs[0]) {
-          ctx.state.auditLogs[0].id = persisted.auditDbId;
+                reason: `Updated stock by size (${sizeSummaryLabel})`,
+              });
+            }
+          }
         }
 
         inventoryLoadError = "";
         saveSystemState(ctx.state);
         closeModal();
         ctx.refreshAll();
-        ctx.showToast(`Product "${existing.itemName}" updated and saved.`);
+        ctx.showToast(
+          `Product "${existing.itemName}" updated (${existing.qty} pcs).`
+        );
         return;
       }
 
@@ -2078,62 +2408,92 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
 
       if (existingMatch) {
         const prevQty = existingMatch.qty;
-        const nextQty = prevQty + qty;
-        const candidate: InventoryItem = {
-          ...existingMatch,
-          qty: nextQty,
-          unitPrice: price,
-          productSubcategory: category,
-          sizeInfo,
-          colorInfo,
-          description: specs || existingMatch.description,
-          lowStockThreshold: threshold,
-          status: computeStockStatus(nextQty, threshold),
-          imageUrl: stagedImage || existingMatch.imageUrl,
-        };
-        const movCode = nextUniqueMovementCode();
-        const movMeta = {
-          movementCode: movCode,
-          movementType: "Restock" as InventoryMovementType,
-          qtyChange: qty,
-          previousQty: prevQty,
-          newQty: nextQty,
-          referenceCode: existingMatch.id,
-          reason: `Restocked +${qty} pcs`,
-        };
-        const auditMeta = {
-          action: `Restocked ${existingMatch.itemName} (+${qty} pcs -> ${nextQty} pcs).`,
-          recordAffected: existingMatch.itemName,
-          previousValue: `${prevQty} pcs`,
-          updatedValue: `${nextQty} pcs`,
-        };
+        const metadataChanged =
+          existingMatch.productSubcategory !== category ||
+          existingMatch.colorInfo !== colorInfo ||
+          (specs && existingMatch.description !== specs) ||
+          Boolean(stagedImage);
 
-        const persisted = await persistCandidate(candidate, movMeta, auditMeta);
-        if (!persisted.ok || !persisted.savedItem) return;
+        if (metadataChanged) {
+          const metaRes = await persistMetadataOnly({
+            ...existingMatch,
+            productSubcategory: category,
+            colorInfo,
+            description: specs || existingMatch.description,
+            unitPrice: price,
+            lowStockThreshold: threshold,
+            imageUrl: stagedImage || existingMatch.imageUrl,
+          });
+          if (!metaRes.ok || !metaRes.savedItem) return;
+          Object.assign(existingMatch, metaRes.savedItem);
+        }
 
-        Object.assign(existingMatch, persisted.savedItem);
-        const movEntry = recordInventoryMovement(ctx.state, {
-          inventoryItemId: existingMatch.id,
-          itemName: existingMatch.itemName,
-          movementType: movMeta.movementType,
-          qtyChange: movMeta.qtyChange,
-          previousQty: movMeta.previousQty,
-          newQty: existingMatch.qty,
-          referenceCode: movMeta.referenceCode,
-          reason: movMeta.reason,
-        });
-        movEntry.movementCode = movMeta.movementCode;
-        movEntry.id = movMeta.movementCode;
-        if (persisted.movementDbId) movEntry.dbId = persisted.movementDbId;
+        if (isSupabaseConfigured() && isUuid(existingMatch.dbId)) {
+          const rpcRes = await restockInventoryItemBySizeInSupabase({
+            inventoryItemId: existingMatch.dbId,
+            sizeQuantities: sizeSummary.cleanQuantities,
+            mode: "add",
+            unitPrice: price,
+            lowStockThreshold: threshold,
+            reason: `Restocked by size`,
+            idempotencyKey: activeIdempotencyKey,
+          });
+          if (!rpcRes.success || !rpcRes.data) {
+            const errMsg =
+              rpcRes.error || "Failed to restock product by size in Supabase.";
+            setModalSavingUi(false, errMsg);
+            ctx.showToast(errMsg);
+            return;
+          }
+          existingMatch.qty = rpcRes.data.newQty;
+          existingMatch.unitPrice = price;
+          existingMatch.lowStockThreshold = threshold;
+          existingMatch.sizeInfo = rpcRes.data.sizeInfo;
+          existingMatch.sizeBreakdown = rpcRes.data.sizeBreakdown;
+          existingMatch.status = rpcRes.data.status;
 
-        appendAuditLog(ctx.state, "Inventory", auditMeta.action, {
-          actionType: "inventory_update",
-          recordAffected: auditMeta.recordAffected,
-          previousValue: auditMeta.previousValue,
-          updatedValue: auditMeta.updatedValue,
-        });
-        if (persisted.auditDbId && ctx.state.auditLogs[0]) {
-          ctx.state.auditLogs[0].id = persisted.auditDbId;
+          const movEntry = recordInventoryMovement(ctx.state, {
+            inventoryItemId: existingMatch.id,
+            itemName: existingMatch.itemName,
+            movementType: "Restock",
+            qtyChange: rpcRes.data.delta,
+            previousQty: prevQty,
+            newQty: rpcRes.data.newQty,
+            referenceCode: existingMatch.id,
+            reason: `Restocked by size (${sizeSummaryLabel})`,
+          });
+          if (rpcRes.data.movementCode) {
+            movEntry.movementCode = rpcRes.data.movementCode;
+            movEntry.id = rpcRes.data.movementCode;
+          }
+        } else {
+          const mergedBreakdown: Record<string, number> = {
+            ...(existingMatch.sizeBreakdown || {}),
+          };
+          for (const [sz, addQ] of Object.entries(sizeSummary.cleanQuantities)) {
+            if (addQ > 0) {
+              mergedBreakdown[sz] = (mergedBreakdown[sz] || 0) + addQ;
+            }
+          }
+          const nextQty = prevQty + qty;
+          existingMatch.qty = nextQty;
+          existingMatch.unitPrice = price;
+          existingMatch.lowStockThreshold = threshold;
+          existingMatch.sizeBreakdown = mergedBreakdown;
+          existingMatch.sizeInfo = sortSizeCodes(
+            Object.keys(mergedBreakdown).filter((k) => mergedBreakdown[k] > 0)
+          ).join(", ");
+          existingMatch.status = computeStockStatus(nextQty, threshold);
+          recordInventoryMovement(ctx.state, {
+            inventoryItemId: existingMatch.id,
+            itemName: existingMatch.itemName,
+            movementType: "Restock",
+            qtyChange: qty,
+            previousQty: prevQty,
+            newQty: nextQty,
+            referenceCode: existingMatch.id,
+            reason: `Restocked by size (${sizeSummaryLabel})`,
+          });
         }
 
         inventoryLoadError = "";
@@ -2141,73 +2501,95 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
         closeModal();
         ctx.refreshAll();
         ctx.showToast(
-          `Restocked "${existingMatch.itemName}" (+${qty} pcs). New stock: ${existingMatch.qty} pcs.`
+          `Restocked "${existingMatch.itemName}" (+${qty} pcs: ${sizeSummaryLabel}). New stock: ${existingMatch.qty} pcs.`
         );
         return;
       }
 
-      // Brand new Finished Goods product
+      // Brand new Finished Goods product with size breakdown
       const sku = `INV-FG-${String(ctx.state.inventory.length + 1).padStart(
         3,
         "0"
       )}-${Date.now().toString().slice(-4)}`;
+      const initialBreakdown: Record<string, number> = {};
+      for (const [sz, q] of Object.entries(sizeSummary.cleanQuantities)) {
+        if (q > 0) initialBreakdown[sz] = q;
+      }
+
       const newItem: InventoryItem = {
         id: sku,
         itemName: name,
         category: "Stock Apparel",
         productSubcategory: category,
-        sizeInfo,
+        sizeInfo: derivedSizeInfo,
         colorInfo,
         description: specs,
-        qty,
+        qty: isSupabaseConfigured() ? 0 : qty,
         unitPrice: price,
         lowStockThreshold: threshold,
         imageUrl: stagedImage,
+        sizeBreakdown: initialBreakdown,
         status: computeStockStatus(qty, threshold),
       };
-      const movCode = nextUniqueMovementCode();
-      const movMeta = {
-        movementCode: movCode,
-        movementType: "Initial Stock" as InventoryMovementType,
-        qtyChange: qty,
-        previousQty: 0,
-        newQty: qty,
-        referenceCode: sku,
-        reason: "Added via Restock Products",
-      };
-      const auditMeta = {
-        action: `Added finished product "${name}" (${qty} pcs @ ${formatPeso(price, true)}).`,
-        recordAffected: name,
-        previousValue: "0 pcs",
-        updatedValue: `${qty} pcs`,
-      };
 
-      const persisted = await persistCandidate(newItem, movMeta, auditMeta);
+      const persisted = await persistMetadataOnly(newItem);
       if (!persisted.ok || !persisted.savedItem) return;
 
-      ctx.state.inventory.unshift(persisted.savedItem);
-      const movEntry = recordInventoryMovement(ctx.state, {
-        inventoryItemId: persisted.savedItem.id,
-        itemName: persisted.savedItem.itemName,
-        movementType: movMeta.movementType,
-        qtyChange: movMeta.qtyChange,
-        previousQty: 0,
-        newQty: persisted.savedItem.qty,
-        referenceCode: persisted.savedItem.id,
-        reason: movMeta.reason,
-      });
-      movEntry.movementCode = movMeta.movementCode;
-      movEntry.id = movMeta.movementCode;
-      if (persisted.movementDbId) movEntry.dbId = persisted.movementDbId;
+      const finalItem = persisted.savedItem;
 
-      appendAuditLog(ctx.state, "Inventory", auditMeta.action, {
-        actionType: "inventory_update",
-        recordAffected: auditMeta.recordAffected,
-        previousValue: auditMeta.previousValue,
-        updatedValue: auditMeta.updatedValue,
-      });
-      if (persisted.auditDbId && ctx.state.auditLogs[0]) {
-        ctx.state.auditLogs[0].id = persisted.auditDbId;
+      if (isSupabaseConfigured() && isUuid(finalItem.dbId)) {
+        const sizeRpc = await restockInventoryItemBySizeInSupabase({
+          inventoryItemId: finalItem.dbId,
+          sizeQuantities: sizeSummary.cleanQuantities,
+          mode: "set",
+          unitPrice: price,
+          lowStockThreshold: threshold,
+          reason: "Added via Restock Products (by size)",
+          idempotencyKey: activeIdempotencyKey,
+        });
+        if (!sizeRpc.success || !sizeRpc.data) {
+          const errMsg =
+            sizeRpc.error ||
+            "Product created, but saving per-size stock failed. Retry to allocate sizes.";
+          setModalSavingUi(false, errMsg);
+          ctx.showToast(errMsg);
+          return;
+        }
+        finalItem.qty = sizeRpc.data.newQty;
+        finalItem.sizeInfo = sizeRpc.data.sizeInfo;
+        finalItem.sizeBreakdown = sizeRpc.data.sizeBreakdown;
+        finalItem.status = sizeRpc.data.status;
+
+        ctx.state.inventory.unshift(finalItem);
+        const movEntry = recordInventoryMovement(ctx.state, {
+          inventoryItemId: finalItem.id,
+          itemName: finalItem.itemName,
+          movementType: "Initial Stock",
+          qtyChange: finalItem.qty,
+          previousQty: 0,
+          newQty: finalItem.qty,
+          referenceCode: finalItem.id,
+          reason: `Added via Restock Products (${sizeSummaryLabel})`,
+        });
+        if (sizeRpc.data.movementCode) {
+          movEntry.movementCode = sizeRpc.data.movementCode;
+          movEntry.id = sizeRpc.data.movementCode;
+        }
+      } else {
+        finalItem.qty = qty;
+        finalItem.sizeBreakdown = initialBreakdown;
+        finalItem.status = computeStockStatus(qty, threshold);
+        ctx.state.inventory.unshift(finalItem);
+        recordInventoryMovement(ctx.state, {
+          inventoryItemId: finalItem.id,
+          itemName: finalItem.itemName,
+          movementType: "Initial Stock",
+          qtyChange: qty,
+          previousQty: 0,
+          newQty: qty,
+          referenceCode: finalItem.id,
+          reason: `Added via Restock Products (${sizeSummaryLabel})`,
+        });
       }
 
       inventoryLoadError = "";
@@ -2215,7 +2597,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
       closeModal();
       ctx.refreshAll();
       ctx.showToast(
-        `Added "${persisted.savedItem.itemName}" (${persisted.savedItem.qty} pcs) to Finished Goods Inventory.`
+        `Added "${finalItem.itemName}" (${finalItem.qty} pcs • ${sizeSummaryLabel}) to Finished Goods Inventory.`
       );
     } catch (err) {
       logError("Inventory", "Unexpected error saving Finished Goods product.", err);

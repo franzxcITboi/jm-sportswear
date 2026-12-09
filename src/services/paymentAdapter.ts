@@ -217,6 +217,8 @@ export const paymentAdapter: IPaymentDataAdapter = {
             error:
               rpcRes.error ||
               "Backend verification safeguard rejected this transaction.",
+            code: rpcRes.code,
+            conflictingLogNo: rpcRes.conflictingLogNo,
           };
         }
         rpcMeta = {

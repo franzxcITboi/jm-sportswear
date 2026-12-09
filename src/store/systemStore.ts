@@ -29,7 +29,6 @@ import type {
   StaffPayBasis,
   StaffSalaryPayment,
   StaffSalaryRecord,
-  StaffTask,
   StockCondition,
   SystemState,
 } from "../types/system.types";
@@ -93,7 +92,6 @@ export function createEmptySystemState(): SystemState {
     staffOvertimeRecords: [],
     staffSalaryRecords: [],
     staffSalaryPayments: [],
-    staffTasks: [],
     orders: [],
     inventory: [],
     inventoryMovements: [],
@@ -338,16 +336,6 @@ export function loadSystemState(): SystemState {
         })
       : [];
 
-    const staffTasks: StaffTask[] = Array.isArray(parsed.staffTasks)
-      ? parsed.staffTasks.map((t) => ({
-          ...t,
-          description: t.description || "",
-          taskType: t.taskType || "Order Production",
-          priority: t.priority || "Normal",
-          status: t.status || "Pending",
-        }))
-      : [];
-
     const customers: CustomerRecord[] = Array.isArray(parsed.customers)
       ? parsed.customers.map((c) => ({
           ...c,
@@ -383,7 +371,6 @@ export function loadSystemState(): SystemState {
       staffOvertimeRecords,
       staffSalaryRecords,
       staffSalaryPayments,
-      staffTasks,
       storePaymentLink:
         typeof parsed.storePaymentLink === "string"
           ? parsed.storePaymentLink
@@ -487,7 +474,7 @@ function inferAuditActionType(
   if (a.includes("signed out") || a.includes("logged out")) return "logout";
   if (a.includes("selling price") || a.includes("price of")) return "price_change";
   if (m.includes("inventory")) return "inventory_update";
-  if (m.includes("task") || a.includes("task ")) return "task_update";
+  if (m.includes("security") || m.includes("session")) return "security";
   if (m.includes("staff")) return "staff_admin";
   if (m.includes("payment") || m.includes("checkout") || m.includes("sales")) {
     return "payment";
@@ -510,7 +497,6 @@ export function appendAuditLog(
     actorRole?: string;
     staffMemberId?: string;
     relatedOrderId?: string;
-    relatedTaskId?: string;
     recordAffected?: string;
     previousValue?: string;
     updatedValue?: string;
@@ -530,7 +516,6 @@ export function appendAuditLog(
     staffMemberId: meta?.staffMemberId || activeActor.staffMemberId,
     actionType: meta?.actionType || inferAuditActionType(moduleName, action),
     relatedOrderId: meta?.relatedOrderId,
-    relatedTaskId: meta?.relatedTaskId,
   });
 }
 
@@ -758,6 +743,7 @@ export function recordManualOrderPayment(
     referenceNumber?: string;
     paymentDate?: string;
     remarks?: string;
+    sizeCode?: string;
     logNo?: string;
     orNumber?: string;
   }
@@ -916,6 +902,7 @@ export function recordFinishedGoodsSale(
     referenceNumber?: string;
     paymentDate?: string;
     remarks?: string;
+    sizeCode?: string;
     logNo?: string;
     orNumber?: string;
   }
@@ -965,6 +952,19 @@ export function recordFinishedGoodsSale(
     };
   }
 
+  const cleanSize = (input.sizeCode || "").trim().toUpperCase();
+  if (
+    cleanSize &&
+    item.sizeBreakdown &&
+    typeof item.sizeBreakdown[cleanSize] === "number" &&
+    qty > item.sizeBreakdown[cleanSize]
+  ) {
+    return {
+      success: false,
+      error: `Insufficient stock for "${item.itemName}" size ${cleanSize}: only ${item.sizeBreakdown[cleanSize]} pcs available.`,
+    };
+  }
+
   const prevQty = item.qty;
   const newQty = prevQty - qty;
   const threshold = item.lowStockThreshold ?? DEFAULT_LOW_STOCK_THRESHOLD;
@@ -975,6 +975,18 @@ export function recordFinishedGoodsSale(
 
   item.qty = newQty;
   item.status = newStatus;
+  if (
+    cleanSize &&
+    item.sizeBreakdown &&
+    typeof item.sizeBreakdown[cleanSize] === "number"
+  ) {
+    const nextSizeQty = Math.max(0, item.sizeBreakdown[cleanSize] - qty);
+    if (nextSizeQty > 0) {
+      item.sizeBreakdown[cleanSize] = nextSizeQty;
+    } else {
+      delete item.sizeBreakdown[cleanSize];
+    }
+  }
 
   const entry = appendLogbookEntry(state, {
     logNo: input.logNo,
@@ -982,7 +994,7 @@ export function recordFinishedGoodsSale(
     orderId: "STOCK",
     productId: item.id,
     clientName: buyerName,
-    particulars: `${item.itemName} (${item.sizeInfo || "Assorted"})`,
+    particulars: `${item.itemName} (${cleanSize || item.sizeInfo || "Assorted"})`,
     qty,
     unitPrice,
     paymentType: "Walk-In Stock Sale",
@@ -995,7 +1007,9 @@ export function recordFinishedGoodsSale(
     isoDate: input.paymentDate || getTodayIsoDate(),
     remarks:
       (input.remarks || "").trim() ||
-      `Finished Goods Sale via ${method} (${qty} pcs)`,
+      `Finished Goods Sale via ${method} (${qty} pcs${
+        cleanSize ? `, Size ${cleanSize}` : ""
+      })`,
   });
 
   recordInventoryMovement(state, {
@@ -1006,7 +1020,9 @@ export function recordFinishedGoodsSale(
     previousQty: prevQty,
     newQty,
     referenceCode: entry.logNo,
-    reason: `Finished goods sale to ${buyerName} (${method})`,
+    reason: `Finished goods sale to ${buyerName} (${method}${
+      cleanSize ? `, Size ${cleanSize}` : ""
+    })`,
   });
 
   if (newStatus === "Out of Stock" || newStatus === "Low Stock") {

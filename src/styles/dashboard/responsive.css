@@ -109,8 +109,14 @@ body {
   }
 
   .topbar {
-    padding: 8px 12px !important;
+    padding: 8px 12px;
+    min-height: 54px;
+    flex-wrap: nowrap;
     gap: 8px;
+  }
+
+  .topbar-page-title {
+    font-size: 1.4rem;
   }
 
   .page-stage {
@@ -137,6 +143,54 @@ body {
   .wf-edit-checks-grid,
   .workflow-track {
     grid-template-columns: 1fr;
+  }
+
+  .topbar {
+    padding: 8px 12px;
+    min-height: 54px;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .topbar-left {
+    flex: 1 1 auto;
+    min-width: 0;
+    gap: 8px;
+  }
+
+  .topbar-page-title {
+    font-size: 1.24rem;
+    line-height: 1.05;
+  }
+
+  .topbar-right {
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+
+  .mobile-menu-btn,
+  .notif-pill-btn,
+  .header-profile-pill {
+    height: 36px;
+  }
+
+  .notif-pill-btn {
+    min-width: 36px;
+    padding: 0 9px;
+    border-radius: 10px;
+  }
+
+  .header-profile-pill {
+    padding: 3px 8px 3px 4px;
+    gap: 5px;
+  }
+
+  .header-avatar-img {
+    width: 26px;
+    height: 26px;
   }
 
   .header-owner-name,
@@ -195,12 +249,23 @@ body {
   }
 
   .notif-preview-popover {
-    right: -38px;
-    width: min(320px, calc(100vw - 20px));
+    position: fixed;
+    top: 58px;
+    left: 10px;
+    right: 10px;
+    width: auto;
+    max-width: none;
+    z-index: 150;
   }
 
   .header-profile-dropdown {
+    position: fixed;
+    top: 58px;
+    right: 10px;
+    left: auto;
+    width: min(256px, calc(100vw - 20px));
     max-width: calc(100vw - 20px);
+    z-index: 155;
   }
 
   .dash-order-row,
@@ -265,13 +330,22 @@ body {
   }
 
   .dashboard-toast {
-    margin: 8px 12px 0;
+    top: 60px;
+    left: 12px;
+    right: 12px;
+    max-width: none;
+    margin: 0;
   }
 }
 
 @media (max-width: 480px) {
+  .topbar {
+    padding: 8px 10px;
+    gap: 6px;
+  }
+
   .topbar-page-title {
-    font-size: 0.94rem;
+    font-size: 1.08rem;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;

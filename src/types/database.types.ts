@@ -143,6 +143,38 @@ export type InventoryItemRow = {
   updated_at: string;
 };
 
+export type InventoryItemSizeRow = {
+  id: string;
+  owner_id: string;
+  inventory_item_id: string;
+  size_code: string;
+  qty: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type AppSecuritySettingsRow = {
+  owner_id: string;
+  max_concurrent_sessions: number;
+  session_inactivity_minutes: number;
+  updated_at: string;
+};
+
+export type ActiveUserSessionRow = {
+  id: string;
+  workspace_owner_id: string;
+  auth_user_id: string;
+  user_email: string;
+  user_display_name: string;
+  session_key: string;
+  device_label: string;
+  created_at: string;
+  last_heartbeat_at: string;
+  expires_at: string;
+  revoked_at: string | null;
+  revoked_reason: string | null;
+};
+
 export type InventoryMovementRow = {
   id: string;
   owner_id: string;
@@ -163,6 +195,7 @@ export type InventoryMovementRow = {
   reference_code: string;
   reason: string;
   actor_name: string;
+  idempotency_key?: string | null;
   created_at: string;
 };
 
@@ -293,19 +326,18 @@ export type AuditLogRow = {
   owner_id: string;
   related_order_id: string | null;
   staff_member_id: string | null;
-  related_task_id: string | null;
   actor_name: string;
   actor_role: string;
   action_type:
     | "login"
     | "logout"
     | "order_update"
-    | "task_update"
     | "inventory_update"
     | "price_change"
     | "payment"
     | "backup"
     | "staff_admin"
+    | "security"
     | "system";
   module: string;
   record_affected: string;
@@ -444,47 +476,6 @@ export type StaffMonthlySalarySummaryViewRow = {
   remaining_unpaid_salary: number;
 };
 
-export type StaffTaskRow = {
-  id: string;
-  owner_id: string;
-  staff_member_id: string;
-  linked_order_id: string | null;
-  linked_inventory_item_id: string | null;
-  task_code: string;
-  title: string;
-  description: string;
-  task_type:
-    | "Order Production"
-    | "Quality Inspection"
-    | "Inventory Check"
-    | "Order Release"
-    | "General Shop Task";
-  priority: "Low" | "Normal" | "High" | "Urgent";
-  status: "Pending" | "In Progress" | "Completed" | "Cancelled";
-  due_date: string | null;
-  completed_at: string | null;
-  created_at: string;
-  updated_at: string;
-};
-
-export type StaffPerformanceSummaryViewRow = {
-  staff_member_id: string;
-  owner_id: string;
-  staff_code: string;
-  full_name: string;
-  position_title: string;
-  role_level: "owner_manager" | "supervisor" | "staff";
-  availability_status: "On Duty" | "Off Duty" | "On Leave";
-  account_status: "Active" | "Inactive";
-  total_tasks: number;
-  pending_tasks: number;
-  in_progress_tasks: number;
-  completed_tasks: number;
-  completion_rate_pct: number;
-  total_logged_actions: number;
-  last_activity_at: string | null;
-};
-
 export type MonthlySalesSummaryViewRow = {
   owner_id: string;
   month_key: string;
@@ -544,6 +535,32 @@ export type Database = {
           id?: string;
         };
         Update: Partial<InventoryItemRow>;
+        Relationships: [];
+      };
+      inventory_item_sizes: {
+        Row: InventoryItemSizeRow;
+        Insert: Omit<InventoryItemSizeRow, "id" | "created_at" | "updated_at"> & {
+          id?: string;
+        };
+        Update: Partial<InventoryItemSizeRow>;
+        Relationships: [];
+      };
+      app_security_settings: {
+        Row: AppSecuritySettingsRow;
+        Insert: Partial<AppSecuritySettingsRow> & { owner_id: string };
+        Update: Partial<AppSecuritySettingsRow>;
+        Relationships: [];
+      };
+      active_user_sessions: {
+        Row: ActiveUserSessionRow;
+        Insert: Partial<ActiveUserSessionRow> & {
+          workspace_owner_id: string;
+          auth_user_id: string;
+          user_email: string;
+          session_key: string;
+          expires_at: string;
+        };
+        Update: Partial<ActiveUserSessionRow>;
         Relationships: [];
       };
       inventory_movements: {
@@ -640,14 +657,6 @@ export type Database = {
         Update: Partial<StaffSalaryPaymentRow>;
         Relationships: [];
       };
-      staff_tasks: {
-        Row: StaffTaskRow;
-        Insert: Omit<StaffTaskRow, "id" | "created_at" | "updated_at"> & {
-          id?: string;
-        };
-        Update: Partial<StaffTaskRow>;
-        Relationships: [];
-      };
       owner_verification_methods: {
         Row: OwnerVerificationMethodRow;
         Insert: Omit<
@@ -663,10 +672,6 @@ export type Database = {
     Views: {
       v_monthly_sales_summary: {
         Row: MonthlySalesSummaryViewRow;
-        Relationships: [];
-      };
-      v_staff_performance_summary: {
-        Row: StaffPerformanceSummaryViewRow;
         Relationships: [];
       };
       v_staff_monthly_salary_summary: {
@@ -718,6 +723,19 @@ export type Database = {
           p_payment_method?: string;
           p_reference_number?: string | null;
           p_payment_proof_image_url?: string | null;
+          p_size_code?: string | null;
+        };
+        Returns: Json;
+      };
+      restock_inventory_item_by_size: {
+        Args: {
+          p_inventory_item_id: string;
+          p_size_quantities: Json;
+          p_mode?: string;
+          p_unit_price?: number | null;
+          p_low_stock_threshold?: number | null;
+          p_reason?: string;
+          p_idempotency_key?: string | null;
         };
         Returns: Json;
       };
@@ -810,37 +828,28 @@ export type Database = {
         Args: { p_identifier: string; p_scope: string; p_succeeded: boolean };
         Returns: Json;
       };
-      create_auth_handoff_request: {
-        Args: {
-          p_email: string;
-          p_device_nonce: string;
-          p_flow_type?: string;
-        };
+      claim_active_session: {
+        Args: { p_session_key: string; p_device_label?: string };
         Returns: Json;
       };
-      cancel_auth_handoff_request: {
-        Args: { p_handoff_id: string; p_device_nonce?: string | null };
+      heartbeat_active_session: {
+        Args: { p_session_key: string };
         Returns: Json;
       };
-      poll_auth_handoff_status: {
-        Args: { p_handoff_id: string; p_device_nonce: string };
+      release_active_session: {
+        Args: { p_session_key: string; p_reason?: string };
         Returns: Json;
       };
-      approve_auth_handoff_from_device: {
-        Args: { p_handoff_id: string };
+      get_concurrent_session_status: {
+        Args: Record<string, never>;
         Returns: Json;
       };
-      claim_auth_handoff_on_origin: {
-        Args: {
-          p_handoff_id: string;
-          p_device_nonce: string;
-          p_pairing_code: string;
-          p_email: string;
-        };
+      update_concurrent_session_config: {
+        Args: { p_max_sessions: number; p_inactivity_minutes?: number | null };
         Returns: Json;
       };
-      complete_same_device_handoff: {
-        Args: { p_handoff_id: string; p_device_nonce: string };
+      revoke_active_session_by_id: {
+        Args: { p_session_id: string };
         Returns: Json;
       };
       is_authorized_store_admin: {

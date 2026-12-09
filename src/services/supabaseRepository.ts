@@ -12,6 +12,7 @@ import type {
   CustomerRow,
   CustomOrderRow,
   InventoryItemRow,
+  InventoryItemSizeRow,
   InventoryMovementRow,
   NotificationRow,
   OrderFulfillmentChecklistRow,
@@ -26,7 +27,6 @@ import type {
   StaffOvertimeRecordRow,
   StaffSalaryPaymentRow,
   StaffSalaryRecordRow,
-  StaffTaskRow,
 } from "../types/database.types";
 import type {
   InventoryItem,
@@ -60,7 +60,6 @@ import {
   mapStaffOvertimeRowToDomain,
   mapStaffSalaryPaymentRowToDomain,
   mapStaffSalaryRecordRowToDomain,
-  mapStaffTaskRowToDomain,
   mapVerificationMethodRowToDomain,
 } from "./supabaseMappers";
 
@@ -116,8 +115,8 @@ export async function fetchFullSystemStateFromSupabase(
     sizesRes,
     checklistsRes,
     inventoryRes,
+    invSizesRes,
     movementsRes,
-    tasksRes,
     attendanceRes,
     overtimeRes,
     salaryRecsRes,
@@ -162,16 +161,15 @@ export async function fetchFullSystemStateFromSupabase(
       .eq("owner_id", storeOwnerId)
       .order("created_at", { ascending: false }),
     supabase
+      .from("inventory_item_sizes")
+      .select("*")
+      .eq("owner_id", storeOwnerId),
+    supabase
       .from("inventory_movements")
       .select("*")
       .eq("owner_id", storeOwnerId)
       .order("created_at", { ascending: false })
       .limit(200),
-    supabase
-      .from("staff_tasks")
-      .select("*")
-      .eq("owner_id", storeOwnerId)
-      .order("created_at", { ascending: false }),
     supabase
       .from("staff_attendance_records")
       .select("*")
@@ -242,7 +240,7 @@ export async function fetchFullSystemStateFromSupabase(
     ["order_size_items", sizesRes.error],
     ["order_fulfillment_checklists", checklistsRes.error],
     ["inventory_items", inventoryRes.error],
-    ["staff_tasks", tasksRes.error],
+    ["inventory_item_sizes", invSizesRes.error],
     ["payment_verification_links", linksRes.error],
     ["payment_proof_submissions", proofsRes.error],
     ["sales_transactions", logbookRes.error],
@@ -285,8 +283,8 @@ export async function fetchFullSystemStateFromSupabase(
   const sizeRows = (sizesRes.data || []) as OrderSizeItemRow[];
   const checklistRows = (checklistsRes.data || []) as OrderFulfillmentChecklistRow[];
   const inventoryRows = (inventoryRes.data || []) as InventoryItemRow[];
+  const invSizeRows = (invSizesRes.data || []) as InventoryItemSizeRow[];
   const movementRows = (movementsRes.data || []) as InventoryMovementRow[];
-  const taskRows = (tasksRes.data || []) as StaffTaskRow[];
   const linkRows = (linksRes.data || []) as PaymentVerificationLinkRow[];
   const proofRows = (proofsRes.data || []) as PaymentProofSubmissionRow[];
   const logbookRows = (logbookRes.data || []) as SalesLogbookRow[];
@@ -329,26 +327,26 @@ export async function fetchFullSystemStateFromSupabase(
     );
   });
 
+  const invSizesByItemId = new Map<string, InventoryItemSizeRow[]>();
+  for (const s of invSizeRows) {
+    const arr = invSizesByItemId.get(s.inventory_item_id) || [];
+    arr.push(s);
+    invSizesByItemId.set(s.inventory_item_id, arr);
+  }
+
   const invUuidToSku = new Map<string, string>();
   const inventory = inventoryRows.map((row) => {
     invUuidToSku.set(row.id, row.sku_code);
-    return mapInventoryRowToDomain(row, orderUuidToCode);
+    return mapInventoryRowToDomain(
+      row,
+      orderUuidToCode,
+      invSizesByItemId.get(row.id)
+    );
   });
 
   const inventoryMovements = movementRows.map((row) =>
     mapInventoryMovementRowToDomain(row, invUuidToSku, orderUuidToCode)
   );
-
-  const taskUuidToCode = new Map<string, string>();
-  const staffTasks = taskRows.map((row) => {
-    taskUuidToCode.set(row.id, row.task_code);
-    return mapStaffTaskRowToDomain(
-      row,
-      staffUuidToCode,
-      orderUuidToCode,
-      invUuidToSku
-    );
-  });
 
   const linkIdToToken = new Map<string, string>();
   for (const l of linkRows) {
@@ -376,7 +374,7 @@ export async function fetchFullSystemStateFromSupabase(
     return mapNotificationRowToDomain(row, orderUuidToCode);
   });
   const auditLogs = auditRows.map((row) =>
-    mapAuditLogRowToDomain(row, staffUuidToCode, orderUuidToCode, taskUuidToCode)
+    mapAuditLogRowToDomain(row, staffUuidToCode, orderUuidToCode)
   );
 
   const staffAttendance = attendanceRows.map((row) =>
@@ -410,7 +408,6 @@ export async function fetchFullSystemStateFromSupabase(
     staffOvertimeRecords,
     staffSalaryRecords,
     staffSalaryPayments,
-    staffTasks,
     storePaymentLink: profile?.store_payment_link || "",
     storePaymentLinkLabel:
       profile?.store_payment_link_label ||
@@ -1039,68 +1036,6 @@ async function syncSystemStateToSupabaseInner(
     }
   }
 
-  // 3a. Sync staff_tasks (after staff_members, custom_orders & inventory_items exist)
-  const taskCodeToUuid = new Map<string, string>();
-  if (state.staffTasks.length > 0) {
-    const taskPayloads = state.staffTasks
-      .map((t) => {
-        const staffUuid = staffCodeToUuid.get(t.staffMemberId);
-        if (!staffUuid) return null;
-        return {
-          owner_id: ownerId,
-          staff_member_id: staffUuid,
-          linked_order_id: t.linkedOrderId
-            ? orderCodeToUuid.get(t.linkedOrderId) || null
-            : null,
-          linked_inventory_item_id: t.linkedInventoryItemId
-            ? skuToUuid.get(t.linkedInventoryItemId) || null
-            : null,
-          task_code: t.taskCode || t.id,
-          title: t.title,
-          description: t.description || "",
-          task_type: t.taskType,
-          priority: t.priority,
-          status: t.status,
-          due_date: t.dueDate || null,
-          completed_at:
-            t.status === "Completed"
-              ? parseDisplayDateToIso(t.completedAt) || new Date().toISOString()
-              : null,
-        };
-      })
-      .filter((x): x is NonNullable<typeof x> => x !== null);
-
-    if (taskPayloads.length > 0) {
-      const { data: upsertedTasks, error: taskErr } = await supabase
-        .from("staff_tasks")
-        .upsert(taskPayloads, { onConflict: "owner_id,task_code" })
-        .select("id, task_code");
-
-      if (taskErr) {
-        logWarn("SupabaseSync", "Failed syncing staff_tasks.", taskErr);
-      } else {
-        for (const row of upsertedTasks || []) {
-          taskCodeToUuid.set(row.task_code, row.id);
-        }
-      }
-    }
-  }
-
-  // Reconcile deleted staff tasks
-  const activeTaskCodes = new Set(
-    state.staffTasks.map((t) => t.taskCode || t.id)
-  );
-  const { data: existingTaskRows } = await supabase
-    .from("staff_tasks")
-    .select("id, task_code")
-    .eq("owner_id", ownerId);
-  const taskIdsToDelete = (existingTaskRows || [])
-    .filter((r) => !activeTaskCodes.has(r.task_code))
-    .map((r) => r.id);
-  if (taskIdsToDelete.length > 0) {
-    await supabase.from("staff_tasks").delete().in("id", taskIdsToDelete);
-  }
-
   // 3b. Sync append-only inventory_movements
   const unsyncedMovements = (state.inventoryMovements || []).filter(
     (m) => !isUuid(m.dbId)
@@ -1450,9 +1385,6 @@ async function syncSystemStateToSupabaseInner(
           staff_member_id: a.staffMemberId
             ? staffCodeToUuid.get(a.staffMemberId) || null
             : null,
-          related_task_id: a.relatedTaskId
-            ? taskCodeToUuid.get(a.relatedTaskId) || null
-            : null,
           actor_name: a.actorName || "JM Maker Owner/Manager",
           actor_role: a.actorRole || "owner_manager",
           action_type: a.actionType || "system",
@@ -1632,7 +1564,6 @@ export async function saveInventoryItemToSupabase(params: {
           owner_id: storeOwnerId,
           related_order_id: null,
           staff_member_id: null,
-          related_task_id: null,
           actor_name: params.audit.actorName || "JM Maker Owner/Manager",
           actor_role: "owner_manager",
           action_type: "inventory_update",
@@ -1719,7 +1650,6 @@ export async function deleteInventoryItemInSupabase(params: {
         owner_id: storeOwnerId,
         related_order_id: null,
         staff_member_id: null,
-        related_task_id: null,
         actor_name: params.actorName || "JM Maker Owner/Manager",
         actor_role: "owner_manager",
         action_type: "inventory_update",
@@ -1754,12 +1684,16 @@ export async function fetchInventoryItemsFromSupabase(
   }
 
   const storeOwnerId = await resolveStoreWorkspaceOwnerId(personalOwnerId);
-  const [invRes, ordRes] = await Promise.all([
+  const [invRes, invSizesRes, ordRes] = await Promise.all([
     supabase
       .from("inventory_items")
       .select("*")
       .eq("owner_id", storeOwnerId)
       .order("created_at", { ascending: false }),
+    supabase
+      .from("inventory_item_sizes")
+      .select("*")
+      .eq("owner_id", storeOwnerId),
     supabase
       .from("custom_orders")
       .select("id, order_code")
@@ -1779,10 +1713,109 @@ export async function fetchInventoryItemsFromSupabase(
     orderUuidToCode.set(row.id, row.order_code);
   }
 
+  const invSizesByItemId = new Map<string, InventoryItemSizeRow[]>();
+  for (const s of (invSizesRes.data || []) as InventoryItemSizeRow[]) {
+    const arr = invSizesByItemId.get(s.inventory_item_id) || [];
+    arr.push(s);
+    invSizesByItemId.set(s.inventory_item_id, arr);
+  }
+
   const items = ((invRes.data || []) as InventoryItemRow[]).map((row) =>
-    mapInventoryRowToDomain(row, orderUuidToCode)
+    mapInventoryRowToDomain(row, orderUuidToCode, invSizesByItemId.get(row.id))
   );
   return { success: true, data: items };
+}
+
+/**
+ * Atomically restocks or sets per-size stock counts for a Finished Goods item
+ * via Migration 018 RPC `restock_inventory_item_by_size`.
+ */
+export async function restockInventoryItemBySizeInSupabase(params: {
+  inventoryItemId: string;
+  sizeQuantities: Record<string, number>;
+  mode?: "add" | "set";
+  unitPrice?: number | null;
+  lowStockThreshold?: number | null;
+  reason?: string;
+  idempotencyKey?: string;
+}): Promise<
+  ServiceResult<{
+    itemId: string;
+    previousQty: number;
+    newQty: number;
+    delta: number;
+    sizeInfo: string;
+    sizeBreakdown: Record<string, number>;
+    status: StockCondition;
+    movementCode?: string;
+  }>
+> {
+  if (!supabase) {
+    return { success: false, error: "Supabase client is not configured." };
+  }
+  activeLocalSyncCount += 1;
+  try {
+    const { data, error } = await supabase.rpc(
+      "restock_inventory_item_by_size",
+      {
+        p_inventory_item_id: params.inventoryItemId,
+        p_size_quantities: params.sizeQuantities,
+        p_mode: params.mode || "add",
+        p_unit_price:
+          typeof params.unitPrice === "number" ? params.unitPrice : null,
+        p_low_stock_threshold:
+          typeof params.lowStockThreshold === "number"
+            ? params.lowStockThreshold
+            : null,
+        p_reason: params.reason || "",
+        p_idempotency_key: params.idempotencyKey || null,
+      }
+    );
+
+    if (error || !data || typeof data !== "object") {
+      logError("SupabaseInventory", "restock_inventory_item_by_size failed.", error);
+      return {
+        success: false,
+        error: error?.message || "Failed to restock product by size.",
+      };
+    }
+
+    const res = data as Record<string, unknown>;
+    if (!res.success) {
+      return {
+        success: false,
+        error: String(res.error || "Unable to update per-size stock."),
+      };
+    }
+
+    const rawBreakdown =
+      res.sizeBreakdown && typeof res.sizeBreakdown === "object"
+        ? (res.sizeBreakdown as Record<string, unknown>)
+        : {};
+    const sizeBreakdown: Record<string, number> = {};
+    for (const [k, v] of Object.entries(rawBreakdown)) {
+      const q = Math.max(0, Math.floor(Number(v) || 0));
+      if (q > 0) sizeBreakdown[k.toUpperCase()] = q;
+    }
+
+    return {
+      success: true,
+      data: {
+        itemId: String(res.itemId || params.inventoryItemId),
+        previousQty: Number(res.previousQty) || 0,
+        newQty: Number(res.newQty) || 0,
+        delta: Number(res.delta) || 0,
+        sizeInfo: String(res.sizeInfo || "Assorted"),
+        sizeBreakdown,
+        status: (res.status as StockCondition) || "In Stock",
+        movementCode:
+          typeof res.movementCode === "string" ? res.movementCode : undefined,
+      },
+    };
+  } finally {
+    activeLocalSyncCount = Math.max(0, activeLocalSyncCount - 1);
+    lastLocalSyncCompletedAt = Date.now();
+  }
 }
 
 /** Updates owner profile preferences (avatar config, theme, backup time) in Supabase. */
@@ -1997,6 +2030,8 @@ export async function approvePaymentProofInSupabase(
       linkStatus?: string;
       logNo?: string;
       orNumber?: string;
+      code?: string;
+      conflictingLogNo?: string;
       error?: string;
     };
     return res.success && res.submissionId && res.submissionCode
@@ -2022,7 +2057,12 @@ export async function approvePaymentProofInSupabase(
             orNumber: res.orNumber,
           },
         }
-      : { success: false, error: res.error || "Unable to approve payment proof." };
+      : {
+          success: false,
+          error: res.error || "Unable to approve payment proof.",
+          code: res.code,
+          conflictingLogNo: res.conflictingLogNo,
+        };
   } finally {
     activeLocalSyncCount = Math.max(0, activeLocalSyncCount - 1);
     lastLocalSyncCompletedAt = Date.now();
@@ -2254,6 +2294,7 @@ export async function recordWalkInStockSaleInSupabase(params: {
   paymentMethod?: string;
   referenceNumber?: string | null;
   paymentProofImageUrl?: string | null;
+  sizeCode?: string | null;
 }): Promise<
   ServiceResult<{
     entryId: string;
@@ -2272,6 +2313,7 @@ export async function recordWalkInStockSaleInSupabase(params: {
     p_payment_method: params.paymentMethod || "Cash",
     p_reference_number: params.referenceNumber || null,
     p_payment_proof_image_url: params.paymentProofImageUrl || null,
+    p_size_code: params.sizeCode || null,
   });
   if (error || !data || typeof data !== "object") {
     logError("OwnerRPC", "Failed recording walk-in stock sale.", error);
@@ -2780,6 +2822,7 @@ export function subscribeToRealtimeStoreChanges(
     "customers",
     "custom_orders",
     "inventory_items",
+    "inventory_item_sizes",
     "inventory_movements",
     "payment_verification_links",
     "payment_proof_submissions",
@@ -2789,7 +2832,6 @@ export function subscribeToRealtimeStoreChanges(
     "staff_overtime_records",
     "staff_salary_records",
     "staff_salary_payments",
-    "staff_tasks",
     "notifications",
   ];
 

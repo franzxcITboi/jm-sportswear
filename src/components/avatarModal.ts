@@ -19,6 +19,12 @@ import {
   getOwner2FASettings,
   saveOwner2FASettings,
 } from "../services/otpService";
+import {
+  getConcurrentSessionStatusAsync,
+  revokeActiveSessionByIdAsync,
+  updateConcurrentSessionConfigAsync,
+  type ConcurrentSessionStatusResult,
+} from "../services/sessionLimitService";
 import { updateOwnerProfileInSupabase } from "../services/supabaseRepository";
 import {
   addOwnerVerificationMethod,
@@ -113,6 +119,7 @@ export function initAvatarCustomizationModal(
   ) as HTMLInputElement | null;
   const settings2faMobileError = document.getElementById("settings2faMobileError");
   const verifMethodsRoot = document.getElementById("verifMethodsManagerRoot");
+  const activeSessionsRoot = document.getElementById("activeSessionsManagerRoot");
 
   bindLivePhMobileValidation(settings2faMobileInput, settings2faMobileError, false);
 
@@ -133,6 +140,164 @@ export function initAvatarCustomizationModal(
   let challengeErrorMsg = "";
   let challengeCooldownUntilMs = 0;
   let challengeCooldownTimerId: number | null = null;
+
+  // Simultaneous Active User Sessions State (Requirement 1)
+  let sessionStatus: ConcurrentSessionStatusResult | null = null;
+  let isLoadingSessions = false;
+  let isBusySessionAction = false;
+  let draftMaxSessions = 3;
+  let draftInactivityMins = 15;
+  let sessionFormError = "";
+
+  function formatSessionTimestamp(iso?: string): string {
+    if (!iso) return "Just now";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString("en-US", {
+      month: "short",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
+
+  function renderActiveSessionsUi(): void {
+    if (!activeSessionsRoot) return;
+    const activeCount = sessionStatus?.activeCount ?? 0;
+    const maxAllowed = sessionStatus?.maxAllowed ?? 3;
+    const sessions = sessionStatus?.sessions ?? [];
+    const currentId = sessionStatus?.currentSessionId || "";
+    const isFull = activeCount >= maxAllowed;
+
+    const listHtml = isLoadingSessions
+      ? `<div class="verif-empty-row">Loading active user sessions...</div>`
+      : sessions.length === 0
+      ? `<div class="verif-empty-row">No remote active sessions recorded (offline mode or not yet synced).</div>`
+      : sessions
+          .map((s) => {
+            const isThisDevice = Boolean(currentId && s.id === currentId);
+            return `
+              <div class="verif-method-item">
+                <div class="verif-method-main">
+                  <div class="verif-method-contact">
+                    <strong>${escapeHtml(s.userDisplayName)}</strong>
+                    ${
+                      isThisDevice
+                        ? `<span class="module-tag tag-blue">This Device</span>`
+                        : ""
+                    }
+                    <span class="status-pill status-available">Active</span>
+                  </div>
+                  <div class="verif-method-sub">
+                    ${escapeHtml(s.userEmail)} &bull; ${escapeHtml(s.deviceLabel)}
+                    &bull; Active ${escapeHtml(formatSessionTimestamp(s.lastHeartbeatAt))}
+                  </div>
+                </div>
+                <div class="verif-method-actions">
+                  <button
+                    type="button"
+                    class="btn btn-danger-outline btn-sm"
+                    data-revoke-session-id="${escapeHtml(s.id)}"
+                    ${isBusySessionAction ? "disabled" : ""}
+                    title="${
+                      isThisDevice
+                        ? "End this session and sign out"
+                        : "Force-close this active session to free a slot"
+                    }"
+                  >${isThisDevice ? "End Mine" : "Revoke"}</button>
+                </div>
+              </div>
+            `;
+          })
+          .join("");
+
+    activeSessionsRoot.innerHTML = `
+      <div class="verif-methods-header">
+        <div>
+          <h4 class="verif-methods-title">Simultaneous Active Users Limit</h4>
+          <span class="verif-methods-counts">
+            Active Slots: <strong>${activeCount} / ${maxAllowed}</strong> &bull;
+            Auto-expire idle: <strong>${sessionStatus?.inactivityMinutes ?? 15} min</strong>
+          </span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <span class="status-pill ${isFull ? "status-pending" : "status-available"}">
+            ${isFull ? "Limit Reached" : `${Math.max(0, maxAllowed - activeCount)} Slot${maxAllowed - activeCount === 1 ? "" : "s"} Open`}
+          </span>
+          <button
+            type="button"
+            id="asRefreshBtn"
+            class="btn btn-light btn-sm"
+            ${isLoadingSessions || isBusySessionAction ? "disabled" : ""}
+          >Refresh</button>
+        </div>
+      </div>
+
+      <div class="form-grid-2" style="margin-top:8px;align-items:end;">
+        <div class="field" style="margin-bottom:0;">
+          <label for="asMaxSessionsInput">Max Simultaneous Users (1–10, default 3)</label>
+          <input
+            type="number"
+            id="asMaxSessionsInput"
+            min="1"
+            max="10"
+            value="${draftMaxSessions}"
+          />
+        </div>
+        <div class="field" style="margin-bottom:0;">
+          <label for="asInactivityMinsInput">Inactivity Timeout (2–120 min)</label>
+          <input
+            type="number"
+            id="asInactivityMinsInput"
+            min="2"
+            max="120"
+            value="${draftInactivityMins}"
+          />
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap;">
+        <span style="font-size:0.74rem;color:var(--text-muted);">
+          Multiple tabs in the same browser share 1 slot. Expired or abandoned sessions auto-release.
+        </span>
+        <button
+          type="button"
+          id="asSavePolicyBtn"
+          class="btn btn-red btn-sm"
+          ${isBusySessionAction ? "disabled" : ""}
+        >${isBusySessionAction ? "Saving..." : "Update Session Limit"}</button>
+      </div>
+
+      ${
+        sessionFormError
+          ? `<div class="field-error-text" style="margin-top:6px;">${escapeHtml(
+              sessionFormError
+            )}</div>`
+          : ""
+      }
+
+      <div class="verif-group-block" style="margin-top:10px;">
+        <div class="verif-group-label">Active Authenticated Sessions (${sessions.length})</div>
+        <div class="verif-method-list">${listHtml}</div>
+      </div>
+    `;
+  }
+
+  async function refreshActiveSessions(): Promise<void> {
+    isLoadingSessions = true;
+    sessionFormError = "";
+    renderActiveSessionsUi();
+    const res = await getConcurrentSessionStatusAsync();
+    isLoadingSessions = false;
+    sessionStatus = res;
+    if (res.success) {
+      draftMaxSessions = res.maxAllowed;
+      draftInactivityMins = res.inactivityMinutes;
+    } else if (res.error) {
+      sessionFormError = res.error;
+    }
+    renderActiveSessionsUi();
+  }
 
   function stopChallengeCooldownTimer(): void {
     if (challengeCooldownTimerId !== null) {
@@ -507,6 +672,7 @@ export function initAvatarCustomizationModal(
     challengeCodeInput = "";
     challengeErrorMsg = "";
     void refreshVerificationMethods();
+    void refreshActiveSessions();
   }
 
   function getDraftPreviewSrc(): string {
@@ -591,6 +757,98 @@ export function initAvatarCustomizationModal(
   tab2faBtn?.addEventListener("click", () => {
     setActiveTab("2fa");
     void refreshVerificationMethods();
+    void refreshActiveSessions();
+  });
+
+  // Active Sessions Manager Delegated Events
+  activeSessionsRoot?.addEventListener("input", (e) => {
+    const target = e.target as HTMLInputElement;
+    if (target.id === "asMaxSessionsInput") {
+      draftMaxSessions = Number(target.value);
+      sessionFormError = "";
+    } else if (target.id === "asInactivityMinsInput") {
+      draftInactivityMins = Number(target.value);
+      sessionFormError = "";
+    }
+  });
+
+  activeSessionsRoot?.addEventListener("click", async (e) => {
+    const target = e.target as HTMLElement;
+    if (target.closest("#asRefreshBtn")) {
+      void refreshActiveSessions();
+      return;
+    }
+    if (target.closest("#asSavePolicyBtn")) {
+      if (isBusySessionAction) return;
+      const maxVal = Math.floor(Number(draftMaxSessions));
+      const minVal = Math.floor(Number(draftInactivityMins));
+      if (!Number.isFinite(maxVal) || maxVal < 1 || maxVal > 10) {
+        sessionFormError = "Maximum simultaneous users must be between 1 and 10 (recommended: 2–3).";
+        renderActiveSessionsUi();
+        return;
+      }
+      if (!Number.isFinite(minVal) || minVal < 2 || minVal > 120) {
+        sessionFormError = "Inactivity timeout must be between 2 and 120 minutes.";
+        renderActiveSessionsUi();
+        return;
+      }
+      isBusySessionAction = true;
+      sessionFormError = "";
+      renderActiveSessionsUi();
+      try {
+        const res = await updateConcurrentSessionConfigAsync(maxVal, minVal);
+        if (!res.success) {
+          sessionFormError = res.error || "Unable to update session limit.";
+          return;
+        }
+        showToast(
+          `Updated concurrent limit to ${res.maxAllowed} active user${
+            res.maxAllowed === 1 ? "" : "s"
+          } (${res.inactivityMinutes} min idle timeout).`
+        );
+        await refreshActiveSessions();
+      } finally {
+        isBusySessionAction = false;
+        renderActiveSessionsUi();
+      }
+      return;
+    }
+
+    const revokeBtn = target.closest("[data-revoke-session-id]") as HTMLElement | null;
+    if (revokeBtn) {
+      const sid = revokeBtn.getAttribute("data-revoke-session-id");
+      if (!sid || isBusySessionAction) return;
+      const isMine = sid === sessionStatus?.currentSessionId;
+      const confirmed = await showConfirmModal({
+        title: isMine ? "End Current Session" : "Revoke Active Session",
+        message: isMine
+          ? "Ending your current session will sign you out immediately. Continue?"
+          : "Disconnect this active device and immediately release its concurrent user slot?",
+        confirmLabel: isMine ? "End & Sign Out" : "Revoke Session",
+        tone: "danger",
+      });
+      if (!confirmed) return;
+
+      isBusySessionAction = true;
+      sessionFormError = "";
+      renderActiveSessionsUi();
+      try {
+        const res = await revokeActiveSessionByIdAsync(sid);
+        if (!res.success) {
+          sessionFormError = res.error || "Unable to revoke session.";
+          return;
+        }
+        showToast(
+          isMine
+            ? "Session ended. Signing out..."
+            : "Active session revoked and slot released."
+        );
+        await refreshActiveSessions();
+      } finally {
+        isBusySessionAction = false;
+        renderActiveSessionsUi();
+      }
+    }
   });
 
   // Verification Methods Manager Delegated Events

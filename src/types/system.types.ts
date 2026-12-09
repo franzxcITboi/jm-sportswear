@@ -269,6 +269,8 @@ export interface InventoryItem {
   unitPrice: number;
   imageUrl?: string;
   lowStockThreshold?: number;
+  /** Per-size stock breakdown (e.g., { XS: 0, S: 10, M: 15, L: 20, XL: 5 }) from inventory_item_sizes */
+  sizeBreakdown?: Record<string, number>;
   status: StockCondition | "Available";
 }
 
@@ -382,12 +384,12 @@ export type AuditActionType =
   | "login"
   | "logout"
   | "order_update"
-  | "task_update"
   | "inventory_update"
   | "price_change"
   | "payment"
   | "backup"
   | "staff_admin"
+  | "security"
   | "system";
 
 export interface AuditLogEntry {
@@ -407,7 +409,6 @@ export interface AuditLogEntry {
   actionType?: AuditActionType;
   staffMemberId?: string;
   relatedOrderId?: string;
-  relatedTaskId?: string;
 }
 
 export type StaffRoleLevel = "owner_manager" | "supervisor" | "staff";
@@ -445,34 +446,6 @@ export interface StaffMember {
   payBasis?: StaffPayBasis;
   permissions: StaffPermissions;
   lastLoginAt?: string;
-  createdAt: string;
-}
-
-export type StaffTaskType =
-  | "Order Production"
-  | "Quality Inspection"
-  | "Inventory Check"
-  | "Order Release"
-  | "General Shop Task";
-
-export type StaffTaskPriority = "Low" | "Normal" | "High" | "Urgent";
-export type StaffTaskStatus = "Pending" | "In Progress" | "Completed" | "Cancelled";
-
-export interface StaffTask {
-  id: string;
-  /** Authoritative PostgreSQL UUID when synced with Supabase */
-  dbId?: string;
-  taskCode: string;
-  staffMemberId: string;
-  linkedOrderId?: string;
-  linkedInventoryItemId?: string;
-  title: string;
-  description: string;
-  taskType: StaffTaskType;
-  priority: StaffTaskPriority;
-  status: StaffTaskStatus;
-  dueDate?: string;
-  completedAt?: string;
   createdAt: string;
 }
 
@@ -546,7 +519,6 @@ export interface SystemState {
   staffOvertimeRecords: StaffOvertimeRecord[];
   staffSalaryRecords: StaffSalaryRecord[];
   staffSalaryPayments: StaffSalaryPayment[];
-  staffTasks: StaffTask[];
   historicalMonthlySales: HistoricalMonthlySales[];
   notifications: OwnerNotification[];
   baseMonthlyRevenue: number;

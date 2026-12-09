@@ -42,6 +42,11 @@ import {
   saveOwner2FASettings,
 } from "../services/otpService";
 import {
+  claimActiveSessionAsync,
+  releaseActiveSessionAsync,
+  startActiveSessionMonitor,
+} from "../services/sessionLimitService";
+import {
   clearCachedStoreWorkspaceOwnerId,
   fetchFullSystemStateFromSupabase,
   fetchInventoryItemsFromSupabase,
@@ -392,6 +397,10 @@ function initTopbarMenus(): void {
 
   notifBtn?.addEventListener("click", (e) => {
     e.stopPropagation();
+    const profileMenuEl = document.getElementById("headerProfileDropdown");
+    const profileBtnEl = document.getElementById("headerProfileMenuBtn");
+    if (profileMenuEl) profileMenuEl.hidden = true;
+    profileBtnEl?.setAttribute("aria-expanded", "false");
     if (notifPop && !notifPop.hidden) {
       closeNotifPop();
     } else {
@@ -546,12 +555,62 @@ async function initDashboard(): Promise<void> {
     window.location.replace("./index.html");
     return;
   }
+
+  // Enforce database-backed concurrent active user limit on dashboard entry too
+  // (prevents bypassing via direct /dashboard.html navigation or browser refresh)
+  let sessionInactivityMinutes = 15;
+  if (isSupabaseConfigured()) {
+    const claim = await claimActiveSessionAsync();
+    if (!claim.allowed) {
+      clearCachedStoreWorkspaceOwnerId();
+      clearOwnerSession();
+      clearLogin2FAVerified();
+      await signOutOwnerAsync();
+      allowIntentionalNavigation();
+      const notice = encodeURIComponent(
+        claim.error ||
+          `Maximum simultaneous active users reached (${claim.activeCount}/${claim.maxAllowed}). Please try again later.`
+      );
+      window.location.replace(`./index.html?session_notice=${notice}`);
+      return;
+    }
+    sessionInactivityMinutes = claim.inactivityMinutes || 15;
+  }
+
   markLogin2FAVerified(session.email);
+
+  let stopSessionMonitor: (() => void) | null = null;
+  let isRedirectingToLogin = false;
+
+  const redirectOutOfDashboard = async (notice?: string): Promise<void> => {
+    if (isRedirectingToLogin) return;
+    isRedirectingToLogin = true;
+    stopSessionMonitor?.();
+    clearCachedStoreWorkspaceOwnerId();
+    clearOwnerSession();
+    clearLogin2FAVerified();
+    await signOutOwnerAsync();
+    allowIntentionalNavigation();
+    const dest = notice
+      ? `./index.html?session_notice=${encodeURIComponent(notice)}`
+      : "./index.html";
+    window.location.replace(dest);
+  };
+
+  if (isSupabaseConfigured()) {
+    stopSessionMonitor = startActiveSessionMonitor({
+      initialInactivityMinutes: sessionInactivityMinutes,
+      onSessionInvalidated: (notice) => {
+        void redirectOutOfDashboard(notice);
+      },
+    });
+  }
 
   // Enforce immediate redirect if Supabase session expires or signs out elsewhere
   if (isSupabaseConfigured() && supabase) {
     supabase.auth.onAuthStateChange((event) => {
-      if (event === "SIGNED_OUT") {
+      if (event === "SIGNED_OUT" && !isRedirectingToLogin) {
+        stopSessionMonitor?.();
         clearCachedStoreWorkspaceOwnerId();
         clearOwnerSession();
         clearLogin2FAVerified();
@@ -769,6 +828,9 @@ async function initDashboard(): Promise<void> {
     if (activeOwnerUserId && hasHydratedFromRemote) {
       await flushSupabaseStateSync(activeOwnerUserId, state);
     }
+    isRedirectingToLogin = true;
+    stopSessionMonitor?.();
+    await releaseActiveSessionAsync("logout");
     clearCachedStoreWorkspaceOwnerId();
     allowIntentionalNavigation();
     await signOutOwnerAsync();

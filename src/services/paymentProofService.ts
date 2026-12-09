@@ -31,6 +31,8 @@ export interface ServiceResult<T = undefined> {
   success: boolean;
   data?: T;
   error?: string;
+  code?: string;
+  conflictingLogNo?: string;
 }
 
 /**

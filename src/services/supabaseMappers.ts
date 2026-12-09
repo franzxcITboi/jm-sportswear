@@ -12,6 +12,7 @@ import type {
   CustomerRow,
   CustomOrderRow,
   InventoryItemRow,
+  InventoryItemSizeRow,
   InventoryMovementRow,
   NotificationRow,
   OrderFulfillmentChecklistRow,
@@ -26,7 +27,6 @@ import type {
   StaffOvertimeRecordRow,
   StaffSalaryPaymentRow,
   StaffSalaryRecordRow,
-  StaffTaskRow,
 } from "../types/database.types";
 import type {
   AuditLogEntry,
@@ -51,7 +51,6 @@ import type {
   StaffOvertimeRecord,
   StaffSalaryPayment,
   StaffSalaryRecord,
-  StaffTask,
   StockCondition,
 } from "../types/system.types";
 
@@ -209,8 +208,19 @@ export function mapOrderRowToDomain(
 
 export function mapInventoryRowToDomain(
   row: InventoryItemRow,
-  orderUuidToCode: Map<string, string>
+  orderUuidToCode: Map<string, string>,
+  sizeRows?: InventoryItemSizeRow[]
 ): InventoryItem {
+  const sizeBreakdown: Record<string, number> = {};
+  if (Array.isArray(sizeRows)) {
+    for (const s of sizeRows) {
+      const code = String(s.size_code || "").trim().toUpperCase();
+      const q = Math.max(0, Math.floor(Number(s.qty) || 0));
+      if (code && q > 0) {
+        sizeBreakdown[code] = q;
+      }
+    }
+  }
   return {
     id: row.sku_code,
     dbId: row.id,
@@ -227,6 +237,7 @@ export function mapInventoryRowToDomain(
     unitPrice: Number(row.unit_price),
     imageUrl: row.image_url || undefined,
     lowStockThreshold: Number(row.low_stock_threshold),
+    sizeBreakdown: Object.keys(sizeBreakdown).length > 0 ? sizeBreakdown : undefined,
     status: row.status as StockCondition,
   };
 }
@@ -373,8 +384,7 @@ export function mapNotificationRowToDomain(
 export function mapAuditLogRowToDomain(
   row: AuditLogRow,
   staffUuidToCode?: Map<string, string>,
-  orderUuidToCode?: Map<string, string>,
-  taskUuidToCode?: Map<string, string>
+  orderUuidToCode?: Map<string, string>
 ): AuditLogEntry {
   return {
     id: row.id,
@@ -394,10 +404,6 @@ export function mapAuditLogRowToDomain(
     relatedOrderId:
       row.related_order_id && orderUuidToCode
         ? orderUuidToCode.get(row.related_order_id)
-        : undefined,
-    relatedTaskId:
-      row.related_task_id && taskUuidToCode
-        ? taskUuidToCode.get(row.related_task_id)
         : undefined,
   };
 }
@@ -571,36 +577,6 @@ export function mapStaffSalaryPaymentRowToDomain(
     referenceNote: row.reference_note || row.notes || "",
     idempotencyKey: row.idempotency_key || undefined,
     recordedAt: formatDbLogbookTimestamp(row.recorded_at || row.created_at),
-  };
-}
-
-export function mapStaffTaskRowToDomain(
-  row: StaffTaskRow,
-  staffUuidToCode: Map<string, string>,
-  orderUuidToCode: Map<string, string>,
-  invUuidToSku: Map<string, string>
-): StaffTask {
-  return {
-    id: row.task_code,
-    dbId: row.id,
-    taskCode: row.task_code,
-    staffMemberId: staffUuidToCode.get(row.staff_member_id) || row.staff_member_id,
-    linkedOrderId: row.linked_order_id
-      ? orderUuidToCode.get(row.linked_order_id)
-      : undefined,
-    linkedInventoryItemId: row.linked_inventory_item_id
-      ? invUuidToSku.get(row.linked_inventory_item_id)
-      : undefined,
-    title: row.title,
-    description: row.description || "",
-    taskType: row.task_type,
-    priority: row.priority,
-    status: row.status,
-    dueDate: row.due_date || undefined,
-    completedAt: row.completed_at
-      ? formatDbLogbookTimestamp(row.completed_at)
-      : undefined,
-    createdAt: formatDbTimestamp(row.created_at),
   };
 }
 
