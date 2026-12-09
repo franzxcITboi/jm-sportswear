@@ -44,6 +44,7 @@ import {
 import {
   clearCachedStoreWorkspaceOwnerId,
   fetchFullSystemStateFromSupabase,
+  fetchInventoryItemsFromSupabase,
   flushSupabaseStateSync,
   resolveStoreWorkspaceOwnerId,
   scheduleSupabaseStateSync,
@@ -83,6 +84,7 @@ const state: SystemState = loadSystemState();
 let currentPage: PageId = "overview";
 let activeOwnerUserId: string | undefined;
 let isHydratingFromRemote = false;
+let hasHydratedFromRemote = !isSupabaseConfigured();
 let toastTimer: number | undefined;
 
 function showToast(message: string): void {
@@ -254,7 +256,7 @@ function renderActiveModule(): void {
 
 function refreshAll(): void {
   saveSystemState(state);
-  if (activeOwnerUserId && !isHydratingFromRemote) {
+  if (activeOwnerUserId && !isHydratingFromRemote && hasHydratedFromRemote) {
     scheduleSupabaseStateSync(activeOwnerUserId, state);
   }
   renderTopHeaderBadges();
@@ -296,6 +298,24 @@ function navigateTo(page: PageId, orderId?: string): void {
   renderTopHeaderBadges();
   renderActiveModule();
   window.scrollTo({ top: 0, behavior: "smooth" });
+
+  // If navigating to Finished Goods while remote boot hydration previously failed,
+  // re-fetch Finished Goods directly from Supabase so saved products always appear.
+  if (
+    validPage === "inventory" &&
+    isSupabaseConfigured() &&
+    activeOwnerUserId &&
+    !hasHydratedFromRemote &&
+    !isHydratingFromRemote
+  ) {
+    void fetchInventoryItemsFromSupabase(activeOwnerUserId).then((res) => {
+      if (res.success && res.data) {
+        state.inventory = res.data;
+        saveSystemState(state);
+        renderActiveModule();
+      }
+    });
+  }
 }
 
 // ============================================================================
@@ -413,7 +433,7 @@ function initTopbarMenus(): void {
       if (item && !item.read) {
         item.read = true;
         saveSystemState(state);
-        if (activeOwnerUserId) {
+        if (activeOwnerUserId && hasHydratedFromRemote) {
           scheduleSupabaseStateSync(activeOwnerUserId, state);
         }
       }
@@ -532,6 +552,7 @@ async function initDashboard(): Promise<void> {
   if (isSupabaseConfigured() && supabase) {
     supabase.auth.onAuthStateChange((event) => {
       if (event === "SIGNED_OUT") {
+        clearCachedStoreWorkspaceOwnerId();
         clearOwnerSession();
         clearLogin2FAVerified();
         allowIntentionalNavigation();
@@ -626,6 +647,7 @@ async function initDashboard(): Promise<void> {
     const prevSelectedId = state.selectedOrderId;
     const remote = await fetchFullSystemStateFromSupabase(activeOwnerUserId);
     if (remote) {
+      hasHydratedFromRemote = true;
       Object.assign(state, remote.state);
       if (
         prevSelectedId &&
@@ -648,6 +670,11 @@ async function initDashboard(): Promise<void> {
         saveOwnerAvatarConfig(remote.avatarConfig);
         if (avatarImg) avatarImg.src = getOwnerAvatar();
       }
+    } else {
+      hasHydratedFromRemote = false;
+      showToast(
+        "Unable to retrieve latest records from Supabase. Showing cached data until connection resumes."
+      );
     }
     isHydratingFromRemote = false;
 
@@ -661,6 +688,7 @@ async function initDashboard(): Promise<void> {
       const keepOrderId = state.selectedOrderId;
       const latest = await fetchFullSystemStateFromSupabase(activeOwnerUserId);
       if (latest) {
+        hasHydratedFromRemote = true;
         Object.assign(state, latest.state);
         if (
           keepOrderId &&
@@ -738,7 +766,7 @@ async function initDashboard(): Promise<void> {
       }
     );
     saveSystemState(state);
-    if (activeOwnerUserId) {
+    if (activeOwnerUserId && hasHydratedFromRemote) {
       await flushSupabaseStateSync(activeOwnerUserId, state);
     }
     clearCachedStoreWorkspaceOwnerId();
@@ -749,7 +777,7 @@ async function initDashboard(): Promise<void> {
 
   // Flush any pending debounced Supabase sync when closing or navigating away
   window.addEventListener("pagehide", () => {
-    if (activeOwnerUserId) {
+    if (activeOwnerUserId && hasHydratedFromRemote) {
       void flushSupabaseStateSync(activeOwnerUserId, state);
     }
   });

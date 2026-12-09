@@ -2058,7 +2058,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
 
         syncOrderFinancialState(active);
 
-        // Sync or revoke any active payment link to reflect updated balance
+        // Synchronize active payment links to reflect updated balance without auto-revoking
         const updatedBal = computeRemainingBalance(
           active.totalAmount,
           active.amountPaid
@@ -2066,7 +2066,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
         (ctx.state.paymentVerificationLinks || []).forEach((lnk) => {
           if (lnk.orderId === active.id && lnk.status === "Active") {
             if (updatedBal <= 0) {
-              lnk.status = "Revoked";
+              lnk.status = "Verified";
             } else {
               lnk.expectedAmount = updatedBal;
             }
@@ -2204,7 +2204,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
         existing.jerseyTemplateName = draft.jerseyTemplateName;
         syncOrderFinancialState(existing);
 
-        // Keep any active payment link synced with the revised balance
+        // Keep active payment links synced with revised balance without auto-revoking
         const revisedBalance = computeRemainingBalance(
           existing.totalAmount,
           existing.amountPaid
@@ -2212,7 +2212,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
         (ctx.state.paymentVerificationLinks || []).forEach((lnk) => {
           if (lnk.orderId === existing.id && lnk.status === "Active") {
             if (revisedBalance <= 0) {
-              lnk.status = "Revoked";
+              lnk.status = "Verified";
             } else {
               lnk.expectedAmount = revisedBalance;
               lnk.buyerName = existing.clientName;

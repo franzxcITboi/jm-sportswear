@@ -258,16 +258,16 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
             .map((e) => {
               const isFg = inferSalesCategory(e) === "finished_goods";
               return `<tr>
-                <td><strong>${escapeHtml(e.logNo)}</strong><br/><small style="color:var(--text-muted);">${escapeHtml(e.isoDate)}</small></td>
-                <td><span class="module-tag ${isFg ? "tag-green" : "tag-blue"}">${
+                <td class="col-rep-txn"><strong>${escapeHtml(e.logNo)}</strong><br/><small style="color:var(--text-muted);">${escapeHtml(e.isoDate)}</small></td>
+                <td class="col-rep-category"><span class="module-tag ${isFg ? "tag-green" : "tag-blue"}">${
                 isFg ? "Finished Goods" : "Custom Orders"
               }</span></td>
-                <td><strong>${escapeHtml(e.clientName)}</strong> (${escapeHtml(e.orderId)})</td>
-                <td>${escapeHtml(e.particulars)}</td>
-                <td>${escapeHtml(e.paymentMethod || "Cash")}${
+                <td class="col-rep-customer"><strong>${escapeHtml(e.clientName)}</strong> (${escapeHtml(e.orderId)})</td>
+                <td class="col-rep-particulars">${escapeHtml(e.particulars)}</td>
+                <td class="col-rep-method">${escapeHtml(e.paymentMethod || "Cash")}${
                 e.referenceNumber ? ` <small>(${escapeHtml(e.referenceNumber)})</small>` : ""
               }</td>
-                <td><strong style="color:var(--green-text);">${formatPeso(
+                <td class="col-rep-amount"><strong style="color:var(--green-text);">${formatPeso(
                   e.amountPaid,
                   true
                 )}</strong></td>
@@ -406,10 +406,15 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
           <button type="button" id="anOpenHistoryBtn" class="btn btn-light btn-sm">Full Sales History &rarr;</button>
         </div>
         <div class="table-scroll">
-          <table class="clean-table">
+          <table class="clean-table sales-reports-table">
             <thead>
               <tr>
-                <th>Txn &amp; Date</th><th>Category</th><th>Customer / Order</th><th>Particulars</th><th>Payment Method</th><th>Amount</th>
+                <th class="col-rep-txn">Txn &amp; Date</th>
+                <th class="col-rep-category">Category</th>
+                <th class="col-rep-customer">Customer / Order</th>
+                <th class="col-rep-particulars">Particulars</th>
+                <th class="col-rep-method">Payment Method</th>
+                <th class="col-rep-amount">Amount</th>
               </tr>
             </thead>
             <tbody>${txnRows}</tbody>

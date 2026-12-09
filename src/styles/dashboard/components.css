@@ -99,10 +99,15 @@
 }
 
 .module-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
   font-size: 0.72rem;
   font-weight: 600;
-  padding: 3px 9px;
+  padding: 3px 10px;
   border-radius: 999px;
+  line-height: 1.25;
 }
 
 .tag-red {
@@ -338,13 +343,59 @@
 
 /* Tables & Status Indicators */
 .table-scroll {
+  width: 100%;
+  max-width: 100%;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .clean-table {
   width: 100%;
   border-collapse: collapse;
   font-size: 0.82rem;
+}
+
+/* Sales Reports table: dedicated Category column width & single-line badges */
+.sales-reports-table {
+  min-width: 800px;
+}
+
+.sales-reports-table th.col-rep-txn,
+.sales-reports-table td.col-rep-txn {
+  min-width: 132px;
+  white-space: nowrap;
+}
+
+.sales-reports-table th.col-rep-category,
+.sales-reports-table td.col-rep-category {
+  min-width: 152px;
+  width: 156px;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.sales-reports-table th.col-rep-customer,
+.sales-reports-table td.col-rep-customer {
+  min-width: 160px;
+}
+
+.sales-reports-table th.col-rep-particulars,
+.sales-reports-table td.col-rep-particulars {
+  min-width: 185px;
+}
+
+.sales-reports-table th.col-rep-method,
+.sales-reports-table td.col-rep-method {
+  min-width: 120px;
+  white-space: nowrap;
+}
+
+.sales-reports-table th.col-rep-amount,
+.sales-reports-table td.col-rep-amount {
+  min-width: 112px;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .clean-table th {

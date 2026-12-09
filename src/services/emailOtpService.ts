@@ -113,7 +113,7 @@ async function invokeAuthOtpFunction(
 function mapVerifyOtpSupabaseError(rawMessage: string): string {
   const msg = String(rawMessage || "");
   if (/otp_disabled|email\s+logins?\s+are\s+disabled/i.test(msg)) {
-    return "Email OTP session exchange is disabled in Supabase Auth settings. Enable Email OTP in Supabase Dashboard → Authentication → Providers → Email, or sign in using the Password tab.";
+    return "Email OTP session exchange is disabled in Supabase Auth settings. Enable Email OTP in Supabase Dashboard → Authentication → Providers → Email.";
   }
   if (/expired/i.test(msg)) {
     return "Your verification session token expired. Please request a fresh 6-digit code.";

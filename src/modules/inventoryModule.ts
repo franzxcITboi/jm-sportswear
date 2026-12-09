@@ -14,22 +14,35 @@ import {
   formatMultiValues,
   parseMultiValues,
   PREDEFINED_JERSEY_COLORS,
+  PREDEFINED_PRODUCT_SIZES,
   PREDEFINED_PRODUCT_SPECS,
   removeMultiValue,
+  renderMultiSelectComboboxHtml,
   renderMultiSelectPickerHtml,
   renderMultiValueBadgesHtml,
   toggleMultiValue,
 } from "../components/multiSelectPicker";
 import { isSupabaseConfigured } from "../lib/supabaseClient";
+import { getOwnerSession } from "../services/authService";
 import { isUuid } from "../services/supabaseMappers";
-import { recordWalkInStockSaleInSupabase } from "../services/supabaseRepository";
+import {
+  deleteInventoryItemInSupabase,
+  fetchInventoryItemsFromSupabase,
+  recordWalkInStockSaleInSupabase,
+  saveInventoryItemToSupabase,
+} from "../services/supabaseRepository";
 import {
   appendAuditLog,
   pushNotification,
   recordFinishedGoodsSale,
   recordInventoryMovement,
+  saveSystemState,
 } from "../store/systemStore";
-import type { InventoryItem, PaymentMethod } from "../types/system.types";
+import type {
+  InventoryItem,
+  InventoryMovementType,
+  PaymentMethod,
+} from "../types/system.types";
 import { computeStockStatus, roundCurrency } from "../utils/calculations";
 import {
   escapeHtml,
@@ -75,9 +88,14 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
     specs: "",
     qty: "",
     price: "",
-    threshold: "10",
+    threshold: "",
   };
   const modalTouched = new Set<string>();
+  let sizeComboOpen = false;
+  let sizeComboQuery = "";
+  let modalSaveError = "";
+  let inventoryLoadError = "";
+  let isReloadingInventory = false;
   let stagedImage: string | undefined;
   let stagedImageName: string | undefined;
   let pendingPhotoItemId: string | null = null;
@@ -91,6 +109,246 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
   let saleRefNumber = "";
   let saleRemarks = "";
   let isSubmittingSale = false;
+
+  function nextUniqueMovementCode(): string {
+    const year = new Date().getFullYear();
+    const existing = new Set(
+      (ctx.state.inventoryMovements || []).map((m) => m.movementCode)
+    );
+    let seq = (ctx.state.inventoryMovements || []).length + 1;
+    let code = `MOV-${year}-${String(seq).padStart(4, "0")}`;
+    while (existing.has(code)) {
+      seq += 1;
+      code = `MOV-${year}-${String(seq).padStart(4, "0")}`;
+    }
+    return code;
+  }
+
+  function setModalSavingUi(saving: boolean, errorMessage = ""): void {
+    modalSaveError = errorMessage;
+    const submitBtn = document.getElementById(
+      "invSubmitModalBtn"
+    ) as HTMLButtonElement | null;
+    const cancelBtn = document.getElementById(
+      "invCancelModalBtn"
+    ) as HTMLButtonElement | null;
+    if (submitBtn) {
+      submitBtn.disabled = saving;
+      submitBtn.textContent = saving
+        ? "Saving..."
+        : modalMode === "edit"
+        ? "Save Changes"
+        : modalMode === "restock"
+        ? "Confirm Restock"
+        : "Save Product";
+    }
+    if (cancelBtn) {
+      cancelBtn.disabled = saving;
+    }
+
+    const formEl = document.getElementById("invRestockForm");
+    let errEl = document.getElementById("invModalSaveError");
+    if (errorMessage) {
+      if (!errEl && formEl) {
+        errEl = document.createElement("div");
+        errEl.id = "invModalSaveError";
+        errEl.className = "verif-limit-warning";
+        errEl.setAttribute("role", "alert");
+        errEl.style.marginBottom = "10px";
+        errEl.style.background = "var(--red-status-bg)";
+        errEl.style.borderColor = "var(--red-status-border)";
+        errEl.style.color = "var(--red-status-text)";
+        formEl.prepend(errEl);
+      }
+      if (errEl) {
+        errEl.textContent = errorMessage;
+        errEl.hidden = false;
+      }
+    } else if (errEl) {
+      errEl.remove();
+    }
+  }
+
+  function patchModalPhotoPreviewInPlace(
+    imgSrc?: string,
+    fileName?: string
+  ): void {
+    const uploadBox = document.getElementById("invModalUploadBox");
+    if (!uploadBox) return;
+    const leftEl = uploadBox.querySelector<HTMLElement>(".upload-left");
+    if (!leftEl) return;
+    leftEl.innerHTML = `${
+      imgSrc
+        ? `<img src="${escapeHtml(imgSrc)}" alt="Preview" class="upload-thumb" />`
+        : `<div class="upload-placeholder-icon">+</div>`
+    }
+    <div class="upload-meta">
+      <span class="upload-title">Product Photo</span>
+      <span class="upload-sub">${escapeHtml(
+        fileName || "Optional (JPG, PNG, WEBP)"
+      )}</span>
+    </div>`;
+  }
+
+  async function reloadInventoryFromSupabase(): Promise<void> {
+    const session = getOwnerSession();
+    if (!isSupabaseConfigured() || !session?.userId || isReloadingInventory) {
+      return;
+    }
+    isReloadingInventory = true;
+    inventoryLoadError = "";
+    render();
+    try {
+      const res = await fetchInventoryItemsFromSupabase(session.userId);
+      if (!res.success || !res.data) {
+        inventoryLoadError =
+          res.error || "Unable to load Finished Goods from Supabase.";
+        ctx.showToast(inventoryLoadError);
+        return;
+      }
+      ctx.state.inventory = res.data;
+      saveSystemState(ctx.state);
+      inventoryLoadError = "";
+      ctx.showToast(
+        `Loaded ${res.data.filter((i) => i.category === "Stock Apparel").length} Finished Goods product(s) from database.`
+      );
+    } finally {
+      isReloadingInventory = false;
+      render();
+    }
+  }
+
+  function renderSizeComboboxHtml(): string {
+    return renderMultiSelectComboboxHtml({
+      comboboxKey: "inv-sizes",
+      label: "Size Specifications",
+      predefinedOptions: PREDEFINED_PRODUCT_SIZES,
+      selectedValues: parseMultiValues(modalDraft.sizeInfo, /[,/|•]+/),
+      inputId: "invSizeComboInput",
+      queryText: sizeComboQuery,
+      isOpen: sizeComboOpen,
+    });
+  }
+
+  function renderColorPickerHtml(): string {
+    return renderMultiSelectPickerHtml({
+      pickerKey: "inv-colors",
+      label: "Color / Colorway",
+      predefinedOptions: PREDEFINED_JERSEY_COLORS,
+      selectedValues: parseMultiValues(modalDraft.colorInfo, /[/,|•]+/),
+      customPlaceholder: "Add custom color (e.g., Crimson, Sky Blue)...",
+      customInputId: "invCustomColorInput",
+      showColorSwatches: true,
+      emptyHint: "Select multiple product colors or add custom colors.",
+    });
+  }
+
+  function renderSpecsPickerHtml(): string {
+    return renderMultiSelectPickerHtml({
+      pickerKey: "inv-specs",
+      label: "Product Specifications / Details",
+      predefinedOptions: PREDEFINED_PRODUCT_SPECS,
+      selectedValues: parseMultiValues(modalDraft.specs, /[,|•]+/),
+      customPlaceholder: "",
+      customInputId: "invCustomSpecInput",
+      showColorSwatches: false,
+      emptyHint: "Select predefined fabric & print details or add custom specs.",
+    });
+  }
+
+  /**
+   * Patches a multi-select picker in-place without destroying/remounting
+   * the modal DOM — preserves `.jm-modal-card` scroll position natively.
+   */
+  function patchPickerInPlace(
+    pickerKey: "inv-colors" | "inv-specs",
+    refocusInputId?: string
+  ): void {
+    if (!container) return;
+    const existing = container.querySelector<HTMLElement>(
+      `[data-ms-picker="${pickerKey}"]`
+    );
+    if (!existing) {
+      render();
+      return;
+    }
+    const existingInputVal =
+      refocusInputId
+        ? ""
+        : existing.querySelector<HTMLInputElement>(
+            `[data-ms-custom-input="${pickerKey}"]`
+          )?.value || "";
+
+    const temp = document.createElement("div");
+    temp.innerHTML =
+      pickerKey === "inv-colors"
+        ? renderColorPickerHtml()
+        : renderSpecsPickerHtml();
+    const replacement = temp.firstElementChild as HTMLElement | null;
+    if (!replacement) return;
+    existing.replaceWith(replacement);
+
+    const nextInput = replacement.querySelector<HTMLInputElement>(
+      `[data-ms-custom-input="${pickerKey}"]`
+    );
+    if (nextInput && existingInputVal) {
+      nextInput.value = existingInputVal;
+    }
+    if (refocusInputId) {
+      const targetEl = document.getElementById(refocusInputId);
+      targetEl?.focus({ preventScroll: true });
+    }
+  }
+
+  /**
+   * Patches the Size Specifications combobox in-place without remounting
+   * the modal — prevents any scroll jump during multi-size selection.
+   */
+  function patchSizeComboboxInPlace(refocusInput = false): void {
+    if (!container) return;
+    const existing = container.querySelector<HTMLElement>(
+      `[data-ms-combobox="inv-sizes"]`
+    );
+    if (!existing) {
+      render();
+      return;
+    }
+    const temp = document.createElement("div");
+    temp.innerHTML = renderSizeComboboxHtml();
+    const replacement = temp.firstElementChild as HTMLElement | null;
+    if (!replacement) return;
+    existing.replaceWith(replacement);
+
+    if (refocusInput) {
+      const inputEl = document.getElementById(
+        "invSizeComboInput"
+      ) as HTMLInputElement | null;
+      if (inputEl) {
+        inputEl.focus({ preventScroll: true });
+        const len = inputEl.value.length;
+        try {
+          inputEl.setSelectionRange(len, len);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  function addCustomSizeFromCombo(raw: string): void {
+    const cur = parseMultiValues(modalDraft.sizeInfo, /[,/|•]+/);
+    const { next, addedCount } = addCustomMultiValues(cur, raw, /[,/|]+/);
+    if (addedCount === 0) {
+      if (raw.trim()) {
+        ctx.showToast("This size is already selected.");
+      }
+      return;
+    }
+    modalDraft.sizeInfo = formatMultiValues(next, ", ");
+    sizeComboQuery = "";
+    sizeComboOpen = true;
+    patchSizeComboboxInPlace(true);
+  }
 
   function render(): void {
     if (!container) return;
@@ -342,8 +600,17 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
                 modalTouched.has("price") && !priceValid
                   ? "Enter a unit price greater than \u20B10."
                   : "";
-              const sizeValid = modalDraft.sizeInfo.trim().length >= 1;
+              const thresholdHasVal =
+                modalDraft.threshold.trim() !== "" &&
+                Number(modalDraft.threshold) >= 1;
               return `
+            ${
+              modalSaveError
+                ? `<div id="invModalSaveError" class="verif-limit-warning" style="margin-bottom:10px;background:var(--red-status-bg);border-color:var(--red-status-border);color:var(--red-status-text);" role="alert">${escapeHtml(
+                    modalSaveError
+                  )}</div>`
+                : ""
+            }
             <div class="form-grid-2">
               <div class="field">
                 <label for="invModalName">Product Name *</label>
@@ -367,36 +634,11 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
               </div>
             </div>
 
-            <div class="field">
-              <label for="invModalSize">Size Specifications</label>
-              <input type="text" id="invModalSize" value="${escapeHtml(
-                modalDraft.sizeInfo
-              )}" placeholder="e.g., XS, S, M, L, XL, XXL" class="${
-                sizeValid ? "input-valid" : ""
-              }" />
-            </div>
+            ${renderSizeComboboxHtml()}
 
-            ${renderMultiSelectPickerHtml({
-              pickerKey: "inv-colors",
-              label: "Color / Colorway",
-              predefinedOptions: PREDEFINED_JERSEY_COLORS,
-              selectedValues: parseMultiValues(modalDraft.colorInfo, /[/,|•]+/),
-              customPlaceholder: "Add custom color (e.g., Crimson, Sky Blue)...",
-              customInputId: "invCustomColorInput",
-              showColorSwatches: true,
-              emptyHint: "Select multiple product colors or add custom colors.",
-            })}
+            ${renderColorPickerHtml()}
 
-            ${renderMultiSelectPickerHtml({
-              pickerKey: "inv-specs",
-              label: "Product Specifications / Details",
-              predefinedOptions: PREDEFINED_PRODUCT_SPECS,
-              selectedValues: parseMultiValues(modalDraft.specs, /[,|•]+/),
-              customPlaceholder: "Add custom specification (e.g., 220gsm Interlock)...",
-              customInputId: "invCustomSpecInput",
-              showColorSwatches: false,
-              emptyHint: "Select predefined fabric & print details or add custom specs.",
-            })}
+            ${renderSpecsPickerHtml()}
 
             <div class="form-grid-3">
               <div class="field">
@@ -407,7 +649,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
                 }</label>
                 <input type="number" id="invModalQty" min="${
                   modalMode === "edit" ? "0" : "1"
-                }" value="${escapeHtml(modalDraft.qty)}" placeholder="e.g., 20" class="${
+                }" value="${escapeHtml(modalDraft.qty)}" class="${
                   qtyErr ? "input-error" : qtyValid ? "input-valid" : ""
                 }" required />
                 <span id="invModalQtyError" class="field-error-text">${escapeHtml(qtyErr)}</span>
@@ -416,7 +658,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
                 <label for="invModalPrice">Unit Price (\u20B1) *</label>
                 <input type="number" id="invModalPrice" min="1" step="0.01" value="${escapeHtml(
                   modalDraft.price
-                )}" placeholder="e.g., 350" class="${
+                )}" class="${
                   priceErr ? "input-error" : priceValid ? "input-valid" : ""
                 }" required />
                 <span id="invModalPriceError" class="field-error-text">${escapeHtml(priceErr)}</span>
@@ -425,12 +667,12 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
                 <label for="invModalThreshold">Low-Stock Alert</label>
                 <input type="number" id="invModalThreshold" min="1" value="${escapeHtml(
                   modalDraft.threshold
-                )}" class="${Number(modalDraft.threshold) >= 1 ? "input-valid" : ""}" />
+                )}" class="${thresholdHasVal ? "input-valid" : ""}" />
               </div>
             </div>`;
             })()}
 
-            <div class="upload-box" style="margin-top:4px;">
+            <div id="invModalUploadBox" class="upload-box" style="margin-top:4px;">
               <input type="file" id="invModalImageInput" accept="image/jpeg,image/png,image/webp,image/*" hidden />
               <div class="upload-left">
                 ${
@@ -451,9 +693,15 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
             </div>
 
             <div class="jm-modal-actions">
-              <button type="button" id="invCancelModalBtn" class="btn btn-light">Cancel</button>
-              <button type="submit" class="btn btn-red">${
-                modalMode === "edit"
+              <button type="button" id="invCancelModalBtn" class="btn btn-light" ${
+                isSubmittingRestock ? "disabled" : ""
+              }>Cancel</button>
+              <button type="submit" id="invSubmitModalBtn" class="btn btn-red" ${
+                isSubmittingRestock ? "disabled" : ""
+              }>${
+                isSubmittingRestock
+                  ? "Saving..."
+                  : modalMode === "edit"
                   ? "Save Changes"
                   : modalMode === "restock"
                   ? "Confirm Restock"
@@ -494,6 +742,17 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
             </button>
           </div>
         </div>
+
+        ${
+          inventoryLoadError
+            ? `<div class="verif-limit-warning" style="margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:var(--red-status-bg);border-color:var(--red-status-border);color:var(--red-status-text);" role="alert">
+                <span>${escapeHtml(inventoryLoadError)}</span>
+                <button type="button" id="invRetryLoadBtn" class="btn btn-light btn-sm" ${
+                  isReloadingInventory ? "disabled" : ""
+                }>${isReloadingInventory ? "Reloading..." : "Retry Loading"}</button>
+              </div>`
+            : ""
+        }
 
         <div class="toolbar-group" style="padding-bottom:6px;">
           <button type="button" class="btn ${
@@ -714,6 +973,9 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
 
   function hydrateModalDraftFromItem(mode: ModalMode, item?: InventoryItem): void {
     modalTouched.clear();
+    modalSaveError = "";
+    sizeComboOpen = false;
+    sizeComboQuery = "";
     if (mode === "new" || !item) {
       modalDraft = {
         name: "",
@@ -723,19 +985,23 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
         specs: "",
         qty: "",
         price: "",
-        threshold: "10",
+        threshold: "",
       };
       return;
     }
+    const parsedSizes = parseMultiValues(item.sizeInfo, /[,/|•]+/);
     modalDraft = {
       name: item.itemName || "",
       category: item.productSubcategory || "Stock Jersey",
-      sizeInfo: item.sizeInfo || "",
+      sizeInfo: formatMultiValues(parsedSizes, ", "),
       colorInfo: item.colorInfo || "",
       specs: item.description || "",
       qty: mode === "edit" ? String(item.qty ?? 0) : "",
       price: item.unitPrice ? String(item.unitPrice) : "",
-      threshold: String(item.lowStockThreshold ?? 10),
+      threshold:
+        item.lowStockThreshold !== undefined && item.lowStockThreshold !== null
+          ? String(item.lowStockThreshold)
+          : "",
     };
   }
 
@@ -756,6 +1022,9 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
   function closeModal(): void {
     modalOpen = false;
     modalTouched.clear();
+    modalSaveError = "";
+    sizeComboOpen = false;
+    sizeComboQuery = "";
     stagedImage = undefined;
     stagedImageName = undefined;
     render();
@@ -770,8 +1039,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
         return;
       }
       modalDraft.colorInfo = formatMultiValues(next, " / ");
-      render();
-      document.getElementById("invCustomColorInput")?.focus();
+      patchPickerInPlace("inv-colors", "invCustomColorInput");
       return;
     }
     if (pickerKey === "inv-specs") {
@@ -782,8 +1050,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
         return;
       }
       modalDraft.specs = formatMultiValues(next, ", ");
-      render();
-      document.getElementById("invCustomSpecInput")?.focus();
+      patchPickerInPlace("inv-specs", "invCustomSpecInput");
     }
   }
 
@@ -806,9 +1073,10 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
             ? "Product name is required (at least 2 characters)."
             : "";
       }
-    } else if (target.id === "invModalSize") {
-      modalDraft.sizeInfo = target.value;
-      target.classList.toggle("input-valid", target.value.trim().length >= 1);
+    } else if (target.id === "invSizeComboInput") {
+      sizeComboQuery = target.value;
+      sizeComboOpen = true;
+      patchSizeComboboxInPlace(true);
     } else if (target.id === "invModalQty") {
       modalDraft.qty = target.value;
       const n = Number(target.value);
@@ -842,7 +1110,10 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
       }
     } else if (target.id === "invModalThreshold") {
       modalDraft.threshold = target.value;
-      target.classList.toggle("input-valid", Number(target.value) >= 1);
+      target.classList.toggle(
+        "input-valid",
+        target.value.trim() !== "" && Number(target.value) >= 1
+      );
     } else if (target.id === "invSaleBuyerInput") {
       saleBuyerName = target.value;
     } else if (target.id === "invSaleRefInput") {
@@ -907,8 +1178,43 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
     }
   });
 
+  container?.addEventListener("focusin", (e) => {
+    const target = e.target as HTMLElement;
+    if (target.id === "invSizeComboInput" && !sizeComboOpen) {
+      sizeComboOpen = true;
+      patchSizeComboboxInPlace(true);
+    }
+  });
+
   container?.addEventListener("keydown", (e) => {
     const target = e.target as HTMLInputElement;
+    if (target.id === "invSizeComboInput") {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (target.value.trim()) {
+          addCustomSizeFromCombo(target.value);
+        } else if (!sizeComboOpen) {
+          sizeComboOpen = true;
+          patchSizeComboboxInPlace(true);
+        }
+        return;
+      }
+      if (e.key === "Escape" && sizeComboOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        sizeComboOpen = false;
+        patchSizeComboboxInPlace(true);
+        return;
+      }
+      if (e.key === "Backspace" && !target.value) {
+        const cur = parseMultiValues(modalDraft.sizeInfo, /[,/|•]+/);
+        if (cur.length > 0) {
+          modalDraft.sizeInfo = formatMultiValues(cur.slice(0, -1), ", ");
+          patchSizeComboboxInPlace(true);
+        }
+        return;
+      }
+    }
     const pickerKey = target.getAttribute?.("data-ms-custom-input");
     if (pickerKey && e.key === "Enter") {
       e.preventDefault();
@@ -954,7 +1260,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
       try {
         stagedImage = await compressImageFile(file, 480, 0.8);
         stagedImageName = file.name;
-        render();
+        patchModalPhotoPreviewInPlace(stagedImage, stagedImageName);
       } catch (err) {
         logError("Inventory", "Failed to compress product photo.", err);
         ctx.showToast("Failed to process image. Use JPG, PNG, or WEBP.");
@@ -968,9 +1274,38 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
       pendingPhotoItemId = null;
       if (!file || !item) return;
       try {
-        item.imageUrl = await compressImageFile(file, 480, 0.8);
+        const compressed = await compressImageFile(file, 480, 0.8);
+        const candidate: InventoryItem = { ...item, imageUrl: compressed };
+        if (isSupabaseConfigured()) {
+          const session = getOwnerSession();
+          if (!session?.userId) {
+            ctx.showToast("Your owner session has expired. Please sign in again.");
+            return;
+          }
+          const saveRes = await saveInventoryItemToSupabase({
+            personalOwnerId: session.userId,
+            item: candidate,
+            audit: {
+              action: `Updated product photo for "${item.itemName}".`,
+              recordAffected: item.itemName,
+              previousValue: item.imageUrl ? "Photo set" : "No photo",
+              updatedValue: "Photo updated",
+              actorName: session.ownerName || "JM Maker Owner/Manager",
+            },
+          });
+          if (!saveRes.success || !saveRes.data) {
+            ctx.showToast(
+              saveRes.error || "Unable to save product photo to Supabase."
+            );
+            return;
+          }
+          Object.assign(item, saveRes.data.item);
+        } else {
+          item.imageUrl = compressed;
+        }
+        saveSystemState(ctx.state);
         ctx.refreshAll();
-        ctx.showToast(`Photo updated for ${item.itemName}.`);
+        ctx.showToast(`Photo updated and saved for ${item.itemName}.`);
       } catch (err) {
         logError("Inventory", "Quick photo upload failed.", err);
         ctx.showToast("Unable to upload image.");
@@ -985,6 +1320,71 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
       return;
     }
 
+    // Size Specifications multi-select combobox interactions (all in-place, zero scroll jump)
+    const comboRemove = target.closest<HTMLElement>("[data-ms-combo-remove]");
+    if (comboRemove) {
+      e.stopPropagation();
+      const val = comboRemove.getAttribute("data-ms-value") || "";
+      const next = removeMultiValue(
+        parseMultiValues(modalDraft.sizeInfo, /[,/|•]+/),
+        val
+      );
+      modalDraft.sizeInfo = formatMultiValues(next, ", ");
+      patchSizeComboboxInPlace(false);
+      return;
+    }
+
+    const comboOption = target.closest<HTMLElement>("[data-ms-combo-option]");
+    if (comboOption) {
+      e.stopPropagation();
+      const val = comboOption.getAttribute("data-ms-value") || "";
+      const next = toggleMultiValue(
+        parseMultiValues(modalDraft.sizeInfo, /[,/|•]+/),
+        val
+      );
+      modalDraft.sizeInfo = formatMultiValues(next, ", ");
+      sizeComboQuery = "";
+      sizeComboOpen = true;
+      patchSizeComboboxInPlace(false);
+      return;
+    }
+
+    const comboAddCustom = target.closest<HTMLElement>(
+      "[data-ms-combo-add-custom]"
+    );
+    if (comboAddCustom) {
+      e.stopPropagation();
+      const val = comboAddCustom.getAttribute("data-ms-value") || sizeComboQuery;
+      addCustomSizeFromCombo(val);
+      return;
+    }
+
+    const comboToggle = target.closest<HTMLElement>("[data-ms-combo-toggle]");
+    if (comboToggle) {
+      e.stopPropagation();
+      sizeComboOpen = !sizeComboOpen;
+      patchSizeComboboxInPlace(sizeComboOpen);
+      return;
+    }
+
+    const comboControl = target.closest<HTMLElement>("[data-ms-combo-control]");
+    if (comboControl) {
+      if (!sizeComboOpen) {
+        sizeComboOpen = true;
+        patchSizeComboboxInPlace(true);
+      } else {
+        document
+          .getElementById("invSizeComboInput")
+          ?.focus({ preventScroll: true });
+      }
+      return;
+    }
+
+    if (sizeComboOpen && !target.closest('[data-ms-combobox="inv-sizes"]')) {
+      sizeComboOpen = false;
+      patchSizeComboboxInPlace(false);
+    }
+
     const msToggle = target.closest<HTMLElement>("[data-ms-toggle]");
     if (msToggle) {
       const key = msToggle.getAttribute("data-ms-toggle") || "";
@@ -995,7 +1395,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
           val
         );
         modalDraft.colorInfo = formatMultiValues(next, " / ");
-        render();
+        patchPickerInPlace("inv-colors");
         return;
       }
       if (key === "inv-specs") {
@@ -1004,7 +1404,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
           val
         );
         modalDraft.specs = formatMultiValues(next, ", ");
-        render();
+        patchPickerInPlace("inv-specs");
         return;
       }
     }
@@ -1019,7 +1419,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
           val
         );
         modalDraft.colorInfo = formatMultiValues(next, " / ");
-        render();
+        patchPickerInPlace("inv-colors");
         return;
       }
       if (key === "inv-specs") {
@@ -1028,7 +1428,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
           val
         );
         modalDraft.specs = formatMultiValues(next, ", ");
-        render();
+        patchPickerInPlace("inv-specs");
         return;
       }
     }
@@ -1042,6 +1442,11 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
       if (inputEl) {
         addCustomEntryForInvPicker(key, inputEl.value);
       }
+      return;
+    }
+
+    if (target.closest("#invRetryLoadBtn")) {
+      void reloadInventoryFromSupabase();
       return;
     }
 
@@ -1154,6 +1559,27 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
       });
       if (!ok) return;
 
+      let auditDbId: string | undefined;
+      if (isSupabaseConfigured()) {
+        const session = getOwnerSession();
+        if (!session?.userId) {
+          ctx.showToast("Your owner session has expired. Please sign in again.");
+          return;
+        }
+        const delRes = await deleteInventoryItemInSupabase({
+          personalOwnerId: session.userId,
+          item,
+          actorName: session.ownerName || "JM Maker Owner/Manager",
+        });
+        if (!delRes.success) {
+          ctx.showToast(
+            delRes.error || "Failed to delete product from Supabase database."
+          );
+          return;
+        }
+        auditDbId = delRes.data?.auditDbId;
+      }
+
       ctx.state.inventory = ctx.state.inventory.filter((i) => i.id !== id);
       appendAuditLog(
         ctx.state,
@@ -1166,6 +1592,10 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
           updatedValue: "Removed",
         }
       );
+      if (auditDbId && ctx.state.auditLogs[0]) {
+        ctx.state.auditLogs[0].id = auditDbId;
+      }
+      saveSystemState(ctx.state);
       ctx.refreshAll();
       ctx.showToast(`Removed "${item.itemName}".`);
       return;
@@ -1193,10 +1623,50 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
       if (!ok) return;
 
       const prev = item.qty;
-      item.qty = prev + delta;
-      item.status = computeStockStatus(item.qty, item.lowStockThreshold ?? 10);
+      const nextQty = prev + delta;
+      const nextStatus = computeStockStatus(nextQty, item.lowStockThreshold ?? 10);
+      const candidate: InventoryItem = {
+        ...item,
+        qty: nextQty,
+        status: nextStatus,
+      };
+      const movCode = nextUniqueMovementCode();
+      let movDbId: string | undefined;
 
-      recordInventoryMovement(ctx.state, {
+      if (isSupabaseConfigured()) {
+        const session = getOwnerSession();
+        if (!session?.userId) {
+          ctx.showToast("Your owner session has expired. Please sign in again.");
+          return;
+        }
+        const saveRes = await saveInventoryItemToSupabase({
+          personalOwnerId: session.userId,
+          item: candidate,
+          movement: {
+            movementCode: movCode,
+            movementType: "Manual Adjustment",
+            qtyChange: delta,
+            previousQty: prev,
+            newQty: nextQty,
+            referenceCode: item.id,
+            reason: "Quick stock adjustment",
+            actorName: session.ownerName || "JM Maker Owner/Manager",
+          },
+        });
+        if (!saveRes.success || !saveRes.data) {
+          ctx.showToast(
+            saveRes.error || "Unable to save stock adjustment to Supabase."
+          );
+          return;
+        }
+        Object.assign(item, saveRes.data.item);
+        movDbId = saveRes.data.movementDbId;
+      } else {
+        item.qty = nextQty;
+        item.status = nextStatus;
+      }
+
+      const movEntry = recordInventoryMovement(ctx.state, {
         inventoryItemId: item.id,
         itemName: item.itemName,
         movementType: "Manual Adjustment",
@@ -1206,6 +1676,9 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
         referenceCode: item.id,
         reason: "Quick stock adjustment",
       });
+      movEntry.movementCode = movCode;
+      movEntry.id = movCode;
+      if (movDbId) movEntry.dbId = movDbId;
 
       if (item.status === "Low Stock" || item.status === "Out of Stock") {
         pushNotification(ctx.state, {
@@ -1217,6 +1690,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
         });
       }
 
+      saveSystemState(ctx.state);
       ctx.refreshAll();
       ctx.showToast(`${item.itemName} updated to ${item.qty} pcs.`);
       return;
@@ -1345,7 +1819,20 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
     modalTouched.add("qty");
     modalTouched.add("price");
 
-    // Capture any un-clicked custom text left in custom color / spec inputs before saving
+    // Capture any un-clicked custom text left in size / color / spec inputs before saving
+    const pendingSize = (
+      (document.getElementById("invSizeComboInput") as HTMLInputElement | null)
+        ?.value ?? sizeComboQuery
+    ).trim();
+    if (pendingSize) {
+      const { next } = addCustomMultiValues(
+        parseMultiValues(modalDraft.sizeInfo, /[,/|•]+/),
+        pendingSize,
+        /[,/|]+/
+      );
+      modalDraft.sizeInfo = formatMultiValues(next, ", ");
+      sizeComboQuery = "";
+    }
     const pendingColor = (
       document.getElementById("invCustomColorInput") as HTMLInputElement | null
     )?.value.trim();
@@ -1376,11 +1863,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
     const category =
       (document.getElementById("invModalCategory") as HTMLSelectElement | null)
         ?.value || modalDraft.category || "Stock Jersey";
-    const sizeInfo =
-      (
-        (document.getElementById("invModalSize") as HTMLInputElement | null)?.value ??
-        modalDraft.sizeInfo
-      ).trim() || "Assorted";
+    const sizeInfo = modalDraft.sizeInfo.trim() || "Assorted";
     const colorInfo = modalDraft.colorInfo.trim() || "Standard";
     const specs = modalDraft.specs.trim();
     const qty = Number(
@@ -1393,15 +1876,12 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
         modalDraft.price ||
         "0"
     );
-    const threshold = Math.max(
-      1,
-      Number(
-        (document.getElementById("invModalThreshold") as HTMLInputElement | null)
-          ?.value ||
-          modalDraft.threshold ||
-          "10"
-      )
-    );
+    const rawThreshold = (
+      (document.getElementById("invModalThreshold") as HTMLInputElement | null)
+        ?.value ?? modalDraft.threshold
+    ).trim();
+    const threshold =
+      rawThreshold !== "" ? Math.max(1, Number(rawThreshold) || 10) : 10;
 
     if (!name || name.length < 2) {
       render();
@@ -1448,151 +1928,303 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
     }
 
     try {
+      setModalSavingUi(true, "");
 
-    if (modalMode === "edit") {
-      const existing = ctx.state.inventory.find((i) => i.id === targetItemId);
-      if (!existing) return;
-      const prevQty = existing.qty;
-      existing.itemName = name;
-      existing.productSubcategory = category;
-      existing.sizeInfo = sizeInfo;
-      existing.colorInfo = colorInfo;
-      existing.description = specs;
-      existing.unitPrice = price;
-      existing.lowStockThreshold = threshold;
-      existing.qty = qty;
-      existing.status = computeStockStatus(qty, threshold);
-      if (stagedImage) existing.imageUrl = stagedImage;
-
-      if (qty !== prevQty) {
-        recordInventoryMovement(ctx.state, {
-          inventoryItemId: existing.id,
-          itemName: existing.itemName,
-          movementType: "Manual Adjustment",
-          qtyChange: qty - prevQty,
-          previousQty: prevQty,
-          newQty: qty,
-          referenceCode: existing.id,
-          reason: "Product details updated",
+      const persistCandidate = async (
+        candidate: InventoryItem,
+        movementMeta:
+          | {
+              movementCode: string;
+              movementType: InventoryMovementType;
+              qtyChange: number;
+              previousQty: number;
+              newQty: number;
+              referenceCode: string;
+              reason: string;
+            }
+          | undefined,
+        auditMeta: {
+          action: string;
+          recordAffected: string;
+          previousValue: string;
+          updatedValue: string;
+        }
+      ): Promise<{
+        ok: boolean;
+        savedItem?: InventoryItem;
+        movementDbId?: string;
+        auditDbId?: string;
+      }> => {
+        if (!isSupabaseConfigured()) {
+          return { ok: true, savedItem: candidate };
+        }
+        const session = getOwnerSession();
+        if (!session?.userId) {
+          const msg =
+            "Your owner session has expired. Please sign in again to save products.";
+          setModalSavingUi(false, msg);
+          ctx.showToast(msg);
+          return { ok: false };
+        }
+        const actorName = session.ownerName || "JM Maker Owner/Manager";
+        const dbRes = await saveInventoryItemToSupabase({
+          personalOwnerId: session.userId,
+          item: candidate,
+          movement: movementMeta ? { ...movementMeta, actorName } : undefined,
+          audit: { ...auditMeta, actorName },
         });
-      }
-      appendAuditLog(
-        ctx.state,
-        "Inventory",
-        `Updated finished product "${existing.itemName}" (${qty} pcs, ${formatPeso(price, true)}).`,
-        {
-          actionType: "inventory_update",
-          recordAffected: existing.itemName,
+        if (!dbRes.success || !dbRes.data) {
+          const errMsg =
+            dbRes.error ||
+            "Failed to save product to Supabase database. Please check your connection and try again.";
+          setModalSavingUi(false, errMsg);
+          ctx.showToast(errMsg);
+          return { ok: false };
+        }
+        return {
+          ok: true,
+          savedItem: dbRes.data.item,
+          movementDbId: dbRes.data.movementDbId,
+          auditDbId: dbRes.data.auditDbId,
+        };
+      };
+
+      if (modalMode === "edit") {
+        const existing = ctx.state.inventory.find((i) => i.id === targetItemId);
+        if (!existing) {
+          setModalSavingUi(false, "Selected product was not found.");
+          return;
+        }
+        const prevQty = existing.qty;
+        const candidate: InventoryItem = {
+          ...existing,
+          itemName: name,
+          productSubcategory: category,
+          sizeInfo,
+          colorInfo,
+          description: specs,
+          unitPrice: price,
+          lowStockThreshold: threshold,
+          qty,
+          status: computeStockStatus(qty, threshold),
+          imageUrl: stagedImage || existing.imageUrl,
+        };
+        const movCode = qty !== prevQty ? nextUniqueMovementCode() : undefined;
+        const movMeta =
+          qty !== prevQty && movCode
+            ? {
+                movementCode: movCode,
+                movementType: "Manual Adjustment" as InventoryMovementType,
+                qtyChange: qty - prevQty,
+                previousQty: prevQty,
+                newQty: qty,
+                referenceCode: existing.id,
+                reason: "Product details updated",
+              }
+            : undefined;
+        const auditMeta = {
+          action: `Updated finished product "${candidate.itemName}" (${qty} pcs, ${formatPeso(price, true)}).`,
+          recordAffected: candidate.itemName,
           previousValue: `${prevQty} pcs`,
           updatedValue: `${qty} pcs`,
+        };
+
+        const persisted = await persistCandidate(candidate, movMeta, auditMeta);
+        if (!persisted.ok || !persisted.savedItem) return;
+
+        Object.assign(existing, persisted.savedItem);
+        if (movMeta) {
+          const movEntry = recordInventoryMovement(ctx.state, {
+            inventoryItemId: existing.id,
+            itemName: existing.itemName,
+            movementType: movMeta.movementType,
+            qtyChange: movMeta.qtyChange,
+            previousQty: movMeta.previousQty,
+            newQty: movMeta.newQty,
+            referenceCode: movMeta.referenceCode,
+            reason: movMeta.reason,
+          });
+          movEntry.movementCode = movMeta.movementCode;
+          movEntry.id = movMeta.movementCode;
+          if (persisted.movementDbId) movEntry.dbId = persisted.movementDbId;
         }
-      );
-      closeModal();
-      ctx.refreshAll();
-      ctx.showToast(`Product "${existing.itemName}" updated.`);
-      return;
-    }
-
-    // Restock existing product OR match existing by exact name
-    const existingMatch =
-      modalMode === "restock"
-        ? ctx.state.inventory.find((i) => i.id === targetItemId)
-        : ctx.state.inventory.find(
-            (i) =>
-              i.category === "Stock Apparel" &&
-              i.itemName.trim().toLowerCase() === name.toLowerCase()
-          );
-
-    if (existingMatch) {
-      const prevQty = existingMatch.qty;
-      existingMatch.qty += qty;
-      existingMatch.unitPrice = price;
-      existingMatch.productSubcategory = category;
-      existingMatch.sizeInfo = sizeInfo;
-      existingMatch.colorInfo = colorInfo;
-      if (specs) existingMatch.description = specs;
-      existingMatch.lowStockThreshold = threshold;
-      existingMatch.status = computeStockStatus(
-        existingMatch.qty,
-        threshold
-      );
-      if (stagedImage) existingMatch.imageUrl = stagedImage;
-
-      recordInventoryMovement(ctx.state, {
-        inventoryItemId: existingMatch.id,
-        itemName: existingMatch.itemName,
-        movementType: "Restock",
-        qtyChange: qty,
-        previousQty: prevQty,
-        newQty: existingMatch.qty,
-        referenceCode: existingMatch.id,
-        reason: `Restocked +${qty} pcs`,
-      });
-      appendAuditLog(
-        ctx.state,
-        "Inventory",
-        `Restocked ${existingMatch.itemName} (+${qty} pcs -> ${existingMatch.qty} pcs).`,
-        {
+        appendAuditLog(ctx.state, "Inventory", auditMeta.action, {
           actionType: "inventory_update",
+          recordAffected: auditMeta.recordAffected,
+          previousValue: auditMeta.previousValue,
+          updatedValue: auditMeta.updatedValue,
+        });
+        if (persisted.auditDbId && ctx.state.auditLogs[0]) {
+          ctx.state.auditLogs[0].id = persisted.auditDbId;
+        }
+
+        inventoryLoadError = "";
+        saveSystemState(ctx.state);
+        closeModal();
+        ctx.refreshAll();
+        ctx.showToast(`Product "${existing.itemName}" updated and saved.`);
+        return;
+      }
+
+      // Restock existing product OR match existing by exact name
+      const existingMatch =
+        modalMode === "restock"
+          ? ctx.state.inventory.find((i) => i.id === targetItemId)
+          : ctx.state.inventory.find(
+              (i) =>
+                i.category === "Stock Apparel" &&
+                i.itemName.trim().toLowerCase() === name.toLowerCase()
+            );
+
+      if (existingMatch) {
+        const prevQty = existingMatch.qty;
+        const nextQty = prevQty + qty;
+        const candidate: InventoryItem = {
+          ...existingMatch,
+          qty: nextQty,
+          unitPrice: price,
+          productSubcategory: category,
+          sizeInfo,
+          colorInfo,
+          description: specs || existingMatch.description,
+          lowStockThreshold: threshold,
+          status: computeStockStatus(nextQty, threshold),
+          imageUrl: stagedImage || existingMatch.imageUrl,
+        };
+        const movCode = nextUniqueMovementCode();
+        const movMeta = {
+          movementCode: movCode,
+          movementType: "Restock" as InventoryMovementType,
+          qtyChange: qty,
+          previousQty: prevQty,
+          newQty: nextQty,
+          referenceCode: existingMatch.id,
+          reason: `Restocked +${qty} pcs`,
+        };
+        const auditMeta = {
+          action: `Restocked ${existingMatch.itemName} (+${qty} pcs -> ${nextQty} pcs).`,
           recordAffected: existingMatch.itemName,
           previousValue: `${prevQty} pcs`,
-          updatedValue: `${existingMatch.qty} pcs`,
+          updatedValue: `${nextQty} pcs`,
+        };
+
+        const persisted = await persistCandidate(candidate, movMeta, auditMeta);
+        if (!persisted.ok || !persisted.savedItem) return;
+
+        Object.assign(existingMatch, persisted.savedItem);
+        const movEntry = recordInventoryMovement(ctx.state, {
+          inventoryItemId: existingMatch.id,
+          itemName: existingMatch.itemName,
+          movementType: movMeta.movementType,
+          qtyChange: movMeta.qtyChange,
+          previousQty: movMeta.previousQty,
+          newQty: existingMatch.qty,
+          referenceCode: movMeta.referenceCode,
+          reason: movMeta.reason,
+        });
+        movEntry.movementCode = movMeta.movementCode;
+        movEntry.id = movMeta.movementCode;
+        if (persisted.movementDbId) movEntry.dbId = persisted.movementDbId;
+
+        appendAuditLog(ctx.state, "Inventory", auditMeta.action, {
+          actionType: "inventory_update",
+          recordAffected: auditMeta.recordAffected,
+          previousValue: auditMeta.previousValue,
+          updatedValue: auditMeta.updatedValue,
+        });
+        if (persisted.auditDbId && ctx.state.auditLogs[0]) {
+          ctx.state.auditLogs[0].id = persisted.auditDbId;
         }
-      );
-      closeModal();
-      ctx.refreshAll();
-      ctx.showToast(
-        `Restocked "${existingMatch.itemName}" (+${qty} pcs). New stock: ${existingMatch.qty} pcs.`
-      );
-      return;
-    }
 
-    // Brand new Finished Goods product
-    const sku = `INV-FG-${String(ctx.state.inventory.length + 1).padStart(
-      3,
-      "0"
-    )}-${Date.now().toString().slice(-3)}`;
-    const newItem: InventoryItem = {
-      id: sku,
-      itemName: name,
-      category: "Stock Apparel",
-      productSubcategory: category,
-      sizeInfo,
-      colorInfo,
-      description: specs,
-      qty,
-      unitPrice: price,
-      lowStockThreshold: threshold,
-      imageUrl: stagedImage,
-      status: computeStockStatus(qty, threshold),
-    };
-    ctx.state.inventory.unshift(newItem);
+        inventoryLoadError = "";
+        saveSystemState(ctx.state);
+        closeModal();
+        ctx.refreshAll();
+        ctx.showToast(
+          `Restocked "${existingMatch.itemName}" (+${qty} pcs). New stock: ${existingMatch.qty} pcs.`
+        );
+        return;
+      }
 
-    recordInventoryMovement(ctx.state, {
-      inventoryItemId: sku,
-      itemName: name,
-      movementType: "Initial Stock",
-      qtyChange: qty,
-      previousQty: 0,
-      newQty: qty,
-      referenceCode: sku,
-      reason: "Added via Restock Products",
-    });
-    appendAuditLog(
-      ctx.state,
-      "Inventory",
-      `Added finished product "${name}" (${qty} pcs @ ${formatPeso(price, true)}).`,
-      {
-        actionType: "inventory_update",
+      // Brand new Finished Goods product
+      const sku = `INV-FG-${String(ctx.state.inventory.length + 1).padStart(
+        3,
+        "0"
+      )}-${Date.now().toString().slice(-4)}`;
+      const newItem: InventoryItem = {
+        id: sku,
+        itemName: name,
+        category: "Stock Apparel",
+        productSubcategory: category,
+        sizeInfo,
+        colorInfo,
+        description: specs,
+        qty,
+        unitPrice: price,
+        lowStockThreshold: threshold,
+        imageUrl: stagedImage,
+        status: computeStockStatus(qty, threshold),
+      };
+      const movCode = nextUniqueMovementCode();
+      const movMeta = {
+        movementCode: movCode,
+        movementType: "Initial Stock" as InventoryMovementType,
+        qtyChange: qty,
+        previousQty: 0,
+        newQty: qty,
+        referenceCode: sku,
+        reason: "Added via Restock Products",
+      };
+      const auditMeta = {
+        action: `Added finished product "${name}" (${qty} pcs @ ${formatPeso(price, true)}).`,
         recordAffected: name,
         previousValue: "0 pcs",
         updatedValue: `${qty} pcs`,
-      }
-    );
+      };
 
-    closeModal();
-    ctx.refreshAll();
-    ctx.showToast(`Added "${name}" (${qty} pcs) to Finished Goods Inventory.`);
+      const persisted = await persistCandidate(newItem, movMeta, auditMeta);
+      if (!persisted.ok || !persisted.savedItem) return;
+
+      ctx.state.inventory.unshift(persisted.savedItem);
+      const movEntry = recordInventoryMovement(ctx.state, {
+        inventoryItemId: persisted.savedItem.id,
+        itemName: persisted.savedItem.itemName,
+        movementType: movMeta.movementType,
+        qtyChange: movMeta.qtyChange,
+        previousQty: 0,
+        newQty: persisted.savedItem.qty,
+        referenceCode: persisted.savedItem.id,
+        reason: movMeta.reason,
+      });
+      movEntry.movementCode = movMeta.movementCode;
+      movEntry.id = movMeta.movementCode;
+      if (persisted.movementDbId) movEntry.dbId = persisted.movementDbId;
+
+      appendAuditLog(ctx.state, "Inventory", auditMeta.action, {
+        actionType: "inventory_update",
+        recordAffected: auditMeta.recordAffected,
+        previousValue: auditMeta.previousValue,
+        updatedValue: auditMeta.updatedValue,
+      });
+      if (persisted.auditDbId && ctx.state.auditLogs[0]) {
+        ctx.state.auditLogs[0].id = persisted.auditDbId;
+      }
+
+      inventoryLoadError = "";
+      saveSystemState(ctx.state);
+      closeModal();
+      ctx.refreshAll();
+      ctx.showToast(
+        `Added "${persisted.savedItem.itemName}" (${persisted.savedItem.qty} pcs) to Finished Goods Inventory.`
+      );
+    } catch (err) {
+      logError("Inventory", "Unexpected error saving Finished Goods product.", err);
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : "Unexpected error while saving product. Please try again.";
+      setModalSavingUi(false, msg);
+      ctx.showToast(msg);
     } finally {
       isSubmittingRestock = false;
     }

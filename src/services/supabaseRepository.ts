@@ -29,6 +29,8 @@ import type {
   StaffTaskRow,
 } from "../types/database.types";
 import type {
+  InventoryItem,
+  InventoryMovementType,
   OwnerAvatarConfig,
   OwnerVerificationMethod,
   PaymentProofSubmission,
@@ -220,24 +222,37 @@ export async function fetchFullSystemStateFromSupabase(
       .limit(300),
   ]);
 
-  const coreErrors = [
-    profileRes.error,
-    staffRes.error,
+  const fatalErrors = [
     ordersRes.error,
-    sizesRes.error,
-    checklistsRes.error,
     inventoryRes.error,
-    tasksRes.error,
     linksRes.error,
     proofsRes.error,
     logbookRes.error,
-    notifsRes.error,
-    auditsRes.error,
   ].filter(Boolean);
 
-  if (coreErrors.length > 0) {
-    logError("SupabaseRepo", "Failed to hydrate state from Supabase.", coreErrors);
+  if (fatalErrors.length === 5) {
+    logError("SupabaseRepo", "Failed to hydrate state from Supabase.", fatalErrors);
     return null;
+  }
+
+  const nonFatalTables: Array<[string, unknown]> = [
+    ["owner_profiles", profileRes.error],
+    ["staff_members", staffRes.error],
+    ["custom_orders", ordersRes.error],
+    ["order_size_items", sizesRes.error],
+    ["order_fulfillment_checklists", checklistsRes.error],
+    ["inventory_items", inventoryRes.error],
+    ["staff_tasks", tasksRes.error],
+    ["payment_verification_links", linksRes.error],
+    ["payment_proof_submissions", proofsRes.error],
+    ["sales_transactions", logbookRes.error],
+    ["notifications", notifsRes.error],
+    ["audit_logs", auditsRes.error],
+  ];
+  for (const [tableName, err] of nonFatalTables) {
+    if (err) {
+      logWarn("SupabaseRepo", `Partial hydration warning for ${tableName}.`, err);
+    }
   }
 
   if (customersRes.error) {
@@ -885,12 +900,11 @@ async function syncSystemStateToSupabaseInner(
     }
 
     if (ordersErr) {
-      logError("SupabaseSync", "Failed syncing custom_orders.", ordersErr);
-      return;
-    }
-
-    for (const row of upsertedOrders || []) {
-      orderCodeToUuid.set(row.order_code, row.id);
+      logError("SupabaseSync", "Failed syncing custom_orders; continuing remaining table sync.", ordersErr);
+    } else {
+      for (const row of upsertedOrders || []) {
+        orderCodeToUuid.set(row.order_code, row.id);
+      }
     }
 
     // 2. Sync normalized 1:N order_size_items & 1:1 order_fulfillment_checklists
@@ -980,6 +994,7 @@ async function syncSystemStateToSupabaseInner(
     })
     .filter((x): x is NonNullable<typeof x> => x !== null);
 
+  let inventorySyncFailed = false;
   if (validInventoryPayloads.length > 0) {
     const { data: upsertedInv, error: invErr } = await supabase
       .from("inventory_items")
@@ -987,27 +1002,41 @@ async function syncSystemStateToSupabaseInner(
       .select("id, sku_code");
 
     if (invErr) {
+      inventorySyncFailed = true;
       logWarn("SupabaseSync", "Failed syncing inventory_items.", invErr);
     } else {
       for (const row of upsertedInv || []) {
         skuToUuid.set(row.sku_code, row.id);
       }
+      state.inventory.forEach((item) => {
+        const uid = skuToUuid.get(item.id);
+        if (uid) item.dbId = uid;
+      });
     }
   }
 
-  // Reconcile removed inventory rows (e.g. deleted product or cleared Completed Custom staging)
-  const activeSkus = new Set(validInventoryPayloads.map((i) => i.sku_code));
-  const { data: existingInvRows } = await supabase
-    .from("inventory_items")
-    .select("id, sku_code")
-    .eq("owner_id", ownerId);
+  // Reconcile removed "Completed Custom" staging rows ONLY when the upsert above succeeded cleanly.
+  // Never auto-delete "Stock Apparel" (Finished Goods) rows during background sync — Finished Goods
+  // deletions are strictly handled via explicit awaited deleteInventoryItemInSupabase() actions.
+  if (!inventorySyncFailed) {
+    const activeCompletedCustomSkus = new Set(
+      validInventoryPayloads
+        .filter((i) => i.category === "Completed Custom")
+        .map((i) => i.sku_code)
+    );
+    const { data: existingCompletedRows } = await supabase
+      .from("inventory_items")
+      .select("id, sku_code")
+      .eq("owner_id", ownerId)
+      .eq("category", "Completed Custom");
 
-  const invIdsToDelete = (existingInvRows || [])
-    .filter((r) => !activeSkus.has(r.sku_code))
-    .map((r) => r.id);
+    const invIdsToDelete = (existingCompletedRows || [])
+      .filter((r) => !activeCompletedCustomSkus.has(r.sku_code))
+      .map((r) => r.id);
 
-  if (invIdsToDelete.length > 0) {
-    await supabase.from("inventory_items").delete().in("id", invIdsToDelete);
+    if (invIdsToDelete.length > 0) {
+      await supabase.from("inventory_items").delete().in("id", invIdsToDelete);
+    }
   }
 
   // 3a. Sync staff_tasks (after staff_members, custom_orders & inventory_items exist)
@@ -1116,41 +1145,66 @@ async function syncSystemStateToSupabaseInner(
   // 4. Sync payment_verification_links
   const tokenToLinkUuid = new Map<string, string>();
   if (state.paymentVerificationLinks.length > 0) {
-    const linkPayloads = state.paymentVerificationLinks.map((lnk) => {
-      const expMs = Date.parse(lnk.expiresAt || "");
-      const rawCreatedIso =
-        lnk.createdAtIso || parseDisplayDateToIso(lnk.createdAt) || "";
-      const createdMs = Date.parse(rawCreatedIso);
-      let safeCreatedAt: string;
-      if (Number.isFinite(expMs)) {
-        if (Number.isFinite(createdMs) && createdMs < expMs) {
-          safeCreatedAt = new Date(createdMs).toISOString();
+    const approvedTokens = new Set(
+      (state.paymentProofSubmissions || [])
+        .filter((s) => s.status === "Approved" && s.linkToken)
+        .map((s) => s.linkToken as string)
+    );
+    const buildLinkPayloads = (allowVerifiedStatus: boolean) =>
+      state.paymentVerificationLinks.map((lnk) => {
+        const expMs = Date.parse(lnk.expiresAt || "");
+        const rawCreatedIso =
+          lnk.createdAtIso || parseDisplayDateToIso(lnk.createdAt) || "";
+        const createdMs = Date.parse(rawCreatedIso);
+        let safeCreatedAt: string;
+        if (Number.isFinite(expMs)) {
+          if (Number.isFinite(createdMs) && createdMs < expMs) {
+            safeCreatedAt = new Date(createdMs).toISOString();
+          } else {
+            safeCreatedAt = new Date(expMs - 72 * 60 * 60 * 1000).toISOString();
+          }
         } else {
-          safeCreatedAt = new Date(expMs - 72 * 60 * 60 * 1000).toISOString();
+          safeCreatedAt = Number.isFinite(createdMs)
+            ? new Date(createdMs).toISOString()
+            : new Date().toISOString();
         }
-      } else {
-        safeCreatedAt = Number.isFinite(createdMs)
-          ? new Date(createdMs).toISOString()
-          : new Date().toISOString();
-      }
-      return {
-        owner_id: ownerId,
-        order_id: orderCodeToUuid.get(lnk.orderId) || null,
-        token: lnk.token,
-        order_code: lnk.orderId,
-        order_label: lnk.orderLabel,
-        buyer_name: lnk.buyerName,
-        expected_amount: Math.max(0.01, Number(lnk.expectedAmount) || 1),
-        status: lnk.status,
-        created_at: safeCreatedAt,
-        expires_at: lnk.expiresAt,
-      };
-    });
+        // Protect confirmed links from ever being downgraded to Active/Revoked by background sync
+        const effectiveStatus: PaymentVerificationLinkRow["status"] =
+          lnk.status === "Revoked"
+            ? "Revoked"
+            : lnk.status === "Verified" || approvedTokens.has(lnk.token)
+            ? allowVerifiedStatus
+              ? "Verified"
+              : "Submitted"
+            : lnk.status;
+        return {
+          owner_id: ownerId,
+          order_id: orderCodeToUuid.get(lnk.orderId) || null,
+          token: lnk.token,
+          order_code: lnk.orderId,
+          order_label: lnk.orderLabel,
+          buyer_name: lnk.buyerName,
+          expected_amount: Math.max(0.01, Number(lnk.expectedAmount) || 1),
+          status: effectiveStatus,
+          created_at: safeCreatedAt,
+          expires_at: lnk.expiresAt,
+        };
+      });
 
-    const { data: upsertedLinks, error: linkErr } = await supabase
+    let { data: upsertedLinks, error: linkErr } = await supabase
       .from("payment_verification_links")
-      .upsert(linkPayloads, { onConflict: "token" })
+      .upsert(buildLinkPayloads(true), { onConflict: "token" })
       .select("id, token");
+
+    // Graceful compatibility if DB constraint has not yet been updated to include 'Verified'
+    if (linkErr && (linkErr.code === "23514" || /status/i.test(linkErr.message || ""))) {
+      const retry = await supabase
+        .from("payment_verification_links")
+        .upsert(buildLinkPayloads(false), { onConflict: "token" })
+        .select("id, token");
+      upsertedLinks = retry.data;
+      linkErr = retry.error;
+    }
 
     if (linkErr) {
       logWarn("SupabaseSync", "Failed syncing payment_verification_links.", linkErr);
@@ -1158,6 +1212,10 @@ async function syncSystemStateToSupabaseInner(
       for (const row of upsertedLinks || []) {
         tokenToLinkUuid.set(row.token, row.id);
       }
+      state.paymentVerificationLinks.forEach((lnk) => {
+        const uid = tokenToLinkUuid.get(lnk.token);
+        if (uid) lnk.id = uid;
+      });
     }
   }
 
@@ -1415,6 +1473,318 @@ async function syncSystemStateToSupabaseInner(
   }
 }
 
+/**
+ * Directly inserts or updates a Finished Goods product in Supabase PostgreSQL
+ * and awaits authoritative database confirmation before returning.
+ * Prevents duplicate rows on edit (updates by `id` when `dbId` exists) and
+ * persists associated stock movement and audit log entries.
+ */
+export async function saveInventoryItemToSupabase(params: {
+  personalOwnerId: string;
+  item: InventoryItem;
+  movement?: {
+    movementCode: string;
+    movementType: InventoryMovementType;
+    qtyChange: number;
+    previousQty: number;
+    newQty: number;
+    referenceCode: string;
+    reason: string;
+    actorName: string;
+  };
+  audit?: {
+    action: string;
+    recordAffected: string;
+    previousValue: string;
+    updatedValue: string;
+    actorName: string;
+  };
+}): Promise<
+  ServiceResult<{
+    id: string;
+    skuCode: string;
+    item: InventoryItem;
+    movementDbId?: string;
+    auditDbId?: string;
+  }>
+> {
+  if (!supabase || !params.personalOwnerId) {
+    return {
+      success: false,
+      error: "Supabase database is not configured or your session is missing.",
+    };
+  }
+
+  const { data: sessData } = await supabase.auth.getSession();
+  if (!sessData.session?.user) {
+    return {
+      success: false,
+      error: "Your owner session has expired. Please sign in again to save products.",
+    };
+  }
+
+  activeLocalSyncCount += 1;
+  try {
+    const storeOwnerId = await resolveStoreWorkspaceOwnerId(
+      params.personalOwnerId
+    );
+    const { item } = params;
+    const normalizedStatus: StockCondition =
+      item.status === "Available" ? "In Stock" : item.status;
+
+    const payload = {
+      owner_id: storeOwnerId,
+      sku_code: item.id,
+      item_name: item.itemName.trim(),
+      category: item.category,
+      product_description: (item.description || "").trim(),
+      product_subcategory: (item.productSubcategory || "Stock Jersey").trim(),
+      size_info: (item.sizeInfo || "Assorted").trim(),
+      color_info: (item.colorInfo || "Standard").trim(),
+      linked_order_id: null,
+      qty: Math.max(0, Math.floor(Number(item.qty) || 0)),
+      unit_price: Math.max(0, Number(item.unitPrice) || 0),
+      low_stock_threshold: Math.max(0, Math.floor(Number(item.lowStockThreshold) || 10)),
+      status: normalizedStatus,
+      image_url: item.imageUrl || null,
+    };
+
+    let savedRow: InventoryItemRow | null = null;
+    let dbError: { message?: string; code?: string } | null = null;
+
+    if (isUuid(item.dbId)) {
+      const { data, error } = await supabase
+        .from("inventory_items")
+        .update(payload)
+        .eq("id", item.dbId)
+        .eq("owner_id", storeOwnerId)
+        .select("*")
+        .maybeSingle();
+      savedRow = (data as InventoryItemRow | null) || null;
+      dbError = error;
+
+      // Fallback to upsert by (owner_id, sku_code) only if row UUID was not matched
+      if (!savedRow && !dbError) {
+        const fallback = await supabase
+          .from("inventory_items")
+          .upsert(payload, { onConflict: "owner_id,sku_code" })
+          .select("*")
+          .single();
+        savedRow = (fallback.data as InventoryItemRow | null) || null;
+        dbError = fallback.error;
+      }
+    } else {
+      const { data, error } = await supabase
+        .from("inventory_items")
+        .upsert(payload, { onConflict: "owner_id,sku_code" })
+        .select("*")
+        .single();
+      savedRow = (data as InventoryItemRow | null) || null;
+      dbError = error;
+    }
+
+    if (dbError || !savedRow) {
+      logError("SupabaseInventory", "Failed to save inventory item.", dbError);
+      const rawMsg = dbError?.message || "";
+      const friendly = /row-level security|permission denied|42501/i.test(rawMsg)
+        ? "Permission denied saving product to Supabase (RLS policy check failed). Verify your owner account permissions."
+        : rawMsg || "Failed to save product to Supabase database. Please try again.";
+      return { success: false, error: friendly };
+    }
+
+    const mappedItem = mapInventoryRowToDomain(savedRow, new Map());
+
+    let movementDbId: string | undefined;
+    if (params.movement) {
+      const { data: movRow, error: movErr } = await supabase
+        .from("inventory_movements")
+        .upsert(
+          {
+            owner_id: storeOwnerId,
+            inventory_item_id: savedRow.id,
+            related_order_id: null,
+            movement_code: params.movement.movementCode,
+            item_name: mappedItem.itemName,
+            movement_type: params.movement.movementType,
+            qty_change: params.movement.qtyChange,
+            previous_qty: Math.max(0, params.movement.previousQty),
+            new_qty: Math.max(0, params.movement.newQty),
+            reference_code: params.movement.referenceCode || savedRow.sku_code,
+            reason: params.movement.reason || "",
+            actor_name: params.movement.actorName || "JM Maker Owner/Manager",
+          },
+          { onConflict: "owner_id,movement_code", ignoreDuplicates: true }
+        )
+        .select("id")
+        .maybeSingle();
+      if (movErr) {
+        logWarn("SupabaseInventory", "Saved product, but movement log sync warned.", movErr);
+      } else if (movRow?.id) {
+        movementDbId = movRow.id;
+      }
+    }
+
+    let auditDbId: string | undefined;
+    if (params.audit) {
+      const { data: audRow, error: audErr } = await supabase
+        .from("audit_logs")
+        .insert({
+          owner_id: storeOwnerId,
+          related_order_id: null,
+          staff_member_id: null,
+          related_task_id: null,
+          actor_name: params.audit.actorName || "JM Maker Owner/Manager",
+          actor_role: "owner_manager",
+          action_type: "inventory_update",
+          module: "Inventory",
+          record_affected: params.audit.recordAffected,
+          previous_value: params.audit.previousValue,
+          updated_value: params.audit.updatedValue,
+          action: params.audit.action,
+        })
+        .select("id")
+        .maybeSingle();
+      if (audErr) {
+        logWarn("SupabaseInventory", "Saved product, but audit log insert warned.", audErr);
+      } else if (audRow?.id) {
+        auditDbId = audRow.id;
+      }
+    }
+
+    return {
+      success: true,
+      data: {
+        id: savedRow.id,
+        skuCode: savedRow.sku_code,
+        item: mappedItem,
+        movementDbId,
+        auditDbId,
+      },
+    };
+  } finally {
+    activeLocalSyncCount = Math.max(0, activeLocalSyncCount - 1);
+    lastLocalSyncCompletedAt = Date.now();
+  }
+}
+
+/**
+ * Directly deletes a Finished Goods product from Supabase PostgreSQL and
+ * awaits confirmation before removing it from the UI.
+ */
+export async function deleteInventoryItemInSupabase(params: {
+  personalOwnerId: string;
+  item: InventoryItem;
+  actorName?: string;
+}): Promise<ServiceResult<{ auditDbId?: string }>> {
+  if (!supabase || !params.personalOwnerId) {
+    return {
+      success: false,
+      error: "Supabase database is not configured or your session is missing.",
+    };
+  }
+
+  const { data: sessData } = await supabase.auth.getSession();
+  if (!sessData.session?.user) {
+    return {
+      success: false,
+      error: "Your owner session has expired. Please sign in again to delete products.",
+    };
+  }
+
+  activeLocalSyncCount += 1;
+  try {
+    const storeOwnerId = await resolveStoreWorkspaceOwnerId(
+      params.personalOwnerId
+    );
+    const query = supabase
+      .from("inventory_items")
+      .delete()
+      .eq("owner_id", storeOwnerId);
+
+    const { error } = isUuid(params.item.dbId)
+      ? await query.eq("id", params.item.dbId)
+      : await query.eq("sku_code", params.item.id);
+
+    if (error) {
+      logError("SupabaseInventory", "Failed deleting inventory item.", error);
+      return {
+        success: false,
+        error: error.message || "Unable to delete product from database.",
+      };
+    }
+
+    const { data: audRow } = await supabase
+      .from("audit_logs")
+      .insert({
+        owner_id: storeOwnerId,
+        related_order_id: null,
+        staff_member_id: null,
+        related_task_id: null,
+        actor_name: params.actorName || "JM Maker Owner/Manager",
+        actor_role: "owner_manager",
+        action_type: "inventory_update",
+        module: "Inventory",
+        record_affected: params.item.itemName,
+        previous_value: `${params.item.qty} pcs`,
+        updated_value: "Removed",
+        action: `Deleted finished product ${params.item.itemName}.`,
+      })
+      .select("id")
+      .maybeSingle();
+
+    return { success: true, data: { auditDbId: audRow?.id } };
+  } finally {
+    activeLocalSyncCount = Math.max(0, activeLocalSyncCount - 1);
+    lastLocalSyncCompletedAt = Date.now();
+  }
+}
+
+/**
+ * Directly retrieves Finished Goods & Completed Custom inventory items from
+ * Supabase PostgreSQL for the shared store workspace.
+ */
+export async function fetchInventoryItemsFromSupabase(
+  personalOwnerId: string
+): Promise<ServiceResult<InventoryItem[]>> {
+  if (!supabase || !personalOwnerId) {
+    return {
+      success: false,
+      error: "Supabase database is not configured or session is missing.",
+    };
+  }
+
+  const storeOwnerId = await resolveStoreWorkspaceOwnerId(personalOwnerId);
+  const [invRes, ordRes] = await Promise.all([
+    supabase
+      .from("inventory_items")
+      .select("*")
+      .eq("owner_id", storeOwnerId)
+      .order("created_at", { ascending: false }),
+    supabase
+      .from("custom_orders")
+      .select("id, order_code")
+      .eq("owner_id", storeOwnerId),
+  ]);
+
+  if (invRes.error) {
+    logError("SupabaseInventory", "Failed retrieving inventory items.", invRes.error);
+    return {
+      success: false,
+      error: invRes.error.message || "Unable to retrieve Finished Goods from database.",
+    };
+  }
+
+  const orderUuidToCode = new Map<string, string>();
+  for (const row of (ordRes.data || []) as Array<{ id: string; order_code: string }>) {
+    orderUuidToCode.set(row.id, row.order_code);
+  }
+
+  const items = ((invRes.data || []) as InventoryItemRow[]).map((row) =>
+    mapInventoryRowToDomain(row, orderUuidToCode)
+  );
+  return { success: true, data: items };
+}
+
 /** Updates owner profile preferences (avatar config, theme, backup time) in Supabase. */
 export async function updateOwnerProfileInSupabase(
   ownerId: string,
@@ -1597,6 +1967,7 @@ export async function approvePaymentProofInSupabase(
     newAmountPaid?: number;
     remainingBalance?: number;
     paymentStatus?: string;
+    linkStatus?: string;
     logNo?: string;
     orNumber?: string;
   }>
@@ -1604,50 +1975,58 @@ export async function approvePaymentProofInSupabase(
   if (!supabase) {
     return { success: false, error: "Supabase client is not configured." };
   }
-  const { data, error } = await supabase.rpc("approve_payment_proof", {
-    p_submission_id: submissionId,
-  });
-  if (error || !data || typeof data !== "object") {
-    logError("OwnerRPC", "Failed approving payment proof.", error);
-    return { success: false, error: error?.message || "Approval failed." };
+  activeLocalSyncCount += 1;
+  try {
+    const { data, error } = await supabase.rpc("approve_payment_proof", {
+      p_submission_id: submissionId,
+    });
+    if (error || !data || typeof data !== "object") {
+      logError("OwnerRPC", "Failed approving payment proof.", error);
+      return { success: false, error: error?.message || "Approval failed." };
+    }
+    const res = data as unknown as {
+      success: boolean;
+      submissionId?: string;
+      submissionCode?: string;
+      orderId?: string;
+      orderCode?: string;
+      amount?: number;
+      newAmountPaid?: number;
+      remainingBalance?: number;
+      paymentStatus?: string;
+      linkStatus?: string;
+      logNo?: string;
+      orNumber?: string;
+      error?: string;
+    };
+    return res.success && res.submissionId && res.submissionCode
+      ? {
+          success: true,
+          data: {
+            submissionId: res.submissionId,
+            submissionCode: res.submissionCode,
+            orderId: res.orderId,
+            orderCode: res.orderCode,
+            amount: Number(res.amount) || 0,
+            newAmountPaid:
+              typeof res.newAmountPaid === "number"
+                ? res.newAmountPaid
+                : undefined,
+            remainingBalance:
+              typeof res.remainingBalance === "number"
+                ? res.remainingBalance
+                : undefined,
+            paymentStatus: res.paymentStatus,
+            linkStatus: res.linkStatus,
+            logNo: res.logNo,
+            orNumber: res.orNumber,
+          },
+        }
+      : { success: false, error: res.error || "Unable to approve payment proof." };
+  } finally {
+    activeLocalSyncCount = Math.max(0, activeLocalSyncCount - 1);
+    lastLocalSyncCompletedAt = Date.now();
   }
-  const res = data as unknown as {
-    success: boolean;
-    submissionId?: string;
-    submissionCode?: string;
-    orderId?: string;
-    orderCode?: string;
-    amount?: number;
-    newAmountPaid?: number;
-    remainingBalance?: number;
-    paymentStatus?: string;
-    logNo?: string;
-    orNumber?: string;
-    error?: string;
-  };
-  return res.success && res.submissionId && res.submissionCode
-    ? {
-        success: true,
-        data: {
-          submissionId: res.submissionId,
-          submissionCode: res.submissionCode,
-          orderId: res.orderId,
-          orderCode: res.orderCode,
-          amount: Number(res.amount) || 0,
-          newAmountPaid:
-            typeof res.newAmountPaid === "number"
-              ? res.newAmountPaid
-              : undefined,
-          remainingBalance:
-            typeof res.remainingBalance === "number"
-              ? res.remainingBalance
-              : undefined,
-          paymentStatus: res.paymentStatus,
-          logNo: res.logNo,
-          orNumber: res.orNumber,
-        },
-      }
-    : { success: false, error: res.error || "Unable to approve payment proof." };
 }
 
 export async function recordOrderPaymentInSupabase(params: {
@@ -1744,6 +2123,128 @@ export async function rejectPaymentProofInSupabase(
         },
       }
     : { success: false, error: res.error || "Unable to reject payment proof." };
+}
+
+/**
+ * Owner-only EXPLICIT revocation of an already-confirmed payment proof.
+ * Atomically reverses order amount_paid, removes the corresponding verified
+ * sales_transactions row, marks the proof Rejected with owner revocation reason,
+ * and marks the associated payment link Revoked.
+ */
+export async function revokePaymentConfirmationInSupabase(
+  submissionId: string,
+  reason: string
+): Promise<
+  ServiceResult<{
+    submissionId: string;
+    submissionCode: string;
+    orderId?: string;
+    orderCode?: string;
+    newAmountPaid?: number;
+    remainingBalance?: number;
+    paymentStatus?: string;
+    removedLogNo?: string;
+  }>
+> {
+  if (!supabase) {
+    return { success: false, error: "Supabase client is not configured." };
+  }
+  activeLocalSyncCount += 1;
+  try {
+    const { data, error } = await supabase.rpc(
+      "revoke_payment_proof_confirmation",
+      {
+        p_submission_id: submissionId,
+        p_reason: reason,
+      }
+    );
+    if (error || !data || typeof data !== "object") {
+      logError("OwnerRPC", "Failed revoking payment confirmation.", error);
+      return {
+        success: false,
+        error: error?.message || "Unable to revoke payment confirmation.",
+      };
+    }
+    const res = data as unknown as {
+      success: boolean;
+      submissionId?: string;
+      submissionCode?: string;
+      orderId?: string;
+      orderCode?: string;
+      newAmountPaid?: number;
+      remainingBalance?: number;
+      paymentStatus?: string;
+      removedLogNo?: string;
+      error?: string;
+    };
+    return res.success && res.submissionId && res.submissionCode
+      ? {
+          success: true,
+          data: {
+            submissionId: res.submissionId,
+            submissionCode: res.submissionCode,
+            orderId: res.orderId,
+            orderCode: res.orderCode,
+            newAmountPaid:
+              typeof res.newAmountPaid === "number"
+                ? res.newAmountPaid
+                : undefined,
+            remainingBalance:
+              typeof res.remainingBalance === "number"
+                ? res.remainingBalance
+                : undefined,
+            paymentStatus: res.paymentStatus,
+            removedLogNo: res.removedLogNo,
+          },
+        }
+      : {
+          success: false,
+          error: res.error || "Unable to revoke payment confirmation.",
+        };
+  } finally {
+    activeLocalSyncCount = Math.max(0, activeLocalSyncCount - 1);
+    lastLocalSyncCompletedAt = Date.now();
+  }
+}
+
+/**
+ * Owner-only EXPLICIT revocation of an unverified payment link.
+ * Refuses to revoke already-verified links.
+ */
+export async function revokePaymentVerificationLinkInSupabase(
+  linkId: string
+): Promise<ServiceResult<{ linkId: string }>> {
+  if (!supabase) {
+    return { success: false, error: "Supabase client is not configured." };
+  }
+  activeLocalSyncCount += 1;
+  try {
+    const { data, error } = await supabase.rpc(
+      "revoke_payment_verification_link",
+      { p_link_id: linkId }
+    );
+    if (error || !data || typeof data !== "object") {
+      logError("OwnerRPC", "Failed revoking payment link.", error);
+      return {
+        success: false,
+        error: error?.message || "Unable to revoke payment verification link.",
+      };
+    }
+    const res = data as unknown as {
+      success: boolean;
+      linkId?: string;
+      error?: string;
+    };
+    return res.success
+      ? { success: true, data: { linkId: res.linkId || linkId } }
+      : {
+          success: false,
+          error: res.error || "Unable to revoke payment verification link.",
+        };
+  } finally {
+    activeLocalSyncCount = Math.max(0, activeLocalSyncCount - 1);
+    lastLocalSyncCompletedAt = Date.now();
+  }
 }
 
 export async function recordWalkInStockSaleInSupabase(params: {

@@ -117,6 +117,14 @@ export function validateTokenizedPaymentSubmission(
     };
   }
 
+  if (link.status === "Verified") {
+    return {
+      valid: false,
+      error:
+        "This payment has already been verified and marked PAID by JM Maker.",
+    };
+  }
+
   if (link.status === "Expired" || isPaymentLinkExpired(link)) {
     return {
       valid: false,

@@ -289,6 +289,7 @@ export type PaymentProofStatus =
 export type PaymentLinkStatus =
   | "Active"
   | "Submitted"
+  | "Verified"
   | "Revoked"
   | "Expired";
 

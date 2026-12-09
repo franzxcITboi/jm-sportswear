@@ -2072,6 +2072,175 @@ body,
   color: var(--text-secondary);
 }
 
+/* ================= MULTI-SELECT DROPDOWN COMBOBOX (SIZE SPECIFICATIONS) ================= */
+.ms-combobox-field {
+  position: relative;
+  margin-bottom: 14px;
+}
+
+.ms-combobox-control {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 42px;
+  padding: 5px 8px 5px 10px;
+  border-radius: var(--radius-sm);
+  border: 1.5px solid var(--border-strong);
+  background: var(--bg-card);
+  cursor: text;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.ms-combobox-control.is-valid-picker {
+  border-color: #16a34a;
+  box-shadow: 0 0 0 2px rgba(22, 163, 74, 0.12);
+}
+
+.ms-combobox-control.is-open,
+.ms-combobox-control:focus-within {
+  border-color: var(--brand-red);
+  box-shadow: 0 0 0 3px rgba(198, 40, 40, 0.12);
+}
+
+.ms-combobox-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+}
+
+.ms-combobox-input {
+  flex: 1 1 95px;
+  min-width: 80px !important;
+  min-height: 28px !important;
+  height: 28px;
+  padding: 2px 4px !important;
+  border: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  font-size: 0.82rem !important;
+  color: var(--text-primary) !important;
+  outline: none !important;
+}
+
+.ms-combobox-caret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.14s ease, transform 0.16s ease, color 0.14s ease;
+}
+
+.ms-combobox-caret:hover {
+  background: var(--border-color);
+  color: var(--text-primary);
+}
+
+.ms-combobox-control.is-open .ms-combobox-caret svg {
+  transform: rotate(180deg);
+}
+
+.ms-combobox-menu {
+  margin-top: 5px;
+  width: 100%;
+  max-height: 215px;
+  overflow-y: auto;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  padding: 5px;
+  box-shadow: 0 12px 26px rgba(15, 23, 42, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  z-index: 25;
+}
+
+.ms-combobox-menu[hidden] {
+  display: none !important;
+}
+
+.ms-combo-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.ms-combo-option:hover {
+  background: var(--bg-subtle);
+}
+
+.ms-combo-option.is-selected {
+  background: var(--green-bg);
+  color: var(--green-text);
+}
+
+.ms-combo-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1.5px solid var(--border-strong);
+  font-size: 0.72rem;
+  font-weight: 800;
+  flex-shrink: 0;
+  background: var(--bg-card);
+}
+
+.ms-combo-option.is-selected .ms-combo-check {
+  background: #16a34a;
+  border-color: #16a34a;
+  color: #ffffff;
+}
+
+.ms-combo-add-custom {
+  color: var(--brand-red);
+  background: var(--brand-red-soft);
+  border: 1px dashed var(--brand-red-border);
+}
+
+.ms-combo-add-custom:hover {
+  background: var(--brand-red);
+  color: #ffffff;
+}
+
+.ms-combo-add-plus {
+  font-size: 0.95rem;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.ms-combo-empty {
+  padding: 8px 10px;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  text-align: center;
+}
+
 /* ================= JERSEY ICON BADGES & MINI THUMBNAILS ================= */
 .icon-badge {
   display: inline-flex;

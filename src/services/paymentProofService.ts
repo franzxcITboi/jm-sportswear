@@ -298,7 +298,7 @@ export function verifyPaymentProofSubmission(
   } else {
     submission.rejectionReason = undefined;
     if (associatedLink) {
-      associatedLink.status = "Submitted";
+      associatedLink.status = "Verified";
     }
 
     const linkedOrder = state.orders.find((o) => o.id === submission.orderId);
@@ -351,11 +351,12 @@ export function verifyPaymentProofSubmission(
           ? "Downpayment"
           : "Partial Payment";
 
-      // Immediately revoke or adjust any remaining active links for this order
+      // Synchronize remaining active links for this order without auto-revoking:
+      // Payment links must ONLY be marked "Revoked" on explicit owner revocation.
       (state.paymentVerificationLinks || []).forEach((lnk) => {
         if (lnk.orderId === linkedOrder.id && lnk.status === "Active") {
           if (balanceRemaining <= 0) {
-            lnk.status = "Revoked";
+            lnk.status = "Verified";
           } else {
             lnk.expectedAmount = balanceRemaining;
           }
@@ -410,6 +411,135 @@ export function verifyPaymentProofSubmission(
       )}, Ref: ${submission.referenceNumber}) for ${submission.orderLabel}.`
     );
   }
+
+  saveSystemState(state);
+  return { success: true, data: submission };
+}
+
+export interface RevokedProofRpcMeta {
+  newAmountPaid?: number;
+  remainingBalance?: number;
+  removedLogNo?: string;
+}
+
+/**
+ * Owner/Manager-only EXPLICIT revocation of an already-confirmed payment proof.
+ * Never triggered automatically by page refreshes or unrelated updates.
+ * Reverses the credited amount on the linked order, removes the matching verified
+ * sales log entry, marks the submission as revoked/rejected with reason, and marks
+ * the associated payment link as Revoked.
+ */
+export function revokeApprovedPaymentProof(
+  state: SystemState,
+  ownerSession: OwnerSession | null,
+  submissionId: string,
+  revocationReason: string,
+  rpcMeta?: RevokedProofRpcMeta
+): ServiceResult<PaymentProofSubmission> {
+  const authCheck = assertAdminVerificationAccess(ownerSession);
+  if (!authCheck.valid) {
+    return { success: false, error: authCheck.error };
+  }
+
+  const cleanedReason = (revocationReason || "").trim();
+  if (cleanedReason.length < 5) {
+    return {
+      success: false,
+      error: "Please provide a clear revocation reason (at least 5 characters).",
+    };
+  }
+
+  const submission = (state.paymentProofSubmissions || []).find(
+    (s) => s.id === submissionId
+  );
+  if (!submission) {
+    return { success: false, error: "Payment submission record not found." };
+  }
+  if (submission.status !== "Approved") {
+    return {
+      success: false,
+      error: "Only confirmed/verified payment proofs can be revoked.",
+    };
+  }
+
+  const nowStamp = new Date().toLocaleString("en-US", {
+    month: "short",
+    day: "2-digit",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  const actorName = ownerSession?.ownerName || "JM Maker Owner/Manager";
+
+  submission.status = "Rejected";
+  submission.rejectionReason = `Revoked by Owner: ${cleanedReason}`;
+  submission.verifiedAt = nowStamp;
+  submission.verifiedBy = actorName;
+
+  const associatedLink = (state.paymentVerificationLinks || []).find(
+    (l) => l.token === submission.linkToken
+  );
+  if (associatedLink) {
+    associatedLink.status = "Revoked";
+  }
+
+  const linkedOrder = state.orders.find((o) => o.id === submission.orderId);
+  if (linkedOrder) {
+    const prevPaid = roundCurrency(linkedOrder.amountPaid);
+    const nextPaid =
+      typeof rpcMeta?.newAmountPaid === "number"
+        ? roundCurrency(Math.max(0, rpcMeta.newAmountPaid))
+        : roundCurrency(Math.max(0, prevPaid - roundCurrency(submission.amount)));
+    linkedOrder.amountPaid = nextPaid;
+    syncOrderFinancialState(linkedOrder);
+  }
+
+  const normRef = normalizeReferenceNumber(submission.referenceNumber || "");
+  state.salesLogbook = (state.salesLogbook || []).filter((entry) => {
+    if (rpcMeta?.removedLogNo && entry.logNo === rpcMeta.removedLogNo) {
+      return false;
+    }
+    if (entry.remarks.includes(submission.submissionCode)) {
+      return false;
+    }
+    if (
+      normRef.length >= 4 &&
+      entry.orderId.replace(/^#/, "") === submission.orderId &&
+      normalizeReferenceNumber(entry.referenceNumber || "") === normRef &&
+      roundCurrency(entry.amountPaid) === roundCurrency(submission.amount)
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  pushNotification(state, {
+    title: `Payment Confirmation Revoked — ${submission.submissionCode}`,
+    message: `Owner revoked verified payment (${formatPeso(
+      submission.amount,
+      true
+    )}) for ${submission.orderLabel}. Reason: ${cleanedReason}`,
+    category: "Orders & Payments",
+    severity: "warning",
+    targetPage: "payment-proofs",
+    linkedOrderId: submission.orderId,
+  });
+
+  appendAuditLog(
+    state,
+    "Payment Verification",
+    `Revoked payment confirmation ${submission.submissionCode} (${formatPeso(
+      submission.amount,
+      true
+    )}) for ${submission.orderLabel}. Reason: ${cleanedReason}`,
+    {
+      actionType: "payment",
+      relatedOrderId: submission.orderId,
+      recordAffected: submission.submissionCode,
+      previousValue: "PAID / VERIFIED",
+      updatedValue: "Revoked",
+    }
+  );
 
   saveSystemState(state);
   return { success: true, data: submission };

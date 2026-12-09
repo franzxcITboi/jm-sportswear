@@ -781,20 +781,198 @@ body {
 }
 
 @media (max-width: 768px) {
+  body {
+    padding: 0.75rem;
+    align-items: flex-start;
+  }
+
   .login-container {
     flex-direction: column-reverse;
     max-width: 440px;
+    min-height: auto;
+    margin: auto 0;
   }
 
   .showcase-panel {
-    min-height: 240px;
-    padding: 0;
+    flex: none;
+    width: 100%;
+    min-height: 0;
+    padding: 0.7rem 0.9rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
     border-left: none;
     border-bottom: 1px solid #e5e7eb;
   }
 
+  .showcase-img {
+    width: auto;
+    max-width: 100%;
+    height: 152px;
+    aspect-ratio: 3 / 4;
+    object-fit: contain;
+    object-position: center;
+    border-radius: 10px;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  }
+
   .login-card {
-    padding: 1.65rem 1.35rem 1.45rem;
+    min-width: 0;
+    width: 100%;
+    padding: 1.15rem 1.15rem 1rem;
+  }
+
+  .logo-box {
+    margin-bottom: 0.9rem;
+  }
+
+  #brandLogo {
+    width: 72px;
+    height: 72px;
+    margin: 0 auto 0.45rem;
+    border-width: 2.5px;
+    box-shadow:
+      0 0 0 3.5px rgba(198, 40, 40, 0.1),
+      0 6px 14px -4px rgba(17, 24, 39, 0.16);
+  }
+
+  .logo-box h2 {
+    font-size: 1.6rem;
+    line-height: 1.05;
+  }
+
+  .logo-box .verse {
+    margin-top: 0.25rem;
+    font-size: 0.7rem;
+    padding: 0.12rem 0.55rem;
+  }
+
+  .logo-box .motto {
+    margin-top: 0.22rem;
+    font-size: 0.76rem;
+  }
+
+  .logo-box .founded-date {
+    margin-top: 0.14rem;
+    font-size: 0.66rem;
+  }
+
+  #otpLoginForm,
+  #loginForm {
+    gap: 0.65rem;
+  }
+
+  .status-banner {
+    margin-bottom: 0.7rem;
+    padding: 0.6rem 0.8rem;
+  }
+
+  .card-footer {
+    margin-top: 0.9rem;
+    padding-top: 0.75rem;
+    gap: 0.35rem;
+  }
+}
+
+@media (max-width: 480px) {
+  body {
+    padding: 0.55rem;
+  }
+
+  .showcase-panel {
+    padding: 0.55rem 0.75rem;
+  }
+
+  .showcase-img {
+    height: 126px;
+  }
+
+  .login-card {
+    padding: 0.95rem 0.95rem 0.9rem;
+  }
+
+  .logo-box {
+    margin-bottom: 0.75rem;
+  }
+
+  #brandLogo {
+    width: 60px;
+    height: 60px;
+    margin-bottom: 0.35rem;
+  }
+
+  .logo-box h2 {
+    font-size: 1.42rem;
+  }
+
+  .input-group input {
+    padding: 0.68rem 0.85rem;
+    font-size: 0.92rem;
+  }
+
+  .secondary-action-btn {
+    padding: 0.64rem 0.85rem;
+    font-size: 0.84rem;
+  }
+
+  .login-btn {
+    padding: 0.76rem 1rem;
+    font-size: 0.96rem;
+  }
+}
+
+/* Mobile landscape orientation: keep side-by-side compact layout */
+@media (max-height: 540px) and (max-width: 920px) and (orientation: landscape) {
+  body {
+    padding: 0.5rem;
+    align-items: flex-start;
+  }
+
+  .login-container {
+    flex-direction: row;
+    max-width: 780px;
+    min-height: auto;
+  }
+
+  .showcase-panel {
+    flex: 0.75;
+    width: auto;
+    padding: 0.65rem;
+    border-bottom: none;
+    border-left: 1px solid #e5e7eb;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .showcase-img {
+    height: auto;
+    max-height: 280px;
+    width: 100%;
+    max-width: 210px;
+    aspect-ratio: 3 / 4;
+    object-fit: contain;
+    border-radius: 10px;
+  }
+
+  .login-card {
+    flex: 1.25;
+    min-width: 0;
+    padding: 0.95rem 1.15rem;
+  }
+
+  #brandLogo {
+    width: 54px;
+    height: 54px;
+    margin-bottom: 0.3rem;
+  }
+
+  .logo-box {
+    margin-bottom: 0.6rem;
+  }
+
+  .logo-box h2 {
+    font-size: 1.35rem;
   }
 }
 

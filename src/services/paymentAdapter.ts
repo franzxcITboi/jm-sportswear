@@ -24,9 +24,11 @@ import {
 } from "./paymentLinkService";
 import type {
   ApprovedProofRpcMeta,
+  RevokedProofRpcMeta,
   ServiceResult,
 } from "./paymentProofService";
 import {
+  revokeApprovedPaymentProof,
   saveStorePaymentLinkSetting,
   submitTokenizedPaymentProof,
   verifyPaymentProofSubmission,
@@ -37,6 +39,8 @@ import {
   approvePaymentProofInSupabase,
   rejectPaymentProofInSupabase,
   resolveVerificationLinkFromSupabase,
+  revokePaymentConfirmationInSupabase,
+  revokePaymentVerificationLinkInSupabase,
   submitTokenizedProofToSupabase,
 } from "./supabaseRepository";
 
@@ -52,6 +56,17 @@ export interface IPaymentDataAdapter {
     ownerSession: OwnerSession | null,
     linkId: string
   ): ServiceResult<PaymentVerificationLink>;
+  revokeVerificationLinkAsync(
+    state: SystemState,
+    ownerSession: OwnerSession | null,
+    linkId: string
+  ): Promise<ServiceResult<PaymentVerificationLink>>;
+  revokeConfirmationAsync(
+    state: SystemState,
+    ownerSession: OwnerSession | null,
+    submissionId: string,
+    reason: string
+  ): Promise<ServiceResult<PaymentProofSubmission>>;
   resolveVerificationLink(token: string | null): ResolvedVerificationLink;
   resolveVerificationLinkAsync(
     token: string | null
@@ -97,6 +112,50 @@ export const paymentAdapter: IPaymentDataAdapter = {
 
   revokeVerificationLink(state, ownerSession, linkId) {
     return revokePaymentVerificationLink(state, ownerSession, linkId);
+  },
+
+  async revokeVerificationLinkAsync(state, ownerSession, linkId) {
+    if (isSupabaseConfigured() && isUuid(linkId)) {
+      const rpcRes = await revokePaymentVerificationLinkInSupabase(linkId);
+      if (!rpcRes.success) {
+        return {
+          success: false,
+          error:
+            rpcRes.error || "Unable to revoke payment verification link in database.",
+        };
+      }
+    }
+    return revokePaymentVerificationLink(state, ownerSession, linkId);
+  },
+
+  async revokeConfirmationAsync(state, ownerSession, submissionId, reason) {
+    let rpcMeta: RevokedProofRpcMeta | undefined;
+    if (isSupabaseConfigured() && isUuid(submissionId)) {
+      const rpcRes = await revokePaymentConfirmationInSupabase(
+        submissionId,
+        reason
+      );
+      if (!rpcRes.success) {
+        return {
+          success: false,
+          error:
+            rpcRes.error ||
+            "Unable to revoke confirmed payment in database.",
+        };
+      }
+      rpcMeta = {
+        newAmountPaid: rpcRes.data?.newAmountPaid,
+        remainingBalance: rpcRes.data?.remainingBalance,
+        removedLogNo: rpcRes.data?.removedLogNo,
+      };
+    }
+    return revokeApprovedPaymentProof(
+      state,
+      ownerSession,
+      submissionId,
+      reason,
+      rpcMeta
+    );
   },
 
   resolveVerificationLink(token) {

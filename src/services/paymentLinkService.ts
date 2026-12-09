@@ -180,6 +180,17 @@ export function revokePaymentVerificationLink(
     return { success: false, error: "Verification link not found." };
   }
 
+  const hasApprovedProof = (state.paymentProofSubmissions || []).some(
+    (sub) => sub.linkToken === link.token && sub.status === "Approved"
+  );
+  if (link.status === "Verified" || hasApprovedProof) {
+    return {
+      success: false,
+      error:
+        "Cannot revoke a verified payment link directly. Use the explicit Revoke Confirmation action on the verified payment proof instead.",
+    };
+  }
+
   link.status = "Revoked";
   appendAuditLog(
     state,
@@ -228,6 +239,22 @@ export function resolvePaymentVerificationLink(
     };
   }
 
+  const latestSubmission = (state.paymentProofSubmissions || []).find(
+    (sub) => sub.linkToken === link.token
+  );
+
+  // Confirmed / verified payments stay permanently valid & visible even after expiry timestamp passes
+  if (link.status === "Verified" || latestSubmission?.status === "Approved") {
+    return {
+      valid: true,
+      link,
+      latestSubmission,
+      storePaymentLink: state.storePaymentLink || "",
+      storePaymentLinkLabel:
+        state.storePaymentLinkLabel || "Official JM Maker Customer Payment Link",
+    };
+  }
+
   if (link.status === "Expired" || isPaymentLinkExpired(link)) {
     return {
       valid: false,
@@ -237,10 +264,6 @@ export function resolvePaymentVerificationLink(
       link,
     };
   }
-
-  const latestSubmission = (state.paymentProofSubmissions || []).find(
-    (sub) => sub.linkToken === link.token
-  );
 
   return {
     valid: true,

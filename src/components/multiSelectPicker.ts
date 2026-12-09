@@ -7,6 +7,17 @@
 
 import { escapeHtml } from "../utils/dom";
 
+export const PREDEFINED_PRODUCT_SIZES: readonly string[] = [
+  "XS",
+  "S",
+  "M",
+  "L",
+  "XL",
+  "XXL",
+  "XXXL",
+  "XXXXL",
+];
+
 export const PREDEFINED_JERSEY_COLORS: readonly string[] = [
   "Red",
   "Black",
@@ -67,6 +78,7 @@ const COLOR_SWATCH_MAP: Record<string, string> = {
 const PLACEHOLDER_DEFAULTS = new Set([
   "standard",
   "standard colorway",
+  "assorted",
   "none",
   "n/a",
 ]);
@@ -258,7 +270,11 @@ export function renderMultiSelectPickerHtml(
                 id="${escapeHtml(opts.customInputId)}"
                 class="ms-custom-input"
                 data-ms-custom-input="${escapeHtml(opts.pickerKey)}"
-                placeholder="${escapeHtml(opts.customPlaceholder)}"
+                ${
+                  opts.customPlaceholder
+                    ? `placeholder="${escapeHtml(opts.customPlaceholder)}"`
+                    : ""
+                }
               />
               <button
                 type="button"
@@ -267,6 +283,179 @@ export function renderMultiSelectPickerHtml(
               >+ Add</button>
             </div>`
       }
+    </div>
+  `;
+}
+
+export interface MultiSelectComboboxRenderOptions {
+  comboboxKey: string;
+  label: string;
+  predefinedOptions: readonly string[];
+  selectedValues: string[];
+  inputId: string;
+  queryText?: string;
+  isOpen?: boolean;
+  disabled?: boolean;
+  placeholder?: string;
+}
+
+/**
+ * Renders an accessible, responsive multi-select dropdown/combobox with
+ * removable selected tags, predefined options, and inline custom option entry.
+ */
+export function renderMultiSelectComboboxHtml(
+  opts: MultiSelectComboboxRenderOptions
+): string {
+  const query = (opts.queryText || "").trim();
+  const queryLower = query.toLowerCase();
+  const isOpen = Boolean(opts.isOpen) && !opts.disabled;
+  const selectedKeys = new Set(
+    opts.selectedValues.map((v) => v.trim().toLowerCase())
+  );
+  const predefinedKeys = new Set(
+    opts.predefinedOptions.map((o) => o.toLowerCase())
+  );
+  const hasSelection = opts.selectedValues.length > 0;
+
+  const filteredOptions = queryLower
+    ? opts.predefinedOptions.filter((o) =>
+        o.toLowerCase().includes(queryLower)
+      )
+    : opts.predefinedOptions;
+
+  const canAddCustom =
+    query.length > 0 &&
+    !selectedKeys.has(queryLower) &&
+    !opts.predefinedOptions.some((o) => o.toLowerCase() === queryLower);
+
+  const tagsHtml = opts.selectedValues
+    .map((val) => {
+      const isCustom = !predefinedKeys.has(val.trim().toLowerCase());
+      return `<span class="ms-selected-pill ${isCustom ? "is-custom" : ""}">
+        <span>${escapeHtml(val)}</span>
+        ${
+          opts.disabled
+            ? ""
+            : `<button type="button" class="ms-pill-remove" data-ms-combo-remove="${escapeHtml(
+                opts.comboboxKey
+              )}" data-ms-value="${escapeHtml(
+                val
+              )}" aria-label="Remove ${escapeHtml(val)}">&times;</button>`
+        }
+      </span>`;
+    })
+    .join("");
+
+  const optionsHtml = filteredOptions
+    .map((option) => {
+      const isSelected = selectedKeys.has(option.toLowerCase());
+      return `<button
+        type="button"
+        role="option"
+        aria-selected="${isSelected ? "true" : "false"}"
+        class="ms-combo-option ${isSelected ? "is-selected" : ""}"
+        data-ms-combo-option="${escapeHtml(opts.comboboxKey)}"
+        data-ms-value="${escapeHtml(option)}"
+      >
+        <span class="ms-combo-check" aria-hidden="true">${
+          isSelected ? "&#10003;" : ""
+        }</span>
+        <span>${escapeHtml(option)}</span>
+      </button>`;
+    })
+    .join("");
+
+  const customAddOptionHtml = canAddCustom
+    ? `<button
+        type="button"
+        class="ms-combo-option ms-combo-add-custom"
+        data-ms-combo-add-custom="${escapeHtml(opts.comboboxKey)}"
+        data-ms-value="${escapeHtml(query)}"
+      >
+        <span class="ms-combo-add-plus" aria-hidden="true">+</span>
+        <span>Add custom size &ldquo;${escapeHtml(query)}&rdquo;</span>
+      </button>`
+    : "";
+
+  const emptyMenuHtml =
+    !optionsHtml && !customAddOptionHtml
+      ? `<div class="ms-combo-empty">${
+          query && selectedKeys.has(queryLower)
+            ? `Size &ldquo;${escapeHtml(query)}&rdquo; is already selected.`
+            : "Type a custom size and press Enter to add."
+        }</div>`
+      : "";
+
+  return `
+    <div class="field ms-combobox-field" data-ms-combobox="${escapeHtml(
+      opts.comboboxKey
+    )}">
+      <div class="ms-picker-head">
+        <label class="ms-picker-label" for="${escapeHtml(
+          opts.inputId
+        )}">${escapeHtml(opts.label)}</label>
+        ${
+          hasSelection
+            ? `<span class="ms-valid-count">&#10003; ${opts.selectedValues.length} selected</span>`
+            : `<span class="ms-optional-tag">Multi-select</span>`
+        }
+      </div>
+      <div
+        class="ms-combobox-control ${isOpen ? "is-open" : ""} ${
+          hasSelection ? "is-valid-picker" : ""
+        } ${opts.disabled ? "is-disabled" : ""}"
+        data-ms-combo-control="${escapeHtml(opts.comboboxKey)}"
+      >
+        <div class="ms-combobox-tags">
+          ${tagsHtml}
+          <input
+            type="text"
+            id="${escapeHtml(opts.inputId)}"
+            class="ms-combobox-input"
+            data-ms-combo-input="${escapeHtml(opts.comboboxKey)}"
+            value="${escapeHtml(opts.queryText || "")}"
+            ${
+              opts.placeholder !== undefined
+                ? opts.placeholder
+                  ? `placeholder="${escapeHtml(opts.placeholder)}"`
+                  : ""
+                : `placeholder="${
+                    hasSelection ? "Add more sizes..." : "Select or type sizes..."
+                  }"`
+            }
+            autocomplete="off"
+            aria-haspopup="listbox"
+            aria-expanded="${isOpen ? "true" : "false"}"
+            ${opts.disabled ? "disabled" : ""}
+          />
+        </div>
+        ${
+          opts.disabled
+            ? ""
+            : `<button
+                type="button"
+                class="ms-combobox-caret"
+                data-ms-combo-toggle="${escapeHtml(opts.comboboxKey)}"
+                aria-label="Toggle ${escapeHtml(opts.label)} options"
+                aria-expanded="${isOpen ? "true" : "false"}"
+              >
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="6 9 12 15 18 9"></polyline>
+                </svg>
+              </button>`
+        }
+      </div>
+      <div
+        class="ms-combobox-menu"
+        data-ms-combo-menu="${escapeHtml(opts.comboboxKey)}"
+        role="listbox"
+        aria-multiselectable="true"
+        ${isOpen ? "" : "hidden"}
+      >
+        ${optionsHtml}
+        ${customAddOptionHtml}
+        ${emptyMenuHtml}
+      </div>
     </div>
   `;
 }

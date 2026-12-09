@@ -92,12 +92,12 @@ function showConfirmationState(
   const isApproved = submission.status === "Approved";
   if (headingEl) {
     headingEl.textContent = isApproved
-      ? "Payment Verified & Approved"
+      ? "Payment Verified & Marked PAID"
       : "Payment Proof Submitted";
   }
   if (messageEl) {
     messageEl.textContent = isApproved
-      ? "Your payment has been verified and approved by JM Maker Sportswear. Thank you!"
+      ? "Your payment has been confirmed as PAID and VERIFIED by JM Maker Sportswear. Thank you!"
       : "Your payment proof has been successfully submitted. Please wait for the owner to verify your transaction.";
   }
 
@@ -115,11 +115,19 @@ function showConfirmationState(
         <span>Amount</span>
         <strong>${formatPeso(submission.amount, true)}</strong>
       </div>
+      ${
+        isApproved
+          ? `<div class="confirm-row">
+              <span>Payment Status</span>
+              <span class="status-pill status-approved">PAID</span>
+            </div>`
+          : ""
+      }
       <div class="confirm-row">
         <span>Verification Status</span>
         <span class="status-pill ${
           isApproved ? "status-approved" : "status-pending"
-        }">${escapeHtml(submission.status)}</span>
+        }">${isApproved ? "VERIFIED" : escapeHtml(submission.status)}</span>
       </div>
       <div class="confirm-row">
         <span>Submitted</span>
@@ -152,13 +160,38 @@ async function renderTokenPage(): Promise<void> {
 
   const { link, latestSubmission } = resolved;
 
-  // Show confirmation view if a Pending Verification or Approved proof already exists
+  // Show confirmation view if a Pending Verification or Approved proof already exists,
+  // or if the link itself was verified/settled directly by the owner.
   if (
     latestSubmission &&
     (latestSubmission.status === "Pending Verification" ||
       latestSubmission.status === "Approved")
   ) {
     showConfirmationState(link, latestSubmission);
+    return;
+  }
+
+  if (link.status === "Verified") {
+    showConfirmationState(link, {
+      id: link.id,
+      submissionCode: `VER-${link.orderId}`,
+      linkToken: link.token,
+      orderId: link.orderId,
+      orderLabel: link.orderLabel,
+      buyerName: link.buyerName,
+      buyerEmail: "",
+      paymentMethod: "GCash",
+      referenceNumber: "Verified by Owner",
+      amount: link.expectedAmount,
+      paymentDate: "",
+      proofImageDataUrl: "",
+      proofFileName: "",
+      proofMimeType: "",
+      proofFileSizeBytes: 0,
+      buyerNotes: "",
+      status: "Approved",
+      submittedAt: link.createdAt,
+    });
     return;
   }
 

@@ -126,6 +126,7 @@ export type InventoryItemRow = {
   product_description: string;
   product_subcategory: string;
   size_info: string;
+  size_options?: string[];
   color_info: string;
   linked_order_id: string | null;
   qty: number;
@@ -174,7 +175,7 @@ export type PaymentVerificationLinkRow = {
   order_label: string;
   buyer_name: string;
   expected_amount: number;
-  status: "Active" | "Submitted" | "Revoked" | "Expired";
+  status: "Active" | "Submitted" | "Verified" | "Revoked" | "Expired";
   expires_at: string;
   created_at: string;
   updated_at: string;
@@ -849,6 +850,14 @@ export type Database = {
       get_store_workspace_owner_id: {
         Args: Record<string, never>;
         Returns: string;
+      };
+      revoke_payment_proof_confirmation: {
+        Args: { p_submission_id: string; p_reason: string };
+        Returns: Json;
+      };
+      revoke_payment_verification_link: {
+        Args: { p_link_id: string };
+        Returns: Json;
       };
     };
     Enums: Record<string, never>;
