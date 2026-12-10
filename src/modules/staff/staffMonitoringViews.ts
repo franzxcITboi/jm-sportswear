@@ -881,7 +881,6 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
     attendanceAll
   );
   const expenseChartHtml = renderBarChartSvg(expenseSeries, {
-    width: 920,
     height: 195,
     emptyMessage: `No recorded staff payroll expenses in ${selYearStr} yet.`,
   });

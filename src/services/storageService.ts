@@ -94,12 +94,16 @@ export function isPrivateProofStorageReference(value?: string | null): boolean {
 /** Resolves a durable private proof reference to a short-lived display URL. */
 export async function resolveStoredImageUrl(value: string): Promise<string> {
   if (!isPrivateProofStorageReference(value)) return value;
+  const storageClient = supabase;
+  if (!storageClient) {
+    throw new Error("Supabase Storage is not configured for private proof images.");
+  }
 
   const cached = privateProofUrlCache.get(value);
   if (cached && cached.expiresAt > Date.now()) return cached.url;
 
   const objectPath = value.slice(PRIVATE_PROOF_REFERENCE_PREFIX.length);
-  const { data, error } = await supabase.storage
+  const { data, error } = await storageClient.storage
     .from(PRIVATE_PROOFS_BUCKET_ID)
     .createSignedUrl(objectPath, 3600);
   if (error) {
@@ -119,8 +123,10 @@ export async function removeImageFromSupabaseStorage(
 ): Promise<void> {
   const objectPath = extractStorageObjectPath(url);
   if (!objectPath || !isSupabaseConfigured()) return;
+  const storageClient = supabase;
+  if (!storageClient) return;
   try {
-    const { error } = await supabase.storage
+    const { error } = await storageClient.storage
       .from(MEDIA_BUCKET_ID)
       .remove([objectPath]);
     if (error) {
@@ -183,6 +189,16 @@ export async function uploadImageToSupabaseStorage(
     };
   }
 
+  const storageClient = supabase;
+  if (!storageClient) {
+    return {
+      success: false,
+      fileName: options.file.name,
+      persistedInStorage: false,
+      error: "Supabase Storage is not configured. Please contact the owner.",
+    };
+  }
+
   try {
     const { blob, ext } = dataUrlToBlob(compressedDataUrl);
     const rand = Math.random().toString(36).slice(2, 10);
@@ -197,7 +213,7 @@ export async function uploadImageToSupabaseStorage(
     const bucketId =
       options.folder === "proofs" ? PRIVATE_PROOFS_BUCKET_ID : MEDIA_BUCKET_ID;
 
-    const { error: uploadErr } = await supabase.storage
+    const { error: uploadErr } = await storageClient.storage
       .from(bucketId)
       .upload(objectPath, blob, {
         contentType: blob.type,
@@ -222,7 +238,7 @@ export async function uploadImageToSupabaseStorage(
     const url =
       options.folder === "proofs"
         ? `${PRIVATE_PROOF_REFERENCE_PREFIX}${objectPath}`
-        : supabase.storage.from(MEDIA_BUCKET_ID).getPublicUrl(objectPath).data
+        : storageClient.storage.from(MEDIA_BUCKET_ID).getPublicUrl(objectPath).data
             .publicUrl;
 
     return {

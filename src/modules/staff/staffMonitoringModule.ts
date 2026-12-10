@@ -22,6 +22,7 @@ import {
   approveStaffOvertimeInSupabase,
   calculateAndSaveWeeklyPayrollInSupabase,
   flushSupabaseStateSync,
+  hasCompletedSupabaseHydration,
   recordStaffSalaryPaymentInSupabase,
 } from "../../services/supabaseRepository";
 import { appendAuditLog } from "../../store/systemStore";
@@ -59,6 +60,7 @@ import {
   formatTimeNow,
   getTodayIsoDate,
 } from "../../utils/formatters";
+import { logError } from "../../utils/logger";
 import {
   PH_MOBILE_ERROR_MESSAGE,
   sanitizePhMobileInput,
@@ -525,23 +527,50 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
       ctx.state.staffSalaryRecords.unshift(newRec);
     }
 
+    const ownerId = getOwnerSession()?.userId;
     if (
       syncRemote &&
       isSupabaseConfigured() &&
+      (!ownerId || !hasCompletedSupabaseHydration(ownerId))
+    ) {
+      ctx.showToast(
+        "Attendance was updated locally, but Supabase is not fully loaded; payroll sync was skipped.",
+        "error"
+      );
+    }
+    if (
+      syncRemote &&
+      isSupabaseConfigured() &&
+      ownerId &&
+      hasCompletedSupabaseHydration(ownerId) &&
       isUuid(stf.dbId) &&
       preview.totalWeeklySalary > 0
     ) {
-      void flushSupabaseStateSync(ctx.state).then(() => {
-        void calculateAndSaveWeeklyPayrollInSupabase({
-          staffMemberId: stf.dbId!,
-          periodStart: week.periodStart,
-          periodEnd: week.periodEnd,
-          adjustments: existing?.adjustments ?? 0,
-          allowPaidAbsence: existing?.allowPaidAbsence ?? false,
-          notes: existing?.notes || "Auto-synced from daily attendance",
-          finalize: false,
+      void flushSupabaseStateSync(ownerId, ctx.state)
+        .then(async () => {
+          const result = await calculateAndSaveWeeklyPayrollInSupabase({
+            staffMemberId: stf.dbId!,
+            periodStart: week.periodStart,
+            periodEnd: week.periodEnd,
+            adjustments: existing?.adjustments ?? 0,
+            allowPaidAbsence: existing?.allowPaidAbsence ?? false,
+            notes: existing?.notes || "Auto-synced from daily attendance",
+            finalize: false,
+          });
+          if (!result.success) {
+            ctx.showToast(
+              result.error || "Unable to synchronize attendance with payroll.",
+              "error"
+            );
+          }
+        })
+        .catch((err) => {
+          logError("StaffMonitoring", "Failed syncing attendance payroll.", err);
+          ctx.showToast(
+            "Unable to synchronize attendance with payroll. Please retry.",
+            "error"
+          );
         });
-      });
     }
   }
 
@@ -2006,9 +2035,14 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
 
         if (isSupabaseConfigured()) {
           const ownerId = getOwnerSession()?.userId;
-          if (ownerId) {
-            await flushSupabaseStateSync(ownerId, ctx.state);
+          if (!ownerId || !hasCompletedSupabaseHydration(ownerId)) {
+            ctx.showToast(
+              "Cannot save payroll until the latest Supabase data has loaded. Please retry.",
+              "error"
+            );
+            return;
           }
+          await flushSupabaseStateSync(ownerId, ctx.state);
           if (isUuid(staff.dbId)) {
             const rpcRes = await calculateAndSaveWeeklyPayrollInSupabase({
               staffMemberId: staff.dbId,

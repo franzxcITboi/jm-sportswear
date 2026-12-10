@@ -74,6 +74,11 @@ export interface HydratedOwnerBundle {
 let cachedStoreWorkspaceOwnerId: string | null = null;
 let lastLocalSyncCompletedAt = 0;
 let activeLocalSyncCount = 0;
+const fullyHydratedOwnerIds = new Set<string>();
+
+export function hasCompletedSupabaseHydration(ownerId: string): boolean {
+  return fullyHydratedOwnerIds.has(ownerId);
+}
 
 export function clearCachedStoreWorkspaceOwnerId(): void {
   cachedStoreWorkspaceOwnerId = null;
@@ -104,6 +109,9 @@ export async function fetchFullSystemStateFromSupabase(
   personalOwnerId: string
 ): Promise<HydratedOwnerBundle | null> {
   if (!supabase || !personalOwnerId) return null;
+
+  fullyHydratedOwnerIds.delete(personalOwnerId);
+  await syncQueue;
 
   const storeOwnerId = await resolveStoreWorkspaceOwnerId(personalOwnerId);
 
@@ -220,56 +228,37 @@ export async function fetchFullSystemStateFromSupabase(
       .limit(300),
   ]);
 
-  const fatalErrors = [
-    ordersRes.error,
-    inventoryRes.error,
-    linksRes.error,
-    proofsRes.error,
-    logbookRes.error,
-  ].filter(Boolean);
+  const hydrationErrors = [
+    { tableName: "owner_profiles", error: profileRes.error },
+    { tableName: "customers", error: customersRes.error },
+    { tableName: "staff_members", error: staffRes.error },
+    { tableName: "custom_orders", error: ordersRes.error },
+    { tableName: "order_size_items", error: sizesRes.error },
+    { tableName: "order_fulfillment_checklists", error: checklistsRes.error },
+    { tableName: "inventory_items", error: inventoryRes.error },
+    { tableName: "inventory_item_sizes", error: invSizesRes.error },
+    { tableName: "inventory_movements", error: movementsRes.error },
+    { tableName: "staff_attendance_records", error: attendanceRes.error },
+    { tableName: "staff_overtime_records", error: overtimeRes.error },
+    { tableName: "staff_salary_records", error: salaryRecsRes.error },
+    { tableName: "staff_salary_payments", error: salaryPaysRes.error },
+    { tableName: "payment_verification_links", error: linksRes.error },
+    { tableName: "payment_proof_submissions", error: proofsRes.error },
+    { tableName: "sales_transactions", error: logbookRes.error },
+    { tableName: "notifications", error: notifsRes.error },
+    { tableName: "audit_logs", error: auditsRes.error },
+  ].filter((result) => Boolean(result.error));
 
-  if (fatalErrors.length === 5) {
-    logError("SupabaseRepo", "Failed to hydrate state from Supabase.", fatalErrors);
+  for (const { tableName, error } of hydrationErrors) {
+    logError("SupabaseRepo", `Failed loading ${tableName} during hydration.`, error);
+  }
+
+  if (hydrationErrors.length > 0) {
+    logWarn(
+      "SupabaseRepo",
+      "Refusing to hydrate partial state; Supabase sync remains disabled until a complete read succeeds."
+    );
     return null;
-  }
-
-  const nonFatalTables: Array<[string, unknown]> = [
-    ["owner_profiles", profileRes.error],
-    ["staff_members", staffRes.error],
-    ["custom_orders", ordersRes.error],
-    ["order_size_items", sizesRes.error],
-    ["order_fulfillment_checklists", checklistsRes.error],
-    ["inventory_items", inventoryRes.error],
-    ["inventory_item_sizes", invSizesRes.error],
-    ["payment_verification_links", linksRes.error],
-    ["payment_proof_submissions", proofsRes.error],
-    ["sales_transactions", logbookRes.error],
-    ["notifications", notifsRes.error],
-    ["audit_logs", auditsRes.error],
-  ];
-  for (const [tableName, err] of nonFatalTables) {
-    if (err) {
-      logWarn("SupabaseRepo", `Partial hydration warning for ${tableName}.`, err);
-    }
-  }
-
-  if (customersRes.error) {
-    logWarn("SupabaseRepo", "customers table not yet migrated; using empty list.", customersRes.error);
-  }
-  if (movementsRes.error) {
-    logWarn("SupabaseRepo", "inventory_movements table not yet migrated; using empty list.", movementsRes.error);
-  }
-  if (attendanceRes.error) {
-    logWarn("SupabaseRepo", "staff_attendance_records table not yet migrated; using empty list.", attendanceRes.error);
-  }
-  if (overtimeRes.error) {
-    logWarn("SupabaseRepo", "staff_overtime_records table not yet migrated; using empty list.", overtimeRes.error);
-  }
-  if (salaryRecsRes.error) {
-    logWarn("SupabaseRepo", "staff_salary_records table not yet migrated; using empty list.", salaryRecsRes.error);
-  }
-  if (salaryPaysRes.error) {
-    logWarn("SupabaseRepo", "staff_salary_payments table not yet migrated; using empty list.", salaryPaysRes.error);
   }
 
   const profile = (profileRes.data as OwnerProfileRow | null) || null;
@@ -425,6 +414,7 @@ export async function fetchFullSystemStateFromSupabase(
       : "Not yet backed up",
   };
 
+  fullyHydratedOwnerIds.add(personalOwnerId);
   return {
     state,
     profile,
@@ -512,6 +502,13 @@ async function syncSystemStateToSupabase(
   state: SystemState
 ): Promise<void> {
   if (!supabase || !personalOwnerId) return;
+  if (!fullyHydratedOwnerIds.has(personalOwnerId)) {
+    logWarn(
+      "SupabaseSync",
+      "Skipped state sync because this owner has not completed a full Supabase hydration."
+    );
+    return;
+  }
 
   activeLocalSyncCount += 1;
   try {
@@ -565,6 +562,7 @@ async function syncSystemStateToSupabaseInner(
 
   // 0b. Upsert staff_members first so custom_orders, staff_tasks, and audit_logs can reference UUIDs
   const staffCodeToUuid = new Map<string, string>();
+  let staffSyncFailed = false;
   if (state.staffMembers.length > 0) {
     const staffPayloads = state.staffMembers.map((s) => ({
       owner_id: ownerId,
@@ -629,6 +627,7 @@ async function syncSystemStateToSupabaseInner(
     }
 
     if (staffErr) {
+      staffSyncFailed = true;
       logWarn("SupabaseSync", "Failed syncing staff_members.", staffErr);
     } else {
       for (const row of upsertedStaff || []) {
@@ -641,19 +640,31 @@ async function syncSystemStateToSupabaseInner(
     }
   }
 
-  // Reconcile removed staff records
-  const activeStaffCodes = new Set(
-    state.staffMembers.map((s) => s.staffCode || s.id)
-  );
-  const { data: existingStaffRows } = await supabase
-    .from("staff_members")
-    .select("id, staff_code")
-    .eq("owner_id", ownerId);
-  const staffIdsToDelete = (existingStaffRows || [])
-    .filter((r) => !activeStaffCodes.has(r.staff_code))
-    .map((r) => r.id);
-  if (staffIdsToDelete.length > 0) {
-    await supabase.from("staff_members").delete().in("id", staffIdsToDelete);
+  // Reconcile removed staff only after a successful read and upsert.
+  if (!staffSyncFailed && fullyHydratedOwnerIds.has(personalOwnerId)) {
+    const activeStaffCodes = new Set(
+      state.staffMembers.map((s) => s.staffCode || s.id)
+    );
+    const { data: existingStaffRows, error: existingStaffErr } = await supabase
+      .from("staff_members")
+      .select("id, staff_code")
+      .eq("owner_id", ownerId);
+    if (existingStaffErr) {
+      logWarn("SupabaseSync", "Could not read staff_members for reconciliation.", existingStaffErr);
+    } else {
+      const staffIdsToDelete = (existingStaffRows || [])
+        .filter((r) => !activeStaffCodes.has(r.staff_code))
+        .map((r) => r.id);
+      if (staffIdsToDelete.length > 0) {
+        const { error: deleteStaffErr } = await supabase
+          .from("staff_members")
+          .delete()
+          .in("id", staffIdsToDelete);
+        if (deleteStaffErr) {
+          logWarn("SupabaseSync", "Failed reconciling removed staff records.", deleteStaffErr);
+        }
+      }
+    }
   }
 
   // 0c. Sync staff_attendance_records (Migrations 006 & 014)
@@ -1012,7 +1023,14 @@ async function syncSystemStateToSupabaseInner(
     })
     .filter((x): x is NonNullable<typeof x> => x !== null);
 
-  let inventorySyncFailed = false;
+  let inventorySyncFailed =
+    validInventoryPayloads.length !== state.inventory.length;
+  if (inventorySyncFailed) {
+    logWarn(
+      "SupabaseSync",
+      "Skipping Completed Custom reconciliation because some inventory records could not be prepared."
+    );
+  }
   if (validInventoryPayloads.length > 0) {
     const { data: upsertedInv, error: invErr } = await supabase
       .from("inventory_items")
@@ -1036,24 +1054,42 @@ async function syncSystemStateToSupabaseInner(
   // Reconcile removed "Completed Custom" staging rows ONLY when the upsert above succeeded cleanly.
   // Never auto-delete "Stock Apparel" (Finished Goods) rows during background sync — Finished Goods
   // deletions are strictly handled via explicit awaited deleteInventoryItemInSupabase() actions.
-  if (!inventorySyncFailed) {
+  if (!inventorySyncFailed && fullyHydratedOwnerIds.has(personalOwnerId)) {
     const activeCompletedCustomSkus = new Set(
       validInventoryPayloads
         .filter((i) => i.category === "Completed Custom")
         .map((i) => i.sku_code)
     );
-    const { data: existingCompletedRows } = await supabase
+    const { data: existingCompletedRows, error: existingCompletedErr } = await supabase
       .from("inventory_items")
       .select("id, sku_code")
       .eq("owner_id", ownerId)
       .eq("category", "Completed Custom");
 
-    const invIdsToDelete = (existingCompletedRows || [])
-      .filter((r) => !activeCompletedCustomSkus.has(r.sku_code))
-      .map((r) => r.id);
+    if (existingCompletedErr) {
+      logWarn(
+        "SupabaseSync",
+        "Could not read Completed Custom inventory for reconciliation.",
+        existingCompletedErr
+      );
+    } else {
+      const invIdsToDelete = (existingCompletedRows || [])
+        .filter((r) => !activeCompletedCustomSkus.has(r.sku_code))
+        .map((r) => r.id);
 
-    if (invIdsToDelete.length > 0) {
-      await supabase.from("inventory_items").delete().in("id", invIdsToDelete);
+      if (invIdsToDelete.length > 0) {
+        const { error: deleteInvErr } = await supabase
+          .from("inventory_items")
+          .delete()
+          .in("id", invIdsToDelete);
+        if (deleteInvErr) {
+          logWarn(
+            "SupabaseSync",
+            "Failed reconciling removed Completed Custom inventory.",
+            deleteInvErr
+          );
+        }
+      }
     }
   }
 

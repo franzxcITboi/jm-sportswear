@@ -5,7 +5,11 @@
 // Zero Security PINs and zero 6-digit OTP prompts anywhere on the site.
 // ============================================================================
 
-import { isSupabaseConfigured, supabase } from "../lib/supabaseClient";
+import {
+  isDevelopmentBuild,
+  isSupabaseConfigured,
+  supabase,
+} from "../lib/supabaseClient";
 import type {
   LoginFormValues,
   OtpChannel,
@@ -27,16 +31,10 @@ import {
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-const DEFAULT_OWNER_CREDENTIALS = {
-  emails: ["jmmakersportswear@gmail.com", "owner@jmsportswear.com"],
-  password: "jmowner2022",
-  ownerName: "JM Maker Owner/Manager",
-};
-
 const REMEMBER_EMAIL_KEY = "jm_owner_remembered_email";
 const SESSION_STORAGE_KEY = "jm_owner_session";
 const OWNER_ACCOUNTS_KEY = "jm_owner_registered_accounts";
-const DEFAULT_PASSWORD_OVERRIDE_KEY = "jm_owner_default_pw_override";
+const LEGACY_DEFAULT_PASSWORD_OVERRIDE_KEY = "jm_owner_default_pw_override";
 
 export function getRegisteredOwnerAccounts(): OwnerAccount[] {
   try {
@@ -108,10 +106,7 @@ export function validateOwnerRegistration(
     const existing = getRegisteredOwnerAccounts().some(
       (acc) => acc.email.toLowerCase() === normalizedEmail
     );
-    if (
-      existing ||
-      DEFAULT_OWNER_CREDENTIALS.emails.includes(normalizedEmail)
-    ) {
+    if (existing) {
       errors.email = "This owner email is already registered.";
     }
   }
@@ -142,6 +137,10 @@ export function validateOwnerRegistration(
 export function registerOwnerAccount(
   data: OwnerRegistrationValues
 ): OwnerSession {
+  if (!isDevelopmentBuild()) {
+    throw new Error("Local owner registration is only available during development.");
+  }
+
   const accounts = getRegisteredOwnerAccounts();
   const normalizedEmail = data.email.trim().toLowerCase();
   const phoneCheck = validatePhMobileNumber(data.mobileNumber || "", false);
@@ -187,6 +186,15 @@ export function resetOwnerPassword(data: PasswordResetValues): {
     newPassword?: string;
   };
 } {
+  if (!isDevelopmentBuild()) {
+    return {
+      success: false,
+      errorFields: {
+        email: "Use Supabase password recovery to reset your owner password.",
+      },
+    };
+  }
+
   const errorFields: {
     email?: string;
     newPassword?: string;
@@ -220,11 +228,6 @@ export function resetOwnerPassword(data: PasswordResetValues): {
     return { success: true };
   }
 
-  if (DEFAULT_OWNER_CREDENTIALS.emails.includes(normalizedEmail)) {
-    localStorage.setItem(DEFAULT_PASSWORD_OVERRIDE_KEY, data.newPassword);
-    return { success: true };
-  }
-
   return {
     success: false,
     errorFields: {
@@ -241,6 +244,13 @@ export function verifyOwnerCredentials(data: LoginFormValues): {
   session?: OwnerSession;
   error?: string;
 } {
+  if (!isDevelopmentBuild()) {
+    return {
+      authenticated: false,
+      error: "Local owner authentication is only available during development.",
+    };
+  }
+
   const normalizedEmail = data.email.trim().toLowerCase();
   const saved2fa = getOwner2FASettings();
 
@@ -257,25 +267,6 @@ export function verifyOwnerCredentials(data: LoginFormValues): {
       preferred2faMethod:
         registeredMatch.preferred2faMethod || saved2fa.preferredMethod,
       ownerName: registeredMatch.ownerName,
-      loggedInAt: formatLoginTimeNow(),
-      role: "owner_manager",
-    };
-    return { authenticated: true, session };
-  }
-
-  const expectedDefaultPassword =
-    localStorage.getItem(DEFAULT_PASSWORD_OVERRIDE_KEY) ||
-    DEFAULT_OWNER_CREDENTIALS.password;
-
-  if (
-    DEFAULT_OWNER_CREDENTIALS.emails.includes(normalizedEmail) &&
-    data.password === expectedDefaultPassword
-  ) {
-    const session: OwnerSession = {
-      email: normalizedEmail,
-      mobileNumber: saved2fa.mobileNumber,
-      preferred2faMethod: saved2fa.preferredMethod,
-      ownerName: DEFAULT_OWNER_CREDENTIALS.ownerName,
       loggedInAt: formatLoginTimeNow(),
       role: "owner_manager",
     };
@@ -312,6 +303,14 @@ export function saveOwnerSession(session: OwnerSession): void {
 
 export function getOwnerSession(): OwnerSession | null {
   try {
+    const developmentBuild = isDevelopmentBuild();
+    if (!developmentBuild) {
+      localStorage.removeItem(LEGACY_DEFAULT_PASSWORD_OVERRIDE_KEY);
+    }
+    if (!isSupabaseConfigured() && !developmentBuild) {
+      clearOwnerSession();
+      return null;
+    }
     const raw =
       sessionStorage.getItem(SESSION_STORAGE_KEY) ||
       localStorage.getItem(SESSION_STORAGE_KEY);
@@ -320,7 +319,7 @@ export function getOwnerSession(): OwnerSession | null {
     if (!parsed || !parsed.email) return null;
     return { ...parsed, role: "owner_manager" };
   } catch (err) {
-    logWarn("AuthService", "Failed to read Owner/Manager session.", err);
+    logWarn("AuthService", "Failed to read or clear the Owner/Manager session.", err);
     return null;
   }
 }
@@ -374,7 +373,13 @@ export async function signInOwnerAsync(data: LoginFormValues): Promise<{
   error?: string;
 }> {
   if (!isSupabaseConfigured() || !supabase) {
-    return verifyOwnerCredentials(data);
+    return isDevelopmentBuild()
+      ? verifyOwnerCredentials(data)
+      : {
+          authenticated: false,
+          error:
+            "Supabase is not configured. Owner sign-in is unavailable in this deployment.",
+        };
   }
 
   const normalizedEmail = data.email.trim().toLowerCase();
@@ -408,7 +413,7 @@ export async function signInOwnerAsync(data: LoginFormValues): Promise<{
   const ownerName =
     profile?.owner_name ||
     (authData.user.user_metadata?.owner_name as string | undefined) ||
-    DEFAULT_OWNER_CREDENTIALS.ownerName;
+    "JM Maker Owner/Manager";
 
   const mobileNumber =
     profile?.mobile_number ||
@@ -450,6 +455,13 @@ export async function registerOwnerAsync(
   error?: string;
 }> {
   if (!isSupabaseConfigured() || !supabase) {
+    if (!isDevelopmentBuild()) {
+      return {
+        success: false,
+        error:
+          "Supabase is not configured. Owner registration is unavailable in this deployment.",
+      };
+    }
     return { success: true, session: registerOwnerAccount(data) };
   }
 
@@ -574,7 +586,7 @@ export async function completePasswordRecoveryAsync(
 
 export async function hydrateOwnerSessionAsync(): Promise<OwnerSession | null> {
   if (!isSupabaseConfigured() || !supabase) {
-    return getOwnerSession();
+    return isDevelopmentBuild() ? getOwnerSession() : null;
   }
 
   const { data, error } = await supabase.auth.getSession();
@@ -615,7 +627,7 @@ export async function hydrateOwnerSessionAsync(): Promise<OwnerSession | null> {
     ownerName:
       profile?.owner_name ||
       (user.user_metadata?.owner_name as string | undefined) ||
-      DEFAULT_OWNER_CREDENTIALS.ownerName,
+      "JM Maker Owner/Manager",
     loggedInAt: formatLoginTimeNow(),
     role: "owner_manager",
   };
@@ -637,6 +649,13 @@ export async function verifyOwnerPasswordAsync(
   }
 
   if (!isSupabaseConfigured() || !supabase) {
+    if (!isDevelopmentBuild()) {
+      return {
+        valid: false,
+        error:
+          "Supabase is not configured. Owner password verification is unavailable.",
+      };
+    }
     const check = verifyOwnerCredentials({
       email: cleanEmail,
       password,

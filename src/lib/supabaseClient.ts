@@ -42,6 +42,11 @@ export function isSupabaseConfigured(): boolean {
   return supabase !== null;
 }
 
+export function isDevelopmentBuild(): boolean {
+  const env = (import.meta as unknown as { env?: { DEV?: boolean } }).env;
+  return env?.DEV === true;
+}
+
 /** Indicates whether the app is currently backed by Supabase or browser localStorage. */
 export function getDataStorageMode(): "supabase" | "frontend-local" {
   return supabase ? "supabase" : "frontend-local";
