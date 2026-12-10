@@ -25,6 +25,9 @@ import {
   updateConcurrentSessionConfigAsync,
   type ConcurrentSessionStatusResult,
 } from "../services/sessionLimitService";
+import {
+  uploadImageToSupabaseStorage,
+} from "../services/storageService";
 import { updateOwnerProfileInSupabase } from "../services/supabaseRepository";
 import {
   addOwnerVerificationMethod,
@@ -45,7 +48,6 @@ import type {
   OwnerVerificationMethod,
 } from "../types/system.types";
 import { escapeHtml } from "../utils/dom";
-import { compressImageFile } from "../utils/imageCompressor";
 import { logError } from "../utils/logger";
 import {
   bindLivePhMobileValidation,
@@ -1147,24 +1149,56 @@ export function initAvatarCustomizationModal(
     }
   });
 
+  const uploadAvatarBtn = document.getElementById(
+    "triggerUploadAvatarBtn"
+  ) as HTMLButtonElement | null;
+  uploadAvatarBtn?.addEventListener("click", () => avatarInput?.click());
+
   document
-    .getElementById("triggerUploadAvatarBtn")
+    .getElementById("avatarModalPreviewImg")
     ?.addEventListener("click", () => avatarInput?.click());
 
   avatarInput?.addEventListener("change", async () => {
     const file = avatarInput.files?.[0];
+    avatarInput.value = "";
     if (!file) return;
+    if (uploadAvatarBtn) {
+      uploadAvatarBtn.disabled = true;
+      uploadAvatarBtn.textContent = "Uploading...";
+    }
     try {
-      const compressed = await compressImageFile(file, 320, 0.85);
+      const upRes = await uploadImageToSupabaseStorage({
+        file,
+        folder: "avatars",
+        maxDimension: 360,
+        quality: 0.86,
+      });
+      if (!upRes.success || !upRes.url) {
+        showToast(
+          upRes.error || "Could not upload photo. Choose JPG, PNG, or WEBP (max 5 MB)."
+        );
+        return;
+      }
       draftConfig = {
         ...draftConfig,
         mode: "upload",
-        uploadedDataUrl: compressed,
+        uploadedDataUrl: upRes.url,
       };
       renderModalState();
+      showToast("Profile photo uploaded. Click Save Profile to apply.");
     } catch (err) {
-      logError("AvatarModal", "Failed to compress uploaded profile photo.", err);
+      logError("AvatarModal", "Failed to upload profile photo.", err);
       showToast("Could not load photo. Please choose JPG, PNG, or WEBP.");
+    } finally {
+      if (uploadAvatarBtn) {
+        uploadAvatarBtn.disabled = false;
+        uploadAvatarBtn.textContent =
+          draftConfig.mode === "upload" &&
+          draftConfig.uploadedDataUrl &&
+          draftConfig.uploadedDataUrl !== DEFAULT_LOGO_PATH
+            ? "Replace Photo"
+            : "+ Upload Photo";
+      }
     }
   });
 
@@ -1182,6 +1216,7 @@ export function initAvatarCustomizationModal(
         accessory: "none",
       };
       if (avatarInput) avatarInput.value = "";
+      if (uploadAvatarBtn) uploadAvatarBtn.textContent = "+ Upload Photo";
       renderModalState();
     });
 

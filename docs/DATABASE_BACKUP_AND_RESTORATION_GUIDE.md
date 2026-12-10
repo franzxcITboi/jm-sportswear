@@ -42,20 +42,18 @@ npx supabase db dump --db-url "postgresql://postgres:<DB-PASSWORD>@db.sarlozgvok
 - **From App:** Open **Sales Reports**, pick **Logbook** or any date range, and click **Export CSV (.csv)**.
 - **From Supabase Dashboard:** Open **Table Editor**, select any table (`custom_orders`, `sales_logbook`, `inventory_items`, `staff_members`, `staff_tasks`, `audit_logs`), click **Export → Export to CSV**.
 
-### Storage Bucket Files (Current vs. Future)
-- Currently, compressed product photos, jersey design templates, and payment receipt proofs are stored inline as compact Data URLs inside the database rows (and are automatically included inside both Method A JSON backups and Method B SQL dumps!).
-- If you later migrate images to a Supabase Storage bucket, back up bucket objects separately via Supabase Dashboard → **Storage** or Supabase Storage API sync scripts.
+### Storage Bucket Files
+- Offline mode may keep compressed images as Data URLs in the local browser state.
+- After migration `202612100021_pos_custom_sizes_daily_rate_and_storage.sql` is applied, cloud product photos, jersey templates, and avatars use the `jm-store-media` bucket. Customer payment proofs use the separate private `jm-store-proofs` bucket; the database stores a durable object reference, not the image bytes.
+- PostgreSQL JSON/SQL backups do not contain Storage objects. Back up and restore both buckets separately through Supabase Dashboard → **Storage** or a trusted Supabase Storage sync tool. Keep payment-proof backups private.
 
 ---
 
 ## 3. Preserving Migrations & RLS Policies
 
-All 4 SQL migrations in `supabase/migrations/` are **idempotent-ordered and non-destructive**. To recreate the exact database structure on any fresh Supabase project, run them in **strict chronological order** inside **Supabase → SQL Editor**:
+The repository currently contains 21 ordered migration files. Do not assume every migration is non-destructive: historical migrations include `DROP TABLE` statements for `payment_accounts` (`CASCADE`), `auth_handoff_requests`, and `staff_tasks`. Before applying migrations to an existing or production database, verify its migration history, inspect dependencies and backups, and pause for explicit approval before any table drop. The new migration `202612100021_pos_custom_sizes_daily_rate_and_storage.sql` does not drop tables, but it does change constraints, staff-rate data, and Storage policies.
 
-1. `supabase/migrations/202611260001_initial_schema.sql` — core tables, foreign keys, `updated_at` & `owner_profiles` triggers
-2. `supabase/migrations/202611260002_indexes_and_rls.sql` — performance indexes, RLS policies, least-privilege grants, `v_monthly_sales_summary`
-3. `supabase/migrations/202611260003_functions_and_rpcs.sql` — 6 atomic transactional RPCs (`resolve_payment_verification_link`, `submit_tokenized_payment_proof`, `approve_payment_proof`, `reject_payment_proof`, `record_walk_in_stock_sale`, `reset_owner_store_data`)
-4. `supabase/migrations/202611280004_staff_monitoring_and_pos_enhancements.sql` — `staff_members`, `staff_tasks`, `custom_orders` contact/discount/staff columns, actor-attributed immutable `audit_logs`, `v_staff_performance_summary`, and `notifications.target_page` `'staff-monitoring'` support
+For a brand-new Supabase project, apply the complete migration chain in strict filename order using Supabase migration tooling. For an existing project, first compare the remote migration history and schema; do not replay SQL blindly from the editor.
 
 Then re-enable Realtime in **Database → Publications → `supabase_realtime`**:
 - Toggle **ON** `payment_proof_submissions`
@@ -73,7 +71,7 @@ Then re-enable Realtime in **Database → Publications → `supabase_realtime`**
 
 ### Scenario 2 — Full Disaster Recovery Onto a Brand-New Supabase Project
 1. Create a new Supabase project (Region: Southeast Asia — Singapore).
-2. Run all **4 SQL migrations** (`001` → `004`) in order in **SQL Editor**.
+2. Apply the repository migrations in filename order using Supabase migration tooling. Verify the target is a new project first; review destructive historical migrations before applying anything to an existing project.
 3. Enable Realtime on `payment_proof_submissions` and `notifications`.
 4. Configure **Authentication → Sign In / Providers → Email** (**Enable Email provider = ON**).
 5. Update `.env.local` (and hosting env vars) with the new `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`.
@@ -81,7 +79,7 @@ Then re-enable Realtime in **Database → Publications → `supabase_realtime`**
 
 ### Scenario 3 — Restoring a `pg_dump` SQL File
 1. Provision a clean PostgreSQL/Supabase instance (do **not** run destructive drops on live production data without first taking a fresh backup!).
-2. Apply `backup_schema.sql` (or the 4 migration files), followed by `backup_data.sql` using `psql` against the direct database connection string.
+2. Apply `backup_schema.sql` (or the verified migration chain), followed by `backup_data.sql` using `psql` against the direct database connection string.
 
 ### Scenario 4 — Supabase Free-Tier Auto-Pause Recovery
 - Free-tier Supabase projects automatically pause after **7 consecutive days of no traffic**.

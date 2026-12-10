@@ -14,6 +14,7 @@
 //     - Salary Payment History with partial/full payouts & duplicate protection
 // ============================================================================
 
+import { DEFAULT_STAFF_DAILY_RATE } from "../../config/constants";
 import { isSupabaseConfigured } from "../../lib/supabaseClient";
 import { getOwnerSession } from "../../services/authService";
 import { isUuid } from "../../services/supabaseMappers";
@@ -38,6 +39,7 @@ import type {
   StaffSalaryStatus,
 } from "../../types/system.types";
 import {
+  computeDailyAttendanceEarnings,
   computeMonthlyPayrollSummary,
   computeOvertimePay,
   computeRemainingSalary,
@@ -47,6 +49,7 @@ import {
   getPayrollWeekRange,
   getSalaryRecordAttributionMonth,
   OVERTIME_HOURLY_RATE,
+  resolveEffectiveStaffRate,
   roundCurrency,
 } from "../../utils/calculations";
 import { escapeHtml, restoreInputFocus } from "../../utils/dom";
@@ -319,7 +322,8 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
       staffList,
       salaryRecords,
       selectedMonthKey,
-      overtimeAll
+      overtimeAll,
+      attendanceAll
     );
 
     // Build active modal HTML (only one modal open at a time)
@@ -421,27 +425,156 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
     });
   }
 
-  // ---------------- HELPERS: ATTENDANCE UPSERT ----------------
+  // ---------------- HELPERS: ATTENDANCE UPSERT & LIVE PAYROLL SYNC ----------------
+  function syncAttendanceToCoveringPayroll(
+    staffId: string,
+    dateIso: string,
+    syncRemote = true
+  ): void {
+    ensureArrays();
+    const stf = ctx.state.staffMembers.find((s) => s.id === staffId);
+    if (!stf) return;
+
+    const effectiveRate = resolveEffectiveStaffRate(stf);
+    if ((stf.salaryRate ?? 0) <= 0 && effectiveRate > 0) {
+      stf.salaryRate = effectiveRate;
+    }
+
+    const week = getPayrollWeekRange(dateIso);
+    const existingIdx = ctx.state.staffSalaryRecords.findIndex(
+      (r) =>
+        r.staffMemberId === staffId &&
+        r.periodStart === week.periodStart &&
+        r.periodEnd === week.periodEnd
+    );
+    const existing =
+      existingIdx >= 0 ? ctx.state.staffSalaryRecords[existingIdx] : undefined;
+
+    if (existing && (existing.isFinalized || existing.status === "Paid")) {
+      return;
+    }
+
+    const preview = computeWeeklyPayrollPreview({
+      staff: stf,
+      attendance: ctx.state.staffAttendance,
+      overtimeRecords: ctx.state.staffOvertimeRecords,
+      periodStart: week.periodStart,
+      periodEnd: week.periodEnd,
+      adjustments: existing?.adjustments ?? 0,
+      allowPaidAbsence: existing?.allowPaidAbsence ?? false,
+      existingRecordId: existing?.id,
+    });
+
+    if (existing) {
+      if (preview.totalWeeklySalary <= 0 && existing.amountPaid <= 0) {
+        ctx.state.staffSalaryRecords.splice(existingIdx, 1);
+        return;
+      }
+      if (preview.totalWeeklySalary < existing.amountPaid) {
+        return;
+      }
+      existing.salaryRate = preview.salaryRate;
+      existing.payBasis = preview.payBasis;
+      existing.presentDays = preview.presentDays + preview.lateDays + preview.halfDays * 0.5;
+      existing.absentDays = preview.absentDays;
+      existing.unitsWorked =
+        preview.payBasis === "Hourly Rate"
+          ? Math.max(0.5, preview.loggedHours)
+          : preview.payBasis === "Fixed Weekly"
+          ? 1
+          : Math.max(0.5, preview.paidDayUnits);
+      existing.regularSalary = preview.regularSalary;
+      existing.overtimeHours = preview.approvedOvertimeHours;
+      existing.overtimePay = preview.approvedOvertimePay;
+      existing.totalEarned = preview.totalWeeklySalary;
+      existing.attributionMonth = preview.attributionMonth;
+      existing.updatedAt = formatLogbookDateNow();
+      recalcSalaryRecordFromPayments(existing);
+    } else if (preview.totalWeeklySalary > 0) {
+      const newRec: StaffSalaryRecord = {
+        id: generateNextSalaryRecordId(ctx.state.staffSalaryRecords),
+        staffMemberId: stf.id,
+        salaryRate: preview.salaryRate,
+        salaryPeriod: "Weekly",
+        payBasis: preview.payBasis,
+        periodStart: week.periodStart,
+        periodEnd: week.periodEnd,
+        attributionMonth: week.attributionMonth,
+        periodLabel: week.periodLabel,
+        unitsWorked:
+          preview.payBasis === "Hourly Rate"
+            ? Math.max(0.5, preview.loggedHours)
+            : preview.payBasis === "Fixed Weekly"
+            ? 1
+            : Math.max(0.5, preview.paidDayUnits),
+        presentDays: preview.presentDays + preview.lateDays + preview.halfDays * 0.5,
+        absentDays: preview.absentDays,
+        regularSalary: preview.regularSalary,
+        overtimeHours: preview.approvedOvertimeHours,
+        overtimePay: preview.approvedOvertimePay,
+        adjustments: 0,
+        allowPaidAbsence: false,
+        isFinalized: false,
+        totalEarned: preview.totalWeeklySalary,
+        amountPaid: 0,
+        remainingBalance: preview.totalWeeklySalary,
+        status: "Unpaid",
+        notes: "Auto-synced from daily attendance",
+        updatedAt: formatLogbookDateNow(),
+      };
+      ctx.state.staffSalaryRecords.unshift(newRec);
+    }
+
+    if (
+      syncRemote &&
+      isSupabaseConfigured() &&
+      isUuid(stf.dbId) &&
+      preview.totalWeeklySalary > 0
+    ) {
+      void flushSupabaseStateSync(ctx.state).then(() => {
+        void calculateAndSaveWeeklyPayrollInSupabase({
+          staffMemberId: stf.dbId!,
+          periodStart: week.periodStart,
+          periodEnd: week.periodEnd,
+          adjustments: existing?.adjustments ?? 0,
+          allowPaidAbsence: existing?.allowPaidAbsence ?? false,
+          notes: existing?.notes || "Auto-synced from daily attendance",
+          finalize: false,
+        });
+      });
+    }
+  }
+
   function upsertAttendance(
     staffId: string,
     dateIso: string,
     status: StaffAttendanceStatus,
     timeIn: string,
     timeOut: string,
-    remarks: string
-  ): void {
+    remarks: string,
+    syncRemotePayroll = true
+  ): StaffAttendanceRecord {
     ensureArrays();
-    const existing = ctx.state.staffAttendance.find(
+    const matches = ctx.state.staffAttendance.filter(
       (a) => a.staffMemberId === staffId && a.attendanceDate === dateIso
     );
-    if (existing) {
-      existing.status = status;
-      existing.timeIn = timeIn;
-      existing.timeOut = timeOut;
-      existing.remarks = remarks;
-      existing.updatedAt = formatTimeNow();
+    let record: StaffAttendanceRecord;
+    if (matches.length > 0) {
+      record = matches[0];
+      // Remove any accidental duplicate attendance records for the same staff + date
+      if (matches.length > 1) {
+        const dupSet = new Set(matches.slice(1));
+        ctx.state.staffAttendance = ctx.state.staffAttendance.filter(
+          (a) => !dupSet.has(a)
+        );
+      }
+      record.status = status;
+      record.timeIn = timeIn;
+      record.timeOut = timeOut;
+      record.remarks = remarks;
+      record.updatedAt = formatTimeNow();
     } else {
-      ctx.state.staffAttendance.unshift({
+      record = {
         id: `${staffId}_${dateIso}`,
         staffMemberId: staffId,
         attendanceDate: dateIso,
@@ -450,8 +583,12 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
         timeOut,
         remarks,
         updatedAt: formatTimeNow(),
-      });
+      };
+      ctx.state.staffAttendance.unshift(record);
     }
+
+    syncAttendanceToCoveringPayroll(staffId, dateIso, syncRemotePayroll);
+    return record;
   }
 
   // ---------------- OPEN WEEKLY PAYROLL MODAL ----------------
@@ -527,7 +664,8 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
       ctx.state.staffMembers,
       ctx.state.staffSalaryRecords,
       selectedMonthKey,
-      ctx.state.staffOvertimeRecords
+      ctx.state.staffOvertimeRecords,
+      ctx.state.staffAttendance
     );
     const monthLabel = formatMonthKeyLabel(selectedMonthKey);
 
@@ -613,6 +751,58 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
       render();
       return;
     }
+    if (target.hasAttribute("data-att-status")) {
+      const staffId = target.getAttribute("data-att-status") || "";
+      if (isFutureIsoDate(selectedDate)) {
+        selectedDate = getTodayIsoDate();
+        ctx.showToast("Future dates are not allowed for daily attendance.", "error");
+        render();
+        return;
+      }
+      const stf = ctx.state.staffMembers.find((s) => s.id === staffId);
+      if (!stf) return;
+      const status =
+        ((target as HTMLSelectElement).value as StaffAttendanceStatus) || "Present";
+      const inInput = container.querySelector<HTMLInputElement>(
+        `[data-att-in="${staffId}"]`
+      );
+      const outInput = container.querySelector<HTMLInputElement>(
+        `[data-att-out="${staffId}"]`
+      );
+      const remInput = container.querySelector<HTMLInputElement>(
+        `[data-att-remarks="${staffId}"]`
+      );
+      const rec = upsertAttendance(
+        staffId,
+        selectedDate,
+        status,
+        inInput?.value || "08:00",
+        outInput?.value || "17:00",
+        remInput?.value.trim() || ""
+      );
+      const dayEarned = computeDailyAttendanceEarnings(stf, rec);
+      appendAuditLog(
+        ctx.state,
+        "Staff Attendance",
+        `Marked ${stf.fullName} as ${status} on ${selectedDate} (${formatPeso(
+          dayEarned,
+          true
+        )}).`,
+        { actionType: "staff_admin", staffMemberId: staffId, recordAffected: selectedDate }
+      );
+      ctx.refreshAll();
+      ctx.showToast(
+        dayEarned > 0
+          ? `${stf.fullName} marked ${status} (${selectedDate}) — ${formatPeso(
+              dayEarned,
+              true
+            )} immediately reflected in salary.`
+          : `${stf.fullName} marked ${status} (${selectedDate}) — \u20B10.00 for this day.`,
+        "success"
+      );
+      return;
+    }
+
     if (target.id === "attHistoryStatusSel") {
       historyStatusFilter = (target as HTMLSelectElement).value as
         | "ALL"
@@ -972,22 +1162,34 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
         `[data-att-remarks="${staffId}"]`
       );
       const status = (statusSel?.value as StaffAttendanceStatus) || "Present";
-      upsertAttendance(
+      const rec = upsertAttendance(
         staffId,
         selectedDate,
         status,
-        inInput?.value || "",
-        outInput?.value || "",
+        inInput?.value || "08:00",
+        outInput?.value || "17:00",
         remInput?.value.trim() || ""
       );
+      const dayEarned = computeDailyAttendanceEarnings(stf, rec);
       appendAuditLog(
         ctx.state,
         "Staff Attendance",
-        `Marked ${stf.fullName} as ${status} on ${selectedDate}.`,
+        `Marked ${stf.fullName} as ${status} on ${selectedDate} (${formatPeso(
+          dayEarned,
+          true
+        )}).`,
         { actionType: "staff_admin", staffMemberId: staffId, recordAffected: selectedDate }
       );
       ctx.refreshAll();
-      ctx.showToast(`Attendance saved for ${stf.fullName} (${status}).`);
+      ctx.showToast(
+        dayEarned > 0
+          ? `Attendance saved for ${stf.fullName} (${status}) — ${formatPeso(
+              dayEarned,
+              true
+            )} reflected in salary.`
+          : `Attendance saved for ${stf.fullName} (${status}).`,
+        "success"
+      );
       return;
     }
 
@@ -1356,7 +1558,7 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
       const payBasis = ((
         document.getElementById("stfModalPayBasis") as HTMLSelectElement | null
       )?.value || "Daily Rate") as StaffPayBasis;
-      const salaryRate = Math.max(
+      const rawSalaryRate = Math.max(
         0,
         roundCurrency(
           Number(
@@ -1368,6 +1570,12 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
           ) || 0
         )
       );
+      const salaryRate =
+        rawSalaryRate > 0
+          ? rawSalaryRate
+          : payBasis === "Daily Rate"
+          ? DEFAULT_STAFF_DAILY_RATE
+          : 0;
       const accountStatus = ((
         document.getElementById("stfModalStatus") as HTMLSelectElement | null
       )?.value || "Active") as "Active" | "Inactive";

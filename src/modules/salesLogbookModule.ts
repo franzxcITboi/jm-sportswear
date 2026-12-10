@@ -20,9 +20,14 @@ import {
   downloadXlsxBlob,
   type SalesLedgerExcelRow,
 } from "../utils/excelExport";
+import {
+  isPrivateProofStorageReference,
+  resolveStoredImageUrl,
+} from "../services/storageService";
 import { formatPeso, getTodayIsoDate } from "../utils/formatters";
 import { renderJerseyPesoIcon, renderSearchBoxHtml } from "../utils/icons";
 import { renderInfoTip } from "../utils/infoTip";
+import { logWarn } from "../utils/logger";
 import {
   buildSalesLedgerPdfBytes,
   isLikelyMobileOrWebView,
@@ -45,6 +50,36 @@ export function initSalesLogbookModule(ctx: ModuleContext): {
   render: () => void;
 } {
   const container = document.getElementById("salesLogbookPageContent");
+  function hydratePrivateProofImages(root: ParentNode): void {
+    root
+      .querySelectorAll<HTMLImageElement>("[data-private-proof-image-ref]")
+      .forEach((image) => {
+        const reference =
+          image.getAttribute("data-private-proof-image-ref") || "";
+        if (!reference) return;
+        void resolveStoredImageUrl(reference)
+          .then((url) => {
+            if (image.isConnected) image.src = url;
+          })
+          .catch((err) => {
+            logWarn("SalesLogbook", "Could not load private payment proof.", err);
+          });
+      });
+    root
+      .querySelectorAll<HTMLElement>("[data-private-proof-preview-ref]")
+      .forEach((preview) => {
+        const reference =
+          preview.getAttribute("data-private-proof-preview-ref") || "";
+        if (!reference) return;
+        void resolveStoredImageUrl(reference)
+          .then((url) => {
+            if (preview.isConnected) preview.setAttribute("data-preview-src", url);
+          })
+          .catch((err) => {
+            logWarn("SalesLogbook", "Could not load private proof preview.", err);
+          });
+      });
+  }
   let filterType = "ALL";
   let categoryFilter: CategoryFilterMode = "ALL";
   let dateFilter: DateFilterMode = "ALL";
@@ -349,8 +384,28 @@ export function initSalesLogbookModule(ctx: ModuleContext): {
                 ? `<div class="ledger-sub-meta">Ref: <code>${escapeHtml(entry.referenceNumber)}</code></div>`
                 : "";
               const proofCell = entry.paymentProofImage
-                ? `<button type="button" class="proof-inline-chip" data-preview-src="${escapeHtml(entry.paymentProofImage)}" data-preview-title="Payment Proof — ${escapeHtml(entry.logNo)}">
-                    <img src="${escapeHtml(entry.paymentProofImage)}" alt="Proof" />
+                ? `<button type="button" class="proof-inline-chip" data-preview-src="${
+                    isPrivateProofStorageReference(entry.paymentProofImage)
+                      ? ""
+                      : escapeHtml(entry.paymentProofImage)
+                  }" ${
+                    isPrivateProofStorageReference(entry.paymentProofImage)
+                      ? `data-private-proof-preview-ref="${escapeHtml(
+                          entry.paymentProofImage
+                        )}"`
+                      : ""
+                  } data-preview-title="Payment Proof — ${escapeHtml(entry.logNo)}">
+                    <img src="${
+                      isPrivateProofStorageReference(entry.paymentProofImage)
+                        ? ""
+                        : escapeHtml(entry.paymentProofImage)
+                    }" ${
+                      isPrivateProofStorageReference(entry.paymentProofImage)
+                        ? `data-private-proof-image-ref="${escapeHtml(
+                            entry.paymentProofImage
+                          )}"`
+                        : ""
+                    } alt="Proof" />
                     <span>View</span>
                   </button>`
                 : `<span class="ledger-empty-dash">—</span>`;
@@ -508,6 +563,7 @@ export function initSalesLogbookModule(ctx: ModuleContext): {
         </div>
       </section>
     `;
+    hydratePrivateProofImages(container);
   }
 
   container?.addEventListener("input", (e) => {
@@ -536,8 +592,27 @@ export function initSalesLogbookModule(ctx: ModuleContext): {
     }
   });
 
-  container?.addEventListener("click", (e) => {
+  container?.addEventListener("click", async (e) => {
     const target = e.target as HTMLElement;
+    const privateProofPreview = target.closest<HTMLElement>(
+      "[data-private-proof-preview-ref]"
+    );
+    if (privateProofPreview) {
+      try {
+        const src = await resolveStoredImageUrl(
+          privateProofPreview.getAttribute("data-private-proof-preview-ref") || ""
+        );
+        ctx.openImagePreview(
+          src,
+          privateProofPreview.getAttribute("data-preview-title") || "Payment Proof"
+        );
+      } catch (err) {
+        logWarn("SalesLogbook", "Could not open private payment proof.", err);
+        ctx.showToast("Payment proof could not be loaded. Please try again.", "error");
+      }
+      return;
+    }
+
     if (handleImagePreviewClick(target, ctx.openImagePreview, "Payment Proof")) {
       return;
     }

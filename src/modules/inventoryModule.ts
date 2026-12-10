@@ -20,8 +20,17 @@ import {
   renderMultiValueBadgesHtml,
   toggleMultiValue,
 } from "../components/multiSelectPicker";
+import {
+  normalizeCustomSizeCode,
+  sortSizeCodes,
+  STANDARD_SIZES,
+} from "../config/constants";
 import { isSupabaseConfigured } from "../lib/supabaseClient";
 import { getOwnerSession } from "../services/authService";
+import {
+  removeImageFromSupabaseStorage,
+  uploadImageToSupabaseStorage,
+} from "../services/storageService";
 import { isUuid } from "../services/supabaseMappers";
 import {
   deleteInventoryItemInSupabase,
@@ -55,7 +64,6 @@ import {
   renderStackedJerseysIcon,
 } from "../utils/icons";
 import { renderInfoTip } from "../utils/infoTip";
-import { compressImageFile } from "../utils/imageCompressor";
 import { logError } from "../utils/logger";
 import type { ModuleContext } from "./moduleTypes";
 
@@ -71,28 +79,7 @@ const FINISHED_GOODS_CATEGORIES = [
   "General Apparel",
 ];
 
-const DEFAULT_RESTOCK_SIZES = ["XS", "S", "M", "L", "XL", "XXL"];
-
-function sortSizeCodes(codes: string[]): string[] {
-  const rank = new Map<string, number>([
-    ["XS", 1],
-    ["S", 2],
-    ["M", 3],
-    ["L", 4],
-    ["XL", 5],
-    ["XXL", 6],
-    ["2XL", 6],
-    ["3XL", 7],
-    ["XXXL", 7],
-    ["4XL", 8],
-  ]);
-  return [...codes].sort((a, b) => {
-    const ra = rank.get(a.toUpperCase()) ?? 99;
-    const rb = rank.get(b.toUpperCase()) ?? 99;
-    if (ra !== rb) return ra - rb;
-    return a.localeCompare(b);
-  });
-}
+const DEFAULT_RESTOCK_SIZES: readonly string[] = STANDARD_SIZES;
 
 function validateSizeQtyString(raw: string): {
   valid: boolean;
@@ -161,6 +148,8 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
   let isReloadingInventory = false;
   let stagedImage: string | undefined;
   let stagedImageName: string | undefined;
+  let modalImageRemoved = false;
+  let isUploadingModalImage = false;
   let pendingPhotoItemId: string | null = null;
   let showMovements = false;
   let isSubmittingRestock = false;
@@ -240,18 +229,36 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
     const uploadBox = document.getElementById("invModalUploadBox");
     if (!uploadBox) return;
     const leftEl = uploadBox.querySelector<HTMLElement>(".upload-left");
-    if (!leftEl) return;
-    leftEl.innerHTML = `${
-      imgSrc
-        ? `<img src="${escapeHtml(imgSrc)}" alt="Preview" class="upload-thumb" />`
-        : `<div class="upload-placeholder-icon">+</div>`
+    const actionsEl = uploadBox.querySelector<HTMLElement>(".upload-actions");
+    if (leftEl) {
+      leftEl.innerHTML = `${
+        imgSrc
+          ? `<img src="${escapeHtml(imgSrc)}" alt="Preview" class="upload-thumb" data-preview-src="${escapeHtml(
+              imgSrc
+            )}" data-preview-title="Product Photo" />`
+          : `<button type="button" class="upload-placeholder-icon" data-inv-trigger-photo title="Upload product photo" aria-label="Upload product photo">+</button>`
+      }
+      <div class="upload-meta">
+        <span class="upload-title">Product Photo</span>
+        <span class="upload-sub">${escapeHtml(
+          isUploadingModalImage
+            ? "Uploading to storage..."
+            : fileName || "JPG, PNG, WEBP (max 5 MB)"
+        )}</span>
+      </div>`;
     }
-    <div class="upload-meta">
-      <span class="upload-title">Product Photo</span>
-      <span class="upload-sub">${escapeHtml(
-        fileName || "Optional (JPG, PNG, WEBP)"
-      )}</span>
-    </div>`;
+    if (actionsEl) {
+      actionsEl.innerHTML = `
+        <button type="button" id="invModalPickImgBtn" class="btn btn-light btn-sm" ${
+          isUploadingModalImage ? "disabled" : ""
+        }>${isUploadingModalImage ? "Uploading..." : imgSrc ? "Replace" : "Upload"}</button>
+        ${
+          imgSrc && !isUploadingModalImage
+            ? `<button type="button" id="invModalRemoveImgBtn" class="btn btn-danger-outline btn-sm">Remove</button>`
+            : ""
+        }
+      `;
+    }
   }
 
   async function reloadInventoryFromSupabase(): Promise<void> {
@@ -537,17 +544,13 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
   }
 
   function addCustomSizeToMatrix(raw: string): void {
-    const clean = raw
-      .trim()
-      .toUpperCase()
-      .replace(/[^A-Z0-9\-_]/g, "")
-      .slice(0, 16);
+    const clean = normalizeCustomSizeCode(raw);
     if (!clean) {
-      ctx.showToast("Enter a custom size label (e.g., 3XL, 4XL, FREE).");
+      ctx.showToast("Enter a custom size label (e.g., 3XL, 4XL, FREE).", "advisory");
       return;
     }
     if (modalSizeList.includes(clean)) {
-      ctx.showToast(`Size ${clean} is already in the size grid.`);
+      ctx.showToast(`Size ${clean} is already in the size grid.`, "advisory");
       return;
     }
     modalSizeList = sortSizeCodes([...modalSizeList, clean]);
@@ -684,15 +687,16 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
                   : "status-available";
 
               const thumbHtml = item.imageUrl
-                ? `<div class="product-thumb-wrap" data-preview-src="${escapeHtml(item.imageUrl)}" data-preview-title="${escapeHtml(item.itemName)}" title="View photo">
+                ? `<div class="product-thumb-wrap" data-preview-src="${escapeHtml(item.imageUrl)}" data-preview-title="${escapeHtml(item.itemName)}" title="View product photo">
                     <img src="${escapeHtml(item.imageUrl)}" alt="${escapeHtml(item.itemName)}" />
                   </div>`
-                : `<div class="product-thumb-wrap" data-upload-photo-id="${escapeHtml(item.id)}" title="Click to upload product photo">
+                : `<button type="button" class="product-thumb-wrap" data-upload-photo-id="${escapeHtml(item.id)}" title="Click (+) to upload product photo" aria-label="Upload photo for ${escapeHtml(item.itemName)}" style="position:relative;border:none;background:transparent;padding:0;cursor:pointer;">
                     ${renderMiniJerseyThumbHtml({
                       colorway: item.colorInfo,
                       label: item.itemName,
                     })}
-                  </div>`;
+                    <span class="product-thumb-upload-badge" aria-hidden="true">+</span>
+                  </button>`;
 
               return `<tr>
                 <td>
@@ -946,25 +950,49 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
             </div>`;
             })()}
 
-            <div id="invModalUploadBox" class="upload-box" style="margin-top:4px;">
-              <input type="file" id="invModalImageInput" accept="image/jpeg,image/png,image/webp,image/*" hidden />
+            ${(() => {
+              const currentModalImg =
+                stagedImage || (!modalImageRemoved ? activeModalItem?.imageUrl : undefined);
+              return `<div id="invModalUploadBox" class="upload-box" style="margin-top:4px;">
+              <input type="file" id="invModalImageInput" accept="image/jpeg,image/png,image/webp" hidden />
               <div class="upload-left">
                 ${
-                  stagedImage || activeModalItem?.imageUrl
-                    ? `<img src="${
-                        stagedImage || activeModalItem?.imageUrl
-                      }" alt="Preview" class="upload-thumb" />`
-                    : `<div class="upload-placeholder-icon">+</div>`
+                  currentModalImg
+                    ? `<img src="${escapeHtml(
+                        currentModalImg
+                      )}" alt="Preview" class="upload-thumb" data-preview-src="${escapeHtml(
+                        currentModalImg
+                      )}" data-preview-title="Product Photo" />`
+                    : `<button type="button" class="upload-placeholder-icon" data-inv-trigger-photo title="Upload product photo" aria-label="Upload product photo">+</button>`
                 }
                 <div class="upload-meta">
                   <span class="upload-title">Product Photo</span>
                   <span class="upload-sub">${escapeHtml(
-                    stagedImageName || "Optional (JPG, PNG, WEBP)"
+                    isUploadingModalImage
+                      ? "Uploading to storage..."
+                      : stagedImageName ||
+                          (currentModalImg ? "Saved photo attached" : "JPG, PNG, WEBP (max 5 MB)")
                   )}</span>
                 </div>
               </div>
-              <button type="button" id="invModalPickImgBtn" class="btn btn-light btn-sm">Upload</button>
-            </div>
+              <div class="upload-actions">
+                <button type="button" id="invModalPickImgBtn" class="btn btn-light btn-sm" ${
+                  isUploadingModalImage ? "disabled" : ""
+                }>${
+                  isUploadingModalImage
+                    ? "Uploading..."
+                    : currentModalImg
+                    ? "Replace"
+                    : "Upload"
+                }</button>
+                ${
+                  currentModalImg && !isUploadingModalImage
+                    ? `<button type="button" id="invModalRemoveImgBtn" class="btn btn-danger-outline btn-sm">Remove</button>`
+                    : ""
+                }
+              </div>
+            </div>`;
+            })()}
 
             <div class="jm-modal-actions">
               <button type="button" id="invCancelModalBtn" class="btn btn-light" ${
@@ -997,15 +1025,8 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
           <div class="title-with-tip">
             ${renderStackedJerseysIcon("slate", "sm")}
             <h2>Finished Goods Inventory</h2>
-            ${renderInfoTip("Manage ready-to-sell sportswear inventory. Click Restock Products to add new items or replenish existing stock.")}
           </div>
-          <div class="toolbar-group">
-            ${renderSearchBoxHtml({
-              id: "invSearchInput",
-              value: searchQuery,
-              placeholder: "Search products, color, or specs...",
-              extraClass: "search-box-wide",
-            })}
+          <div class="toolbar-group inv-primary-actions">
             <button type="button" id="openRecordFgSaleBtn" class="btn btn-light btn-sm" ${
               blankItems.filter((i) => i.qty > 0).length === 0 ? "disabled" : ""
             }>
@@ -1028,19 +1049,27 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
             : ""
         }
 
-        <div class="toolbar-group" style="padding-bottom:6px;">
-          <button type="button" class="btn ${
-            stockFilter === "ALL" ? "btn-red" : "btn-light"
-          } btn-sm" data-stock-filter="ALL">All (${blankItems.length})</button>
-          <button type="button" class="btn ${
-            stockFilter === "In Stock" ? "btn-red" : "btn-light"
-          } btn-sm" data-stock-filter="In Stock">In Stock (${inStockCount})</button>
-          <button type="button" class="btn ${
-            stockFilter === "Low Stock" ? "btn-red" : "btn-light"
-          } btn-sm" data-stock-filter="Low Stock">Low Stock (${lowStockCount})</button>
-          <button type="button" class="btn ${
-            stockFilter === "Out of Stock" ? "btn-red" : "btn-light"
-          } btn-sm" data-stock-filter="Out of Stock">Out of Stock (${outOfStockCount})</button>
+        <div class="inv-filter-toolbar">
+          <div class="toolbar-group">
+            <button type="button" class="btn ${
+              stockFilter === "ALL" ? "btn-red" : "btn-light"
+            } btn-sm" data-stock-filter="ALL">All (${blankItems.length})</button>
+            <button type="button" class="btn ${
+              stockFilter === "In Stock" ? "btn-red" : "btn-light"
+            } btn-sm" data-stock-filter="In Stock">In Stock (${inStockCount})</button>
+            <button type="button" class="btn ${
+              stockFilter === "Low Stock" ? "btn-red" : "btn-light"
+            } btn-sm" data-stock-filter="Low Stock">Low Stock (${lowStockCount})</button>
+            <button type="button" class="btn ${
+              stockFilter === "Out of Stock" ? "btn-red" : "btn-light"
+            } btn-sm" data-stock-filter="Out of Stock">Out of Stock (${outOfStockCount})</button>
+          </div>
+          ${renderSearchBoxHtml({
+            id: "invSearchInput",
+            value: searchQuery,
+            placeholder: "Search products, color, or specs...",
+            extraClass: "search-box-wide",
+          })}
         </div>
 
         <div class="table-scroll">
@@ -1352,6 +1381,8 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
     hydrateModalDraftFromItem(mode, targetItem);
     stagedImage = undefined;
     stagedImageName = undefined;
+    modalImageRemoved = false;
+    isUploadingModalImage = false;
     modalOpen = true;
     render();
   }
@@ -1362,6 +1393,8 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
     modalSaveError = "";
     stagedImage = undefined;
     stagedImageName = undefined;
+    modalImageRemoved = false;
+    isUploadingModalImage = false;
     render();
   }
 
@@ -1563,31 +1596,73 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
     }
 
     if (target.id === "invModalImageInput") {
-      const file = (target as HTMLInputElement).files?.[0];
+      const inputEl = target as HTMLInputElement;
+      const file = inputEl.files?.[0];
+      inputEl.value = "";
       if (!file) return;
+      const existingItem =
+        modalMode === "edit" || modalMode === "restock"
+          ? ctx.state.inventory.find((i) => i.id === targetItemId)
+          : undefined;
+      isUploadingModalImage = true;
+      patchModalPhotoPreviewInPlace(
+        stagedImage || (!modalImageRemoved ? existingItem?.imageUrl : undefined),
+        file.name
+      );
       try {
-        stagedImage = await compressImageFile(file, 480, 0.8);
-        stagedImageName = file.name;
-        patchModalPhotoPreviewInPlace(stagedImage, stagedImageName);
+        const upRes = await uploadImageToSupabaseStorage({
+          file,
+          folder: "products",
+          maxDimension: 720,
+          quality: 0.84,
+        });
+        if (!upRes.success || !upRes.url) {
+          ctx.showToast(
+            upRes.error || "Failed to upload product photo. Use JPG, PNG, or WEBP (max 5 MB).",
+            "error"
+          );
+          return;
+        }
+        stagedImage = upRes.url;
+        stagedImageName = upRes.fileName || file.name;
+        modalImageRemoved = false;
+        ctx.showToast(`Product photo "${stagedImageName}" ready.`, "success");
       } catch (err) {
-        logError("Inventory", "Failed to compress product photo.", err);
-        ctx.showToast("Failed to process image. Use JPG, PNG, or WEBP.");
+        logError("Inventory", "Failed to upload product photo.", err);
+        ctx.showToast("Failed to process image. Use JPG, PNG, or WEBP (max 5 MB).", "error");
+      } finally {
+        isUploadingModalImage = false;
+        patchModalPhotoPreviewInPlace(
+          stagedImage || (!modalImageRemoved ? existingItem?.imageUrl : undefined),
+          stagedImageName
+        );
       }
       return;
     }
 
     if (target.id === "invQuickPhotoInput" && pendingPhotoItemId) {
-      const file = (target as HTMLInputElement).files?.[0];
+      const inputEl = target as HTMLInputElement;
+      const file = inputEl.files?.[0];
+      inputEl.value = "";
       const item = ctx.state.inventory.find((i) => i.id === pendingPhotoItemId);
       pendingPhotoItemId = null;
       if (!file || !item) return;
       try {
-        const compressed = await compressImageFile(file, 480, 0.8);
-        const candidate: InventoryItem = { ...item, imageUrl: compressed };
+        const upRes = await uploadImageToSupabaseStorage({
+          file,
+          folder: "products",
+          maxDimension: 720,
+          quality: 0.84,
+        });
+        if (!upRes.success || !upRes.url) {
+          ctx.showToast(upRes.error || "Unable to upload product photo.", "error");
+          return;
+        }
+        const candidate: InventoryItem = { ...item, imageUrl: upRes.url };
         if (isSupabaseConfigured()) {
           const session = getOwnerSession();
           if (!session?.userId) {
-            ctx.showToast("Your owner session has expired. Please sign in again.");
+            ctx.showToast("Your owner session has expired. Please sign in again.", "error");
             return;
           }
           const saveRes = await saveInventoryItemToSupabase({
@@ -1603,20 +1678,21 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
           });
           if (!saveRes.success || !saveRes.data) {
             ctx.showToast(
-              saveRes.error || "Unable to save product photo to Supabase."
+              saveRes.error || "Unable to save product photo to Supabase.",
+              "error"
             );
             return;
           }
           Object.assign(item, saveRes.data.item);
         } else {
-          item.imageUrl = compressed;
+          item.imageUrl = upRes.url;
         }
         saveSystemState(ctx.state);
         ctx.refreshAll();
-        ctx.showToast(`Photo updated and saved for ${item.itemName}.`);
+        ctx.showToast(`Photo uploaded and saved for ${item.itemName}.`, "success");
       } catch (err) {
         logError("Inventory", "Quick photo upload failed.", err);
-        ctx.showToast("Unable to upload image.");
+        ctx.showToast("Unable to upload image.", "error");
       }
     }
   });
@@ -1769,8 +1845,25 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
       return;
     }
 
-    if (target.closest("#invModalPickImgBtn")) {
-      document.getElementById("invModalImageInput")?.click();
+    if (
+      target.closest("#invModalPickImgBtn") ||
+      target.closest("[data-inv-trigger-photo]")
+    ) {
+      if (!isUploadingModalImage) {
+        document.getElementById("invModalImageInput")?.click();
+      }
+      return;
+    }
+
+    if (target.closest("#invModalRemoveImgBtn")) {
+      if (stagedImage) {
+        void removeImageFromSupabaseStorage(stagedImage);
+      }
+      stagedImage = undefined;
+      stagedImageName = undefined;
+      modalImageRemoved = true;
+      patchModalPhotoPreviewInPlace(undefined, undefined);
+      ctx.showToast("Product photo removed.", "info");
       return;
     }
 
@@ -2295,6 +2388,10 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
           if (v > 0) nextSizeBreakdown[k] = v;
         }
 
+        const resolvedEditImg = modalImageRemoved
+          ? undefined
+          : stagedImage || existing.imageUrl;
+
         const candidate: InventoryItem = {
           ...existing,
           itemName: name,
@@ -2306,7 +2403,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
           lowStockThreshold: threshold,
           qty: isLegacyUntrackedEdit ? existing.qty : prevQty,
           status: computeStockStatus(effectiveEditQty, threshold),
-          imageUrl: stagedImage || existing.imageUrl,
+          imageUrl: resolvedEditImg,
         };
 
         const persisted = await persistMetadataOnly(
@@ -2412,7 +2509,8 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
           existingMatch.productSubcategory !== category ||
           existingMatch.colorInfo !== colorInfo ||
           (specs && existingMatch.description !== specs) ||
-          Boolean(stagedImage);
+          Boolean(stagedImage) ||
+          modalImageRemoved;
 
         if (metadataChanged) {
           const metaRes = await persistMetadataOnly({
@@ -2422,7 +2520,9 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
             description: specs || existingMatch.description,
             unitPrice: price,
             lowStockThreshold: threshold,
-            imageUrl: stagedImage || existingMatch.imageUrl,
+            imageUrl: modalImageRemoved
+              ? undefined
+              : stagedImage || existingMatch.imageUrl,
           });
           if (!metaRes.ok || !metaRes.savedItem) return;
           Object.assign(existingMatch, metaRes.savedItem);

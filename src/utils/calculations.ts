@@ -5,7 +5,10 @@
 // and verified sales revenue breakdowns.
 // ============================================================================
 
-import { DEFAULT_LOW_STOCK_THRESHOLD } from "../config/constants";
+import {
+  DEFAULT_LOW_STOCK_THRESHOLD,
+  DEFAULT_STAFF_DAILY_RATE,
+} from "../config/constants";
 import type {
   CustomOrder,
   OrderPaymentStatus,
@@ -293,6 +296,47 @@ export interface WeeklyPayrollPreview {
 }
 
 /**
+ * Resolves the authoritative rate for a staff member. Daily Rate staff default
+ * to ₱650.00/day (`DEFAULT_STAFF_DAILY_RATE`) whenever no custom non-zero rate
+ * was saved, ensuring Present attendance immediately reflects ₱650.00.
+ */
+export function resolveEffectiveStaffRate(
+  staff: Pick<StaffMember, "salaryRate" | "payBasis" | "salaryPeriod">
+): number {
+  const basis: StaffPayBasis =
+    staff.payBasis ||
+    (staff.salaryPeriod === "Weekly" ? "Fixed Weekly" : "Daily Rate");
+  const raw = Math.max(0, roundCurrency(staff.salaryRate ?? 0));
+  if (raw > 0) return raw;
+  return basis === "Daily Rate" ? DEFAULT_STAFF_DAILY_RATE : 0;
+}
+
+/**
+ * Computes the single-day attendance earnings for a staff member on a given date
+ * (`Present` / `Late` = 100% daily rate ₱650, `Half Day` = 50% ₱325, `Absent` / `On Leave` = ₱0).
+ */
+export function computeDailyAttendanceEarnings(
+  staff: Pick<StaffMember, "salaryRate" | "payBasis" | "salaryPeriod">,
+  att?: Pick<StaffAttendanceRecord, "status" | "timeIn" | "timeOut"> | null
+): number {
+  if (!att || att.status === "Absent" || att.status === "On Leave") return 0;
+  const basis: StaffPayBasis =
+    staff.payBasis ||
+    (staff.salaryPeriod === "Weekly" ? "Fixed Weekly" : "Daily Rate");
+  const rate = resolveEffectiveStaffRate(staff);
+  if (basis === "Hourly Rate") {
+    const hrs = computeAttendanceLoggedHours(att as StaffAttendanceRecord);
+    return roundCurrency(hrs * rate);
+  }
+  if (basis === "Fixed Weekly") {
+    const unit = att.status === "Half Day" ? 0.5 : 1;
+    return roundCurrency((rate / 6) * unit);
+  }
+  const unit = att.status === "Half Day" ? 0.5 : 1;
+  return roundCurrency(unit * rate);
+}
+
+/**
  * Pure weekly payroll calculation mirroring the authoritative PostgreSQL
  * `calculate_and_save_weekly_payroll()` RPC for live owner pre-payment review.
  */
@@ -309,7 +353,7 @@ export function computeWeeklyPayrollPreview(params: {
   const payBasis: StaffPayBasis =
     params.staff.payBasis ||
     (params.staff.salaryPeriod === "Weekly" ? "Fixed Weekly" : "Daily Rate");
-  const salaryRate = Math.max(0, roundCurrency(params.staff.salaryRate ?? 0));
+  const salaryRate = resolveEffectiveStaffRate(params.staff);
   const allowPaidAbsence = Boolean(params.allowPaidAbsence);
   const adjustments = roundCurrency(params.adjustments ?? 0);
 
@@ -454,29 +498,65 @@ export interface OverallMonthlyPayrollSummary {
   perStaff: StaffMonthlySummaryRow[];
 }
 
+function doesSalaryRecordCoverWeek(
+  rec: StaffSalaryRecord,
+  periodStart: string,
+  periodEnd: string
+): boolean {
+  if (rec.periodStart && rec.periodEnd) {
+    return rec.periodStart <= periodEnd && rec.periodEnd >= periodStart;
+  }
+  const dates = String(rec.periodLabel || "").match(/\d{4}-\d{2}-\d{2}/g);
+  if (dates && dates.length > 0) {
+    if (dates.length >= 2) {
+      return dates[0] <= periodEnd && dates[dates.length - 1] >= periodStart;
+    }
+    return dates[0] >= periodStart && dates[0] <= periodEnd;
+  }
+  return false;
+}
+
 /**
- * Consolidates all payroll records belonging to `monthKey` (`YYYY-MM`) PLUS any
- * owner-approved overtime records not yet linked into a payroll record for that
- * month — guaranteeing immediate reflection/discard of OT pay with ZERO
- * double-counting across weeks or months.
+ * Consolidates monthly payroll for `monthKey` (`YYYY-MM`) using attendance records
+ * as the live source of truth for unfinalized/uncovered weeks while preserving
+ * finalized/paid historical payroll records and preventing any double-counting.
  */
 export function computeMonthlyPayrollSummary(
   staffMembers: StaffMember[],
   salaryRecords: StaffSalaryRecord[],
   monthKey: string,
-  overtimeRecords: StaffOvertimeRecord[] = []
+  overtimeRecords: StaffOvertimeRecord[] = [],
+  attendanceRecords: StaffAttendanceRecord[] = []
 ): OverallMonthlyPayrollSummary {
   const staffMap = new Map(staffMembers.map((s) => [s.id, s]));
   const seenRecordIds = new Set<string>();
   const allKnownSalaryIds = new Set<string>();
+  const accountedOvertimeIds = new Set<string>();
+  const allSalaryByStaff = new Map<string, StaffSalaryRecord[]>();
   const monthRecords: StaffSalaryRecord[] = [];
+
+  // Deduplicate attendance by (staffMemberId, attendanceDate) so duplicate rows never inflate pay
+  const dedupedAttendance: StaffAttendanceRecord[] = [];
+  const seenAttKeys = new Set<string>();
+  for (const att of attendanceRecords || []) {
+    if (!att?.staffMemberId || !att?.attendanceDate) continue;
+    const key = `${att.staffMemberId}::${att.attendanceDate}`;
+    if (seenAttKeys.has(key)) continue;
+    seenAttKeys.add(key);
+    dedupedAttendance.push(att);
+  }
 
   for (const rec of salaryRecords || []) {
     if (rec.id) allKnownSalaryIds.add(rec.id);
     if (rec.dbId) allKnownSalaryIds.add(rec.dbId);
     if (seenRecordIds.has(rec.id)) continue;
-    if (getSalaryRecordAttributionMonth(rec) !== monthKey) continue;
     seenRecordIds.add(rec.id);
+
+    const list = allSalaryByStaff.get(rec.staffMemberId) || [];
+    list.push(rec);
+    allSalaryByStaff.set(rec.staffMemberId, list);
+
+    if (getSalaryRecordAttributionMonth(rec) !== monthKey) continue;
     monthRecords.push(rec);
   }
 
@@ -500,18 +580,46 @@ export function computeMonthlyPayrollSummary(
       status: "Unpaid" as StaffSalaryStatus,
     };
 
-    const otHours = Math.max(0, roundCurrency(rec.overtimeHours ?? 0));
-    const otPay =
+    let otHours = Math.max(0, roundCurrency(rec.overtimeHours ?? 0));
+    let otPay =
       rec.overtimePay !== undefined
         ? Math.max(0, roundCurrency(rec.overtimePay))
         : computeOvertimePay(otHours);
     const adj = roundCurrency(rec.adjustments ?? 0);
-    const reg =
+    let reg =
       rec.regularSalary !== undefined
         ? Math.max(0, roundCurrency(rec.regularSalary))
         : Math.max(0, roundCurrency(rec.totalEarned - otPay - adj));
-    const earned = Math.max(0, roundCurrency(rec.totalEarned));
+    let earned = Math.max(0, roundCurrency(rec.totalEarned));
     const paid = Math.max(0, roundCurrency(rec.amountPaid));
+
+    // Live attendance source-of-truth recalculation for unfinalized weekly records
+    if (
+      stf &&
+      !rec.isFinalized &&
+      rec.status !== "Paid" &&
+      rec.periodStart &&
+      rec.periodEnd &&
+      dedupedAttendance.length > 0
+    ) {
+      const livePreview = computeWeeklyPayrollPreview({
+        staff: stf,
+        attendance: dedupedAttendance,
+        overtimeRecords,
+        periodStart: rec.periodStart,
+        periodEnd: rec.periodEnd,
+        adjustments: adj,
+        allowPaidAbsence: rec.allowPaidAbsence,
+        existingRecordId: rec.id,
+      });
+      if (livePreview.totalWeeklySalary >= paid) {
+        reg = livePreview.regularSalary;
+        otHours = livePreview.approvedOvertimeHours;
+        otPay = livePreview.approvedOvertimePay;
+        earned = livePreview.totalWeeklySalary;
+        livePreview.includedOvertimeIds.forEach((id) => accountedOvertimeIds.add(id));
+      }
+    }
 
     existing.recordsCount += 1;
     existing.regularSalary = roundCurrency(existing.regularSalary + reg);
@@ -529,10 +637,96 @@ export function computeMonthlyPayrollSummary(
     byStaff.set(rec.staffMemberId, existing);
   }
 
-  // Immediately reflect approved overtime records NOT already counted in a linked payroll record
+  // Step 2: Reflect attendance earnings immediately for weeks not yet saved in staff_salary_records
+  let derivedWeekRecordsCount = 0;
+  const candidateWeeksByStaff = new Map<
+    string,
+    Map<string, { periodStart: string; periodEnd: string }>
+  >();
+  for (const att of dedupedAttendance) {
+    if (att.status === "Absent" || att.status === "On Leave") continue;
+    const wk = getPayrollWeekRange(att.attendanceDate);
+    if (wk.attributionMonth !== monthKey) continue;
+    let staffWeeks = candidateWeeksByStaff.get(att.staffMemberId);
+    if (!staffWeeks) {
+      staffWeeks = new Map();
+      candidateWeeksByStaff.set(att.staffMemberId, staffWeeks);
+    }
+    staffWeeks.set(`${wk.periodStart}..${wk.periodEnd}`, {
+      periodStart: wk.periodStart,
+      periodEnd: wk.periodEnd,
+    });
+  }
+
+  for (const [staffId, weeksMap] of candidateWeeksByStaff.entries()) {
+    const stf = staffMap.get(staffId);
+    if (!stf) continue;
+    const staffRecs = allSalaryByStaff.get(staffId) || [];
+
+    for (const wk of weeksMap.values()) {
+      const alreadyCovered = staffRecs.some((r) =>
+        doesSalaryRecordCoverWeek(r, wk.periodStart, wk.periodEnd)
+      );
+      if (alreadyCovered) continue;
+
+      const preview = computeWeeklyPayrollPreview({
+        staff: stf,
+        attendance: dedupedAttendance,
+        overtimeRecords,
+        periodStart: wk.periodStart,
+        periodEnd: wk.periodEnd,
+      });
+      if (preview.totalWeeklySalary <= 0) continue;
+
+      preview.includedOvertimeIds.forEach((id) => accountedOvertimeIds.add(id));
+      derivedWeekRecordsCount += 1;
+
+      const existing = byStaff.get(staffId) || {
+        staffMemberId: staffId,
+        staffName: stf.fullName || staffId,
+        positionTitle: stf.positionTitle || "",
+        monthKey,
+        recordsCount: 0,
+        regularSalary: 0,
+        overtimeHours: 0,
+        overtimePay: 0,
+        adjustments: 0,
+        totalEarned: 0,
+        totalPaid: 0,
+        remainingUnpaid: 0,
+        status: "Unpaid" as StaffSalaryStatus,
+      };
+
+      existing.recordsCount += 1;
+      existing.regularSalary = roundCurrency(
+        existing.regularSalary + preview.regularSalary
+      );
+      existing.overtimeHours = roundCurrency(
+        existing.overtimeHours + preview.approvedOvertimeHours
+      );
+      existing.overtimePay = roundCurrency(
+        existing.overtimePay + preview.approvedOvertimePay
+      );
+      existing.totalEarned = roundCurrency(
+        existing.totalEarned + preview.totalWeeklySalary
+      );
+      existing.remainingUnpaid = computeRemainingSalary(
+        existing.totalEarned,
+        existing.totalPaid
+      );
+      existing.status = computeSalaryStatus(
+        existing.totalEarned,
+        existing.totalPaid
+      );
+
+      byStaff.set(staffId, existing);
+    }
+  }
+
+  // Step 3: Reflect approved overtime records not already counted in a payroll or attendance week
   const seenOtIds = new Set<string>();
   for (const ot of overtimeRecords || []) {
-    if (!ot || seenOtIds.has(ot.id)) continue;
+    if (!ot || seenOtIds.has(ot.id) || accountedOvertimeIds.has(ot.id)) continue;
     seenOtIds.add(ot.id);
     if (ot.approvalStatus !== "Approved") continue;
     if (ot.salaryRecordId && allKnownSalaryIds.has(ot.salaryRecordId)) continue;
@@ -603,7 +797,7 @@ export function computeMonthlyPayrollSummary(
   return {
     monthKey,
     staffCount: perStaff.length,
-    recordsCount: monthRecords.length,
+    recordsCount: monthRecords.length + derivedWeekRecordsCount,
     totalRegularSalary,
     totalOvertimeHours,
     totalOvertimePay,
@@ -616,69 +810,48 @@ export function computeMonthlyPayrollSummary(
 }
 
 /**
- * Builds chronological monthly overall staff salary chart data strictly from
- * actual recorded payroll records + unlinked approved overtime (zero double-counting).
+ * Builds a complete 12-month chronological staff salary expense series (Jan–Dec)
+ * for `yearFilter` directly from `computeMonthlyPayrollSummary` so the chart
+ * matches live attendance-driven payroll totals with zero double-counting.
  */
 export function buildMonthlyPayrollExpenseSeries(
   salaryRecords: StaffSalaryRecord[],
   yearFilter?: number,
-  overtimeRecords: StaffOvertimeRecord[] = []
+  overtimeRecords: StaffOvertimeRecord[] = [],
+  staffMembers: StaffMember[] = [],
+  attendanceRecords: StaffAttendanceRecord[] = []
 ): Array<{ label: string; value: number; sublabel: string }> {
-  const totalsByMonth = new Map<string, { earned: number; paid: number }>();
-  const seen = new Set<string>();
-  const allKnownSalaryIds = new Set<string>();
-
-  for (const rec of salaryRecords || []) {
-    if (rec.id) allKnownSalaryIds.add(rec.id);
-    if (rec.dbId) allKnownSalaryIds.add(rec.dbId);
-    if (seen.has(rec.id)) continue;
-    seen.add(rec.id);
-    const mk = getSalaryRecordAttributionMonth(rec);
-    if (yearFilter && !mk.startsWith(`${yearFilter}-`)) continue;
-    const cur = totalsByMonth.get(mk) || { earned: 0, paid: 0 };
-    cur.earned = roundCurrency(cur.earned + Math.max(0, roundCurrency(rec.totalEarned)));
-    cur.paid = roundCurrency(cur.paid + Math.max(0, roundCurrency(rec.amountPaid)));
-    totalsByMonth.set(mk, cur);
-  }
-
-  const seenOt = new Set<string>();
-  for (const ot of overtimeRecords || []) {
-    if (!ot || seenOt.has(ot.id)) continue;
-    seenOt.add(ot.id);
-    if (ot.approvalStatus !== "Approved") continue;
-    if (ot.salaryRecordId && allKnownSalaryIds.has(ot.salaryRecordId)) continue;
-    const mk = String(ot.overtimeDate || "").slice(0, 7);
-    if (!/^\d{4}-\d{2}$/.test(mk)) continue;
-    if (yearFilter && !mk.startsWith(`${yearFilter}-`)) continue;
-    const otPay =
-      ot.overtimePay !== undefined
-        ? Math.max(0, roundCurrency(ot.overtimePay))
-        : computeOvertimePay(ot.overtimeHours ?? 0);
-    const cur = totalsByMonth.get(mk) || { earned: 0, paid: 0 };
-    cur.earned = roundCurrency(cur.earned + otPay);
-    totalsByMonth.set(mk, cur);
-  }
-
+  const targetYear = yearFilter || new Date().getFullYear();
   const monthNames = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun",
     "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
   ];
 
-  return Array.from(totalsByMonth.entries())
-    .sort(([a], [b]) => a.localeCompare(b))
-    .slice(-12)
-    .map(([mk, vals]) => {
-      const [y, m] = mk.split("-");
-      const label = `${monthNames[Math.max(0, Number(m) - 1)] || m} ${y}`;
-      return {
-        label,
-        value: vals.earned,
-        sublabel: `Paid: \u20B1${vals.paid.toLocaleString("en-PH", {
+  return monthNames.map((mName, idx) => {
+    const mm = String(idx + 1).padStart(2, "0");
+    const mk = `${targetYear}-${mm}`;
+    const summary = computeMonthlyPayrollSummary(
+      staffMembers,
+      salaryRecords,
+      mk,
+      overtimeRecords,
+      attendanceRecords
+    );
+    return {
+      label: mName,
+      value: summary.totalSalaryEarned,
+      sublabel: `${mName} ${targetYear} • Paid: \u20B1${summary.totalSalaryPaid.toLocaleString(
+        "en-PH",
+        {
           minimumFractionDigits: 2,
           maximumFractionDigits: 2,
-        })}`,
-      };
-    });
+        }
+      )} • Unpaid: \u20B1${summary.totalRemainingUnpaid.toLocaleString("en-PH", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })}`,
+    };
+  });
 }
 
 /**
@@ -712,13 +885,10 @@ export function computeOrderTotals(
   discountAmount: number;
   totalAmount: number;
 } {
-  const totalQty =
-    Math.max(0, Math.floor(Number(sizes.XS) || 0)) +
-    Math.max(0, Math.floor(Number(sizes.S) || 0)) +
-    Math.max(0, Math.floor(Number(sizes.M) || 0)) +
-    Math.max(0, Math.floor(Number(sizes.L) || 0)) +
-    Math.max(0, Math.floor(Number(sizes.XL) || 0)) +
-    Math.max(0, Math.floor(Number(sizes.XXL) || 0));
+  const totalQty = Object.values(sizes || {}).reduce(
+    (sum, val) => sum + Math.max(0, Math.floor(Number(val) || 0)),
+    0
+  );
 
   const safeUnitPrice = Math.max(0, roundCurrency(unitPrice));
   const subtotal = roundCurrency(totalQty * safeUnitPrice);

@@ -37,6 +37,54 @@ export const XXL_SURCHARGE_PER_PIECE = 0;
 /** Default low-stock threshold for Finished Goods Inventory */
 export const DEFAULT_LOW_STOCK_THRESHOLD = 10;
 
+/** Authoritative standard daily rate (₱650.00/day) for Present staff attendance */
+export const DEFAULT_STAFF_DAILY_RATE = 650;
+
+/** Canonical standard sportswear size order shared across POS and Finished Goods */
+export const STANDARD_SIZES = ["XS", "S", "M", "L", "XL", "XXL"] as const;
+
+const SIZE_ORDER_RANK: Record<string, number> = {
+  "3XS": 0,
+  "2XS": 1,
+  XXS: 1,
+  XS: 2,
+  S: 3,
+  M: 4,
+  L: 5,
+  XL: 6,
+  XXL: 7,
+  "2XL": 7,
+  "3XL": 8,
+  XXXL: 8,
+  "4XL": 9,
+  XXXXL: 9,
+  "5XL": 10,
+  FREE: 11,
+};
+
+/** Sorts standard + custom size codes in natural garment order (XS -> XXL -> 3XL -> custom). */
+export function sortSizeCodes(codes: string[]): string[] {
+  const unique = Array.from(
+    new Set(codes.map((c) => String(c || "").trim().toUpperCase()).filter(Boolean))
+  );
+  return unique.sort((a, b) => {
+    const ra = SIZE_ORDER_RANK[a] ?? 100;
+    const rb = SIZE_ORDER_RANK[b] ?? 100;
+    if (ra !== rb) return ra - rb;
+    return a.localeCompare(b);
+  });
+}
+
+/** Normalizes a user-entered custom size code (e.g., "3xl" -> "3XL") matching DB constraints. */
+export function normalizeCustomSizeCode(raw: string): string {
+  return String(raw || "")
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9\-_]/g, "")
+    .replace(/^[-_]+/, "")
+    .slice(0, 16);
+}
+
 /** Pricing lookup table for apparel packages */
 export const SUBLIMATION_PRICES: Record<string, number> = {
   "Full Sublimation Set (Jersey + Shorts)": 800,

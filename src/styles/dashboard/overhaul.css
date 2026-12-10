@@ -45,6 +45,25 @@ body,
   padding-bottom: 12px;
 }
 
+.inv-primary-actions {
+  flex-shrink: 0;
+  justify-content: flex-end;
+}
+
+.inv-filter-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-bottom: 10px;
+}
+
+.inv-filter-toolbar .search-box-wide {
+  flex: 0 1 320px;
+  min-width: 220px;
+}
+
 .kpi-strip.compact-kpi-strip {
   gap: 16px;
 }

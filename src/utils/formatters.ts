@@ -4,6 +4,7 @@
 // and user-friendly fulfillment stage labels.
 // ============================================================================
 
+import { sortSizeCodes } from "../config/constants";
 import type { SizeBreakdown, WorkflowStage } from "../types/system.types";
 
 /** Formats a numeric value in Philippine Peso (e.g., ₱1,250 or ₱1,250.00). */
@@ -77,11 +78,11 @@ export function inferIsoDateFromDisplay(dateTime: string): string {
   return getTodayIsoDate();
 }
 
-/** Formats non-zero jersey sizes into a compact string (e.g., "S:2, M:4, XXL:1"). */
+/** Formats non-zero jersey sizes into a compact string (e.g., "S:2, M:4, XXL:1, 3XL:2"). */
 export function formatSizeSummary(sizes: SizeBreakdown): string {
   const parts: string[] = [];
-  (Object.keys(sizes) as Array<keyof SizeBreakdown>).forEach((sizeKey) => {
-    const count = sizes[sizeKey];
+  sortSizeCodes(Object.keys(sizes || {})).forEach((sizeKey) => {
+    const count = Number(sizes[sizeKey]) || 0;
     if (count > 0) {
       parts.push(`${sizeKey}:${count}`);
     }

@@ -8,17 +8,18 @@
 import { STORAGE_KEY } from "../config/constants";
 import { paymentAdapter } from "../services/paymentAdapter";
 import { validateProofImageFile } from "../services/paymentValidation";
+import { uploadImageToSupabaseStorage } from "../services/storageService";
 import type {
   PaymentProofSubmission,
   PaymentVerificationLink,
 } from "../types/system.types";
 import { escapeHtml, sanitizeHttpUrl } from "../utils/dom";
 import { formatPeso } from "../utils/formatters";
-import { compressImageFile } from "../utils/imageCompressor";
 import { logError } from "../utils/logger";
 
 let activeToken = "";
 let stagedImageDataUrl = "";
+let stagedImagePreviewUrl = "";
 let stagedFileName = "";
 let stagedMimeType = "";
 let stagedFileSizeBytes = 0;
@@ -32,6 +33,7 @@ function showFormError(message: string): void {
 
 function clearStagedScreenshot(): void {
   stagedImageDataUrl = "";
+  stagedImagePreviewUrl = "";
   stagedFileName = "";
   stagedMimeType = "";
   stagedFileSizeBytes = 0;
@@ -281,6 +283,12 @@ function initDirectVerificationPage(): void {
 
   document
     .getElementById("chooseProofBtn")
+    ?.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      fileInput?.click();
+    });
+  document
+    .getElementById("uploadEmptyState")
     ?.addEventListener("click", () => fileInput?.click());
   document
     .getElementById("replaceProofBtn")
@@ -301,11 +309,38 @@ function initDirectVerificationPage(): void {
       return;
     }
 
+    const chooseBtn = document.getElementById(
+      "chooseProofBtn"
+    ) as HTMLButtonElement | null;
+    if (chooseBtn) {
+      chooseBtn.disabled = true;
+      chooseBtn.textContent = "Uploading...";
+    }
+
     try {
-      const compressed = await compressImageFile(file, 1080, 0.82);
-      stagedImageDataUrl = compressed;
+      const upRes = await uploadImageToSupabaseStorage({
+        file,
+        folder: "proofs",
+        maxDimension: 1080,
+        quality: 0.84,
+      });
+      if (!upRes.success || !upRes.url) {
+        fileInput.value = "";
+        showFormError(
+          upRes.error || "Could not upload screenshot. Please try another JPG, PNG, or WEBP."
+        );
+        return;
+      }
+
+      stagedImageDataUrl = upRes.url;
+      stagedImagePreviewUrl = upRes.previewUrl || upRes.url;
       stagedFileName = file.name;
-      stagedMimeType = file.type;
+      stagedMimeType =
+        file.type === "image/png"
+          ? "image/png"
+          : file.type === "image/webp"
+          ? "image/webp"
+          : "image/jpeg";
       stagedFileSizeBytes = file.size;
 
       const previewImg = document.getElementById(
@@ -316,22 +351,29 @@ function initDirectVerificationPage(): void {
       const emptyEl = document.getElementById("uploadEmptyState");
       const previewEl = document.getElementById("uploadPreviewState");
 
-      if (previewImg) previewImg.src = compressed;
+      if (previewImg) previewImg.src = stagedImagePreviewUrl;
       if (nameEl) nameEl.textContent = file.name;
       if (sizeEl) {
-        sizeEl.textContent = `${Math.max(1, Math.round(file.size / 1024))} KB • Ready to submit`;
+        sizeEl.textContent = `${Math.max(1, Math.round(file.size / 1024))} KB • ${
+          upRes.persistedInStorage ? "Uploaded & ready" : "Ready for local submission"
+        }`;
       }
       if (emptyEl) emptyEl.hidden = true;
       if (previewEl) previewEl.hidden = false;
     } catch (err) {
       logError("BuyerVerification", "Failed to process receipt screenshot.", err);
       showFormError("Could not process screenshot. Please try another image.");
+    } finally {
+      if (chooseBtn) {
+        chooseBtn.disabled = false;
+        chooseBtn.textContent = "Choose Image";
+      }
     }
   });
 
   document
     .getElementById("proofPreviewImg")
-    ?.addEventListener("click", () => openLightbox(stagedImageDataUrl));
+    ?.addEventListener("click", () => openLightbox(stagedImagePreviewUrl));
   document
     .getElementById("closeLightboxBtn")
     ?.addEventListener("click", closeLightbox);

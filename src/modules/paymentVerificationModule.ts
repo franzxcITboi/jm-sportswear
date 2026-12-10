@@ -13,6 +13,10 @@
 import { getOwnerSession } from "../services/authService";
 import { paymentAdapter } from "../services/paymentAdapter";
 import { isPaymentLinkExpired } from "../services/paymentValidation";
+import {
+  isPrivateProofStorageReference,
+  resolveStoredImageUrl,
+} from "../services/storageService";
 import { saveSystemState } from "../store/systemStore";
 import type {
   CustomOrder,
@@ -30,6 +34,7 @@ import {
 import { formatPeso } from "../utils/formatters";
 import { renderPesoPaymentIcon, renderSearchBoxHtml } from "../utils/icons";
 import { renderInfoTip } from "../utils/infoTip";
+import { logWarn } from "../utils/logger";
 import type { ModuleContext } from "./moduleTypes";
 
 type StatusFilter = "ALL" | PaymentProofStatus;
@@ -109,6 +114,50 @@ export function initPaymentVerificationModule(ctx: ModuleContext): {
   let highlightedLinkToken = "";
   let inFlightSubmissionId: string | null = null;
   let inFlightLinkId: string | null = null;
+  const resolvedPrivateProofUrls = new Map<string, string>();
+  const pendingPrivateProofUrls = new Map<string, Promise<string>>();
+
+  function resolvePrivateProofUrl(reference: string): Promise<string> {
+    const cached = resolvedPrivateProofUrls.get(reference);
+    if (cached) return Promise.resolve(cached);
+
+    const pending = pendingPrivateProofUrls.get(reference);
+    if (pending) return pending;
+
+    const request = resolveStoredImageUrl(reference)
+      .then((url) => {
+        resolvedPrivateProofUrls.set(reference, url);
+        return url;
+      })
+      .finally(() => pendingPrivateProofUrls.delete(reference));
+    pendingPrivateProofUrls.set(reference, request);
+    return request;
+  }
+
+  function hydratePrivateProofImages(root: ParentNode): void {
+    const nodes = root.querySelectorAll<HTMLElement>(
+      "[data-private-proof-image-ref], [data-private-proof-preview-ref]"
+    );
+    nodes.forEach((node) => {
+      const reference =
+        node.getAttribute("data-private-proof-image-ref") ||
+        node.getAttribute("data-private-proof-preview-ref") ||
+        "";
+      if (!reference) return;
+
+      void resolvePrivateProofUrl(reference)
+        .then((url) => {
+          if (!node.isConnected) return;
+          if (node instanceof HTMLImageElement) node.src = url;
+          if (node.hasAttribute("data-private-proof-preview-ref")) {
+            node.setAttribute("data-preview-src", url);
+          }
+        })
+        .catch((err) => {
+          logWarn("PaymentVerification", "Could not load private payment proof.", err);
+        });
+    });
+  }
 
   /**
    * Ensures active custom orders with an outstanding balance have an up-to-date
@@ -392,6 +441,20 @@ export function initPaymentVerificationModule(ctx: ModuleContext): {
               const isRejecting = rejectingSubmissionId === sub.id;
               const isRevokingConfirm = revokingConfirmSubmissionId === sub.id;
               const isBusy = inFlightSubmissionId === sub.id;
+              const isPrivateProof = isPrivateProofStorageReference(
+                sub.proofImageDataUrl
+              );
+              const proofImageUrl = isPrivateProof ? "" : sub.proofImageDataUrl;
+              const privateProofAttrs = isPrivateProof
+                ? `data-private-proof-preview-ref="${escapeHtml(
+                    sub.proofImageDataUrl
+                  )}"`
+                : "";
+              const privateProofImageAttrs = isPrivateProof
+                ? `data-private-proof-image-ref="${escapeHtml(
+                    sub.proofImageDataUrl
+                  )}"`
+                : "";
 
               return `<tr>
                 <td>
@@ -416,9 +479,11 @@ export function initPaymentVerificationModule(ctx: ModuleContext): {
                 )}</strong></td>
                 <td>
                   <button type="button" class="proof-inline-chip" data-preview-src="${escapeHtml(
-                    sub.proofImageDataUrl
-                  )}" data-preview-title="Payment Proof — #${escapeHtml(sub.orderId)}">
-                    <img src="${escapeHtml(sub.proofImageDataUrl)}" alt="Proof" />
+                    proofImageUrl
+                  )}" ${privateProofAttrs} data-preview-title="Payment Proof — #${escapeHtml(sub.orderId)}">
+                    <img src="${escapeHtml(
+                      proofImageUrl
+                    )}" ${privateProofImageAttrs} alt="Proof" />
                     <span>Inspect</span>
                   </button>
                 </td>
@@ -614,6 +679,7 @@ export function initPaymentVerificationModule(ctx: ModuleContext): {
       </section>
       ${renderTwoStepConfirmModalHtml(submissions, orders)}
     `;
+    hydratePrivateProofImages(container);
   }
 
   function renderTwoStepConfirmModalHtml(
@@ -629,6 +695,14 @@ export function initPaymentVerificationModule(ctx: ModuleContext): {
       : null;
     const projectedRem =
       currentRem !== null ? Math.max(0, roundCurrency(currentRem - sub.amount)) : null;
+    const isPrivateProof = isPrivateProofStorageReference(sub.proofImageDataUrl);
+    const proofImageUrl = isPrivateProof ? "" : sub.proofImageDataUrl;
+    const privateProofAttrs = isPrivateProof
+      ? `data-private-proof-preview-ref="${escapeHtml(sub.proofImageDataUrl)}"`
+      : "";
+    const privateProofImageAttrs = isPrivateProof
+      ? `data-private-proof-image-ref="${escapeHtml(sub.proofImageDataUrl)}"`
+      : "";
 
     return `
       <div id="payTwoStepModalBackdrop" class="jm-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="payTwoStepModalTitle">
@@ -687,15 +761,15 @@ export function initPaymentVerificationModule(ctx: ModuleContext): {
               sub.proofImageDataUrl
                 ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;border:1px solid var(--border-color);border-radius:10px;padding:8px 10px;">
                     <div style="display:flex;align-items:center;gap:10px;min-width:0;">
-                      <img src="${escapeHtml(sub.proofImageDataUrl)}" alt="Payment Proof" style="width:48px;height:48px;object-fit:cover;border-radius:6px;border:1px solid var(--border-color);flex-shrink:0;" />
+                      <img src="${escapeHtml(proofImageUrl)}" ${privateProofImageAttrs} alt="Payment Proof" style="width:48px;height:48px;object-fit:cover;border-radius:6px;border:1px solid var(--border-color);flex-shrink:0;" />
                       <div style="min-width:0;">
                         <div style="font-size:0.8rem;font-weight:600;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(sub.proofFileName || "Payment Screenshot")}</div>
                         <div style="font-size:0.72rem;color:var(--text-muted);">Submitted ${escapeHtml(sub.submittedAt)}</div>
                       </div>
                     </div>
                     <button type="button" class="btn btn-light btn-sm" data-preview-src="${escapeHtml(
-                      sub.proofImageDataUrl
-                    )}" data-preview-title="Payment Proof — #${escapeHtml(sub.orderId)}">Inspect Proof</button>
+                      proofImageUrl
+                    )}" ${privateProofAttrs} data-preview-title="Payment Proof — #${escapeHtml(sub.orderId)}">Inspect Proof</button>
                   </div>`
                 : ""
             }
@@ -764,6 +838,25 @@ export function initPaymentVerificationModule(ctx: ModuleContext): {
 
   container?.addEventListener("click", async (e) => {
     const target = e.target as HTMLElement;
+    const privateProofPreview = target.closest<HTMLElement>(
+      "[data-private-proof-preview-ref]"
+    );
+    if (privateProofPreview) {
+      const reference =
+        privateProofPreview.getAttribute("data-private-proof-preview-ref") || "";
+      try {
+        const src = await resolvePrivateProofUrl(reference);
+        ctx.openImagePreview(
+          src,
+          privateProofPreview.getAttribute("data-preview-title") || "Payment Proof"
+        );
+      } catch (err) {
+        logWarn("PaymentVerification", "Could not open private payment proof.", err);
+        ctx.showToast("Payment proof could not be loaded. Please try again.", "error");
+      }
+      return;
+    }
+
     if (handleImagePreviewClick(target, ctx.openImagePreview, "Payment Proof")) {
       return;
     }

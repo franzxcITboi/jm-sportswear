@@ -23,7 +23,10 @@ import {
 } from "../components/multiSelectPicker";
 import {
   DEFAULT_LOGO_PATH,
+  normalizeCustomSizeCode,
   ORDER_PACKAGE_OPTIONS,
+  sortSizeCodes,
+  STANDARD_SIZES,
   SUBLIMATION_PRICES,
 } from "../config/constants";
 import { isSupabaseConfigured } from "../lib/supabaseClient";
@@ -31,6 +34,9 @@ import { getOwnerSession } from "../services/authService";
 import { paymentAdapter } from "../services/paymentAdapter";
 import { generateNextFourDigitOrderId } from "../services/paymentLinkService";
 import { isPaymentLinkExpired } from "../services/paymentValidation";
+import {
+  uploadImageToSupabaseStorage,
+} from "../services/storageService";
 import { isUuid } from "../services/supabaseMappers";
 import {
   recordOrderPaymentInSupabase,
@@ -74,7 +80,6 @@ import {
   formatTimeNow,
   getTodayIsoDate,
 } from "../utils/formatters";
-import { compressImageFile } from "../utils/imageCompressor";
 import { renderInfoTip } from "../utils/infoTip";
 import { renderJerseyOrderIcon, renderPesoPaymentIcon } from "../utils/icons";
 import { logError } from "../utils/logger";
@@ -457,6 +462,14 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
     ) as HTMLInputElement | null;
     if (totalField) totalField.value = String(computed.totalAmount);
 
+    const badgeEl = document.getElementById("posSizeTotalBadge");
+    if (badgeEl) {
+      badgeEl.textContent = `Total Pieces: ${computed.totalQty} pcs`;
+      badgeEl.className = `status-pill ${
+        computed.totalQty > 0 ? "status-available" : "status-pending"
+      }`;
+    }
+
     const calcFormulaEl = document.getElementById("posCalcFormula");
     if (calcFormulaEl) {
       calcFormulaEl.textContent = `${computed.totalQty} pcs \u00D7 ${formatPeso(
@@ -467,6 +480,106 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
           : ""
       } = ${formatPeso(computed.totalAmount, true)}`;
     }
+  }
+
+  function getPosSizeKeys(): string[] {
+    return sortSizeCodes([
+      ...STANDARD_SIZES,
+      ...Object.keys(draft.sizes || {}),
+    ]);
+  }
+
+  function renderPosSizeMatrixHtml(): string {
+    const unitPrice = SUBLIMATION_PRICES[draft.sublimationType] || 800;
+    const computed = computeOrderTotals(
+      draft.sizes,
+      unitPrice,
+      draft.discountAmount
+    );
+    const stdSet = new Set<string>(STANDARD_SIZES);
+    const cellsHtml = getPosSizeKeys()
+      .map((sz) => {
+        const val = Math.max(0, Math.floor(Number(draft.sizes[sz]) || 0));
+        const isCustom = !stdSet.has(sz);
+        return `<div class="field size-cell" style="margin-bottom:0;">
+          <label for="posSizeQty_${escapeHtml(sz)}" style="display:flex;align-items:center;justify-content:center;gap:4px;">
+            <span>${escapeHtml(sz)}</span>
+            ${
+              isCustom
+                ? `<button type="button" data-pos-remove-size="${escapeHtml(
+                    sz
+                  )}" title="Remove custom size ${escapeHtml(
+                    sz
+                  )}" style="border:none;background:transparent;color:var(--brand-red);cursor:pointer;font-size:0.78rem;padding:0 2px;line-height:1;">&times;</button>`
+                : ""
+            }
+          </label>
+          <input
+            type="number"
+            id="posSizeQty_${escapeHtml(sz)}"
+            data-pos-size-qty="${escapeHtml(sz)}"
+            min="0"
+            step="1"
+            inputmode="numeric"
+            value="${val}"
+            class="${val > 0 ? "input-valid" : ""}"
+            aria-label="${escapeHtml(sz)} quantity"
+          />
+        </div>`;
+      })
+      .join("");
+
+    return `<div class="size-matrix-box" data-pos-size-matrix>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+        <span class="matrix-title" style="margin:0;">Size Breakdown (XS &ndash; XXL) *</span>
+        <span id="posSizeTotalBadge" class="status-pill ${
+          computed.totalQty > 0 ? "status-available" : "status-pending"
+        }">Total Pieces: ${computed.totalQty} pcs</span>
+      </div>
+      <div class="size-grid">
+        ${cellsHtml}
+      </div>
+      <div class="ms-custom-row" style="margin-top:8px;">
+        <input
+          type="text"
+          id="posAddCustomSizeInput"
+          placeholder="Add custom size (e.g., 3XL, 4XL, FREE)..."
+          maxlength="20"
+        />
+        <button type="button" id="posAddCustomSizeBtn" class="btn btn-light btn-sm">+ Add Size</button>
+      </div>
+    </div>`;
+  }
+
+  function patchPosSizeMatrixInPlace(): void {
+    if (!container) return;
+    const existingEl = container.querySelector<HTMLElement>("[data-pos-size-matrix]");
+    if (!existingEl) {
+      render();
+      return;
+    }
+    const temp = document.createElement("div");
+    temp.innerHTML = renderPosSizeMatrixHtml();
+    const replacement = temp.firstElementChild as HTMLElement | null;
+    if (replacement) existingEl.replaceWith(replacement);
+    updateLiveCalculations();
+  }
+
+  function addCustomSizeToPosDraft(raw: string): void {
+    const clean = normalizeCustomSizeCode(raw);
+    if (!clean) {
+      ctx.showToast("Enter a custom size label (e.g., 3XL, 4XL, FREE).", "advisory");
+      return;
+    }
+    if (getPosSizeKeys().includes(clean)) {
+      ctx.showToast(`Size ${clean} is already in the size grid.`, "advisory");
+      return;
+    }
+    draft.sizes[clean] = 0;
+    patchPosSizeMatrixInPlace();
+    document
+      .getElementById(`posSizeQty_${clean}`)
+      ?.focus({ preventScroll: true });
   }
 
   function render(): void {
@@ -485,7 +598,6 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
       currentUnitPrice,
       draft.discountAmount
     );
-    const s = draft.sizes;
 
     const orderOptions =
       orders.length > 0
@@ -1081,7 +1193,9 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
                   formMode === "create" ? "btn-red" : "btn-light"
                 } btn-sm">+ New Order</button>
               </div>`
-            : `<span class="module-tag tag-green">Inventory Auto-Deduction Active</span>`
+            : `<div class="toolbar-group" style="justify-content:flex-end;">
+                <button type="button" id="posGoInventoryRestockBtn" class="btn btn-red btn-sm">+ Restock Products</button>
+              </div>`
         }
       </div>
 
@@ -1108,17 +1222,17 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
           <form id="posCreateOrderForm" novalidate>
             <!-- PHOTO 8: Jersey Design Template moved UP to top of Create Custom Order -->
             <div class="upload-box">
-              <input type="file" id="posTemplateInput" accept="image/jpeg,image/png,image/webp,image/*" hidden />
+              <input type="file" id="posTemplateInput" accept="image/jpeg,image/png,image/webp" hidden />
               <div class="upload-left">
                 ${
                   draft.jerseyTemplateImage
                     ? `<img src="${escapeHtml(draft.jerseyTemplateImage)}" alt="Template" class="upload-thumb" data-preview-src="${escapeHtml(draft.jerseyTemplateImage)}" data-preview-title="Jersey Template" />`
-                    : `<div class="upload-placeholder-icon">+</div>`
+                    : `<button type="button" class="upload-placeholder-icon" data-pos-trigger-template title="Upload jersey design template" aria-label="Upload jersey design template">+</button>`
                 }
                 <div class="upload-meta">
                   <span class="upload-title">Jersey Design Template</span>
                   <span class="upload-sub">${escapeHtml(
-                    draft.jerseyTemplateName || "Optional mockup (JPG, PNG, WEBP)"
+                    draft.jerseyTemplateName || "JPG, PNG, WEBP (max 5 MB)"
                   )}</span>
                 </div>
               </div>
@@ -1246,17 +1360,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
               emptyHint: "Select V-Neck, Round Neck, Polo Collar, Chest Crest, Back Print, or add custom specs.",
             })}
 
-            <div class="size-matrix-box">
-              <span class="matrix-title">Size Breakdown (XS &ndash; XXL)</span>
-              <div class="size-grid">
-                <div class="field size-cell"><label for="sizeXS">XS</label><input type="number" id="sizeXS" min="0" step="1" inputmode="numeric" value="${s.XS}" /></div>
-                <div class="field size-cell"><label for="sizeS">S</label><input type="number" id="sizeS" min="0" step="1" inputmode="numeric" value="${s.S}" /></div>
-                <div class="field size-cell"><label for="sizeM">M</label><input type="number" id="sizeM" min="0" step="1" inputmode="numeric" value="${s.M}" /></div>
-                <div class="field size-cell"><label for="sizeL">L</label><input type="number" id="sizeL" min="0" step="1" inputmode="numeric" value="${s.L}" /></div>
-                <div class="field size-cell"><label for="sizeXL">XL</label><input type="number" id="sizeXL" min="0" step="1" inputmode="numeric" value="${s.XL}" /></div>
-                <div class="field size-cell"><label for="sizeXXL">XXL</label><input type="number" id="sizeXXL" min="0" step="1" inputmode="numeric" value="${s.XXL}" /></div>
-              </div>
-            </div>
+            ${renderPosSizeMatrixHtml()}
 
             <div class="form-grid-3">
               <div class="field">
@@ -1474,9 +1578,9 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
           true
         )} = ${formatPeso(roundCurrency(fgQty * (selectedItem.unitPrice || 0)), true)}`;
       }
-    } else if (target.id.startsWith("size")) {
-      const key = target.id.replace("size", "") as keyof SizeBreakdown;
-      if (key in draft.sizes) {
+    } else if (target.hasAttribute("data-pos-size-qty")) {
+      const key = target.getAttribute("data-pos-size-qty") || "";
+      if (key) {
         const raw = target.value.trim();
         const qty = raw === "" ? 0 : Math.max(0, Math.floor(Number(raw) || 0));
         draft.sizes[key] = qty;
@@ -1491,6 +1595,11 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
 
   container?.addEventListener("keydown", (e) => {
     const target = e.target as HTMLInputElement;
+    if (target.id === "posAddCustomSizeInput" && e.key === "Enter") {
+      e.preventDefault();
+      addCustomSizeToPosDraft(target.value);
+      return;
+    }
     const customPickerKey = target.getAttribute?.("data-ms-custom-input");
     if (customPickerKey && e.key === "Enter") {
       e.preventDefault();
@@ -1528,7 +1637,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
     const target = e.target as HTMLInputElement;
     if (
       target.tagName === "INPUT" &&
-      (target.id.startsWith("size") ||
+      (target.hasAttribute("data-pos-size-qty") ||
         target.id === "posDiscountInput" ||
         target.id === "posInitialPayInput") &&
       target.value === "0"
@@ -1583,7 +1692,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
       const valid = normalizePaymentRef(target.value).length >= 4;
       target.classList.toggle("input-valid", valid);
       target.classList.toggle("input-error", manualPayMethod === "GCash" && !valid);
-    } else if (target.id.startsWith("size") && target.value.trim() === "") {
+    } else if (target.hasAttribute("data-pos-size-qty") && target.value.trim() === "") {
       target.value = "0";
     }
   });
@@ -1644,15 +1753,43 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
     }
 
     if (target.id === "posTemplateInput") {
-      const file = (target as HTMLInputElement).files?.[0];
+      const inputEl = target as HTMLInputElement;
+      const file = inputEl.files?.[0];
+      inputEl.value = "";
       if (!file) return;
+      const triggerBtn = document.getElementById(
+        "posTriggerTemplateBtn"
+      ) as HTMLButtonElement | null;
+      if (triggerBtn) {
+        triggerBtn.disabled = true;
+        triggerBtn.textContent = "Uploading...";
+      }
       try {
-        draft.jerseyTemplateImage = await compressImageFile(file, 640, 0.82);
-        draft.jerseyTemplateName = file.name;
+        const upRes = await uploadImageToSupabaseStorage({
+          file,
+          folder: "templates",
+          maxDimension: 840,
+          quality: 0.84,
+        });
+        if (!upRes.success || !upRes.url) {
+          ctx.showToast(
+            upRes.error || "Could not upload template image. Use JPG, PNG, or WEBP (max 5 MB).",
+            "error"
+          );
+          if (triggerBtn) {
+            triggerBtn.disabled = false;
+            triggerBtn.textContent = draft.jerseyTemplateImage ? "Replace" : "Upload";
+          }
+          return;
+        }
+        draft.jerseyTemplateImage = upRes.url;
+        draft.jerseyTemplateName = upRes.fileName || file.name;
         render();
+        ctx.showToast(`Jersey template "${draft.jerseyTemplateName}" uploaded.`, "success");
       } catch (err) {
-        logError("POS", "Failed to compress jersey template.", err);
-        ctx.showToast("Could not load template image.");
+        logError("POS", "Failed to upload jersey template.", err);
+        ctx.showToast("Could not load template image.", "error");
+        render();
       }
     }
   });
@@ -1673,8 +1810,33 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
       return;
     }
 
-    if (target.closest("#posGoInventoryBtn") || target.closest("#posGoInventoryBtn2")) {
+    if (
+      target.closest("#posGoInventoryBtn") ||
+      target.closest("#posGoInventoryBtn2") ||
+      target.closest("#posGoInventoryRestockBtn")
+    ) {
       ctx.navigateTo("inventory");
+      return;
+    }
+
+    if (target.closest("#posAddCustomSizeBtn")) {
+      const inp = document.getElementById(
+        "posAddCustomSizeInput"
+      ) as HTMLInputElement | null;
+      if (inp) {
+        addCustomSizeToPosDraft(inp.value);
+      }
+      return;
+    }
+
+    const removePosSizeBtn = target.closest<HTMLElement>("[data-pos-remove-size]");
+    if (removePosSizeBtn) {
+      const sz = removePosSizeBtn.getAttribute("data-pos-remove-size") || "";
+      const stdSet = new Set<string>(STANDARD_SIZES);
+      if (sz && !stdSet.has(sz)) {
+        delete draft.sizes[sz];
+        patchPosSizeMatrixInPlace();
+      }
       return;
     }
 
@@ -1761,7 +1923,10 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
       return;
     }
 
-    if (target.closest("#posTriggerTemplateBtn")) {
+    if (
+      target.closest("#posTriggerTemplateBtn") ||
+      target.closest("[data-pos-trigger-template]")
+    ) {
       document.getElementById("posTemplateInput")?.click();
       return;
     }
@@ -1770,6 +1935,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
       draft.jerseyTemplateImage = undefined;
       draft.jerseyTemplateName = undefined;
       render();
+      ctx.showToast("Jersey design template removed.", "info");
       return;
     }
 
@@ -2183,6 +2349,16 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
         /[,|]+/
       );
       draft.designDetails = formatMultiValues(next, ", ");
+    }
+
+    const pendingCustomSize = (
+      document.getElementById("posAddCustomSizeInput") as HTMLInputElement | null
+    )?.value.trim();
+    if (pendingCustomSize) {
+      const cleanPendingSz = normalizeCustomSizeCode(pendingCustomSize);
+      if (cleanPendingSz && !(cleanPendingSz in draft.sizes)) {
+        draft.sizes[cleanPendingSz] = 1;
+      }
     }
 
     const clientName = draft.clientName.trim();

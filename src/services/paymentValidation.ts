@@ -148,7 +148,11 @@ export function validateTokenizedPaymentSubmission(
 
   if (
     !payload.proofImageDataUrl ||
-    !payload.proofImageDataUrl.startsWith("data:image/")
+    (!payload.proofImageDataUrl.startsWith("data:image/") &&
+      !payload.proofImageDataUrl.startsWith("https://") &&
+      !/^supabase-storage:\/\/jm-store-proofs\/proofs\/[A-Za-z0-9_-]+\.(?:jpg|png|webp)$/i.test(
+        payload.proofImageDataUrl
+      ))
   ) {
     return {
       valid: false,

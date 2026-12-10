@@ -245,12 +245,49 @@
   height: 44px;
   border-radius: 7px;
   background: var(--bg-card);
-  border: 1px solid var(--border-color);
+  border: 1.5px dashed var(--border-strong);
   color: var(--brand-red);
-  display: flex;
+  font-size: 1.25rem;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  cursor: pointer;
+  padding: 0;
+  transition: border-color 0.15s ease, background-color 0.15s ease, transform 0.12s ease;
+}
+
+.upload-placeholder-icon:hover {
+  border-color: var(--brand-red);
+  background: var(--brand-red-soft);
+  transform: scale(1.03);
+}
+
+.upload-placeholder-icon:focus-visible {
+  outline: 2px solid var(--brand-red);
+  outline-offset: 2px;
+}
+
+.product-thumb-upload-badge {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--brand-red);
+  color: #ffffff;
+  font-size: 0.78rem;
+  font-weight: 800;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid var(--bg-card);
+  box-shadow: 0 2px 5px rgba(15, 23, 42, 0.25);
+  pointer-events: none;
 }
 
 .upload-meta {

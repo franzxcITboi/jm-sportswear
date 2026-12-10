@@ -5,7 +5,12 @@
 // Payments, Sales Logbook, Notifications, Audit Logs, and Owner Profile).
 // ============================================================================
 
-import { DEFAULT_LOGO_PATH } from "../config/constants";
+import {
+  DEFAULT_LOGO_PATH,
+  normalizeCustomSizeCode,
+  sortSizeCodes,
+  STANDARD_SIZES,
+} from "../config/constants";
 import { getTodayIsoDate, isoTimestampToLocalDate } from "../utils/formatters";
 import type {
   AuditLogRow,
@@ -54,8 +59,6 @@ import type {
   StockCondition,
 } from "../types/system.types";
 
-const SIZE_KEYS: Array<keyof SizeBreakdown> = ["XS", "S", "M", "L", "XL", "XXL"];
-
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -95,8 +98,9 @@ function formatDbLogbookTimestamp(iso?: string | null): string {
 export function mapSizeRowsToBreakdown(rows: OrderSizeItemRow[]): SizeBreakdown {
   const sizes: SizeBreakdown = { XS: 0, S: 0, M: 0, L: 0, XL: 0, XXL: 0 };
   for (const row of rows) {
-    if (row.size_code in sizes) {
-      sizes[row.size_code] = Math.max(0, Number(row.quantity) || 0);
+    const code = normalizeCustomSizeCode(row.size_code);
+    if (code) {
+      sizes[code] = Math.max(0, Math.floor(Number(row.quantity) || 0));
     }
   }
   return sizes;
@@ -109,17 +113,24 @@ export function mapBreakdownToSizeInserts(
 ): Array<{
   order_id: string;
   owner_id: string;
-  size_code: keyof SizeBreakdown;
+  size_code: string;
   quantity: number;
   surcharge_per_piece: number;
 }> {
-  return SIZE_KEYS.map((code) => ({
-    order_id: orderUuid,
-    owner_id: ownerId,
-    size_code: code,
-    quantity: Math.max(0, Number(sizes[code]) || 0),
-    surcharge_per_piece: 0,
-  }));
+  const keys = sortSizeCodes([
+    ...STANDARD_SIZES,
+    ...Object.keys(sizes || {}),
+  ]);
+  return keys
+    .map((rawKey) => normalizeCustomSizeCode(rawKey))
+    .filter((code) => /^[A-Z0-9][A-Z0-9_-]{0,15}$/.test(code))
+    .map((code) => ({
+      order_id: orderUuid,
+      owner_id: ownerId,
+      size_code: code,
+      quantity: Math.max(0, Math.floor(Number(sizes?.[code]) || 0)),
+      surcharge_per_piece: 0,
+    }));
 }
 
 export function mapChecklistRowToDomain(

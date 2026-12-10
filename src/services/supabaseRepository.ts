@@ -908,10 +908,11 @@ async function syncSystemStateToSupabaseInner(
     const sizeUpserts: Array<{
       order_id: string;
       owner_id: string;
-      size_code: "XS" | "S" | "M" | "L" | "XL" | "XXL";
+      size_code: string;
       quantity: number;
       surcharge_per_piece: number;
     }> = [];
+    const activeSizesByOrderUuid = new Map<string, Set<string>>();
 
     const checklistUpserts: Array<{
       order_id: string;
@@ -928,7 +929,12 @@ async function syncSystemStateToSupabaseInner(
       if (!orderUuid) continue;
       order.dbId = orderUuid;
 
-      sizeUpserts.push(...mapBreakdownToSizeInserts(orderUuid, ownerId, order.sizes));
+      const mappedSizes = mapBreakdownToSizeInserts(orderUuid, ownerId, order.sizes);
+      sizeUpserts.push(...mappedSizes);
+      activeSizesByOrderUuid.set(
+        orderUuid,
+        new Set(mappedSizes.map((s) => s.size_code))
+      );
 
       const chk = order.fulfillmentChecklist;
       checklistUpserts.push({
@@ -947,6 +953,21 @@ async function syncSystemStateToSupabaseInner(
         .from("order_size_items")
         .upsert(sizeUpserts, { onConflict: "order_id,size_code" });
       if (sizeErr) logWarn("SupabaseSync", "Failed syncing order_size_items.", sizeErr);
+
+      const syncedOrderUuids = Array.from(activeSizesByOrderUuid.keys());
+      if (syncedOrderUuids.length > 0) {
+        const { data: existingSizeRows } = await supabase
+          .from("order_size_items")
+          .select("id, order_id, size_code")
+          .eq("owner_id", ownerId)
+          .in("order_id", syncedOrderUuids);
+        const staleSizeIds = (existingSizeRows || [])
+          .filter((r) => !activeSizesByOrderUuid.get(r.order_id)?.has(r.size_code))
+          .map((r) => r.id);
+        if (staleSizeIds.length > 0) {
+          await supabase.from("order_size_items").delete().in("id", staleSizeIds);
+        }
+      }
     }
 
     if (checklistUpserts.length > 0) {

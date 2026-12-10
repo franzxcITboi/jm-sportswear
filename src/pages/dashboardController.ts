@@ -19,7 +19,7 @@ import { STORAGE_KEY, THEME_STORAGE_KEY } from "../config/constants";
 import { isSupabaseConfigured, supabase } from "../lib/supabaseClient";
 import { initWorkflowModule } from "../modules/fulfillment/fulfillmentModule";
 import { initInventoryModule } from "../modules/inventoryModule";
-import type { ModuleContext } from "../modules/moduleTypes";
+import type { ModuleContext, ToastTone } from "../modules/moduleTypes";
 import { initNotificationsModule } from "../modules/notificationsModule";
 import { initOverviewModule } from "../modules/overviewModule";
 import { initPaymentVerificationModule } from "../modules/paymentVerificationModule";
@@ -92,15 +92,71 @@ let isHydratingFromRemote = false;
 let hasHydratedFromRemote = !isSupabaseConfigured();
 let toastTimer: number | undefined;
 
-function showToast(message: string): void {
+function inferToastTone(message: string): ToastTone {
+  const lower = message.toLowerCase();
+  if (
+    /\b(failed|error|unable|invalid|cannot|blocked|denied|expired|duplicate|exceed|missing|protected|not allowed|locked)\b/.test(
+      lower
+    )
+  ) {
+    return "error";
+  }
+  if (
+    /\b(enter a |please |select |already in |choose |must be |required|at least)\b/.test(
+      lower
+    )
+  ) {
+    return "advisory";
+  }
+  if (
+    /\b(saved|updated|added|confirmed|verified|approved|recorded|copied|loaded|released|removed|deleted|uploaded|restocked|created|generated)\b/.test(
+      lower
+    )
+  ) {
+    return "success";
+  }
+  return "advisory";
+}
+
+function showToast(message: string, explicitTone?: ToastTone): void {
   const toastEl = document.getElementById("dashboardToast");
   if (!toastEl) return;
-  toastEl.textContent = message;
+  const tone = explicitTone || inferToastTone(message);
+  const titleMap: Record<ToastTone, string> = {
+    advisory: "Action Advisory",
+    error: "Attention Required",
+    success: "Confirmed",
+    info: "System Notice",
+  };
+  const iconSvgMap: Record<ToastTone, string> = {
+    advisory: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
+    error: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>`,
+    success: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>`,
+    info: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`,
+  };
+
+  toastEl.className = `dashboard-toast toast-tone-${tone}`;
+  toastEl.innerHTML = `
+    <span class="dashboard-toast-icon">${iconSvgMap[tone]}</span>
+    <span class="dashboard-toast-body">
+      <strong class="dashboard-toast-title">${titleMap[tone]}</strong>
+      <span class="dashboard-toast-msg">${escapeHtml(message)}</span>
+    </span>
+    <button type="button" class="dashboard-toast-close" aria-label="Dismiss notification">&times;</button>
+  `;
   toastEl.hidden = false;
+
+  toastEl
+    .querySelector(".dashboard-toast-close")
+    ?.addEventListener("click", () => {
+      toastEl.hidden = true;
+      if (toastTimer) window.clearTimeout(toastTimer);
+    });
+
   if (toastTimer) window.clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => {
     toastEl.hidden = true;
-  }, 4200);
+  }, 5400);
 }
 
 function printHtml(htmlContent: string): void {

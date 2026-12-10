@@ -11,16 +11,19 @@
 //     Record/Edit Overtime, Weekly Payroll Calculator, Record Payment, Change History
 // ============================================================================
 
+import { DEFAULT_STAFF_DAILY_RATE } from "../../config/constants";
 import type {
   OverallMonthlyPayrollSummary,
   WeeklyPayrollPreview,
 } from "../../utils/calculations";
 import {
   buildMonthlyPayrollExpenseSeries,
+  computeDailyAttendanceEarnings,
   computeOvertimePay,
   formatSalaryStatusDisplay,
   getSalaryRecordAttributionMonth,
   OVERTIME_HOURLY_RATE,
+  resolveEffectiveStaffRate,
 } from "../../utils/calculations";
 import { renderBarChartSvg } from "../../utils/charts";
 import { escapeHtml } from "../../utils/dom";
@@ -311,7 +314,7 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
                 <div class="staff-sub-meta">${escapeHtml(s.address || "No address on file")}</div>
               </td>
               <td class="stf-col-pay">
-                <strong>${formatPeso(s.salaryRate || 0, true)}</strong>
+                <strong>${formatPeso(resolveEffectiveStaffRate(s), true)}</strong>
                 <div class="staff-sub-meta">${escapeHtml(basis)}</div>
                 ${
                   otStat.approvedHrs > 0
@@ -424,7 +427,7 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
           <div class="staff-meta-item">
             <span class="staff-meta-label">Pay Arrangement</span>
             <span class="staff-meta-val">${formatPeso(
-              selectedStaff.salaryRate || 0,
+              resolveEffectiveStaffRate(selectedStaff),
               true
             )} (${escapeHtml(selBasis)})</span>
           </div>
@@ -469,6 +472,9 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
             const curTimeOut = rec?.timeOut || "17:00";
             const curRemarks = rec?.remarks || "";
             const isMarked = Boolean(rec);
+            const dayRateVal = rec
+              ? computeDailyAttendanceEarnings(staff, rec)
+              : resolveEffectiveStaffRate(staff);
 
             return `<tr data-att-staff-row="${escapeHtml(staff.id)}">
               <td>
@@ -489,17 +495,29 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
                   ).join("")}
                 </select>
               </td>
+              <td>
+                ${
+                  isMarked
+                    ? `<span class="status-pill ${
+                        dayRateVal > 0 ? "status-available" : "status-out"
+                      }">${formatPeso(dayRateVal, true)}</span>`
+                    : `<span class="status-pill status-pending" title="Click Mark or select status to record">${formatPeso(
+                        dayRateVal,
+                        true
+                      )}/day</span>`
+                }
+              </td>
               <td><input type="time" class="toolbar-input" data-att-in="${escapeHtml(
                 staff.id
-              )}" value="${escapeHtml(curTimeIn)}" style="width:132px;min-width:126px;padding:6px 8px;" /></td>
+              )}" value="${escapeHtml(curTimeIn)}" style="width:128px;min-width:120px;padding:6px 8px;" /></td>
               <td><input type="time" class="toolbar-input" data-att-out="${escapeHtml(
                 staff.id
-              )}" value="${escapeHtml(curTimeOut)}" style="width:132px;min-width:126px;padding:6px 8px;" /></td>
+              )}" value="${escapeHtml(curTimeOut)}" style="width:128px;min-width:120px;padding:6px 8px;" /></td>
               <td><input type="text" class="toolbar-input" data-att-remarks="${escapeHtml(
                 staff.id
               )}" value="${escapeHtml(
               curRemarks
-            )}" placeholder="Add attendance note..." style="width:100%;min-width:180px;padding:6px 10px;" /></td>
+            )}" placeholder="Optional note..." style="width:100%;min-width:160px;padding:6px 10px;" /></td>
               <td>
                 <button type="button" class="btn ${
                   isMarked ? "btn-light" : "btn-red"
@@ -510,7 +528,7 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
             </tr>`;
           })
           .join("")
-      : `<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:16px;">No active staff registered yet.</td></tr>`;
+      : `<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:16px;">No active staff registered yet.</td></tr>`;
 
   // Overtime Records Table (₱100/hr)
   const filteredOvertime = overtimeAll
@@ -721,6 +739,7 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
               <tr>
                 <th>Staff Member</th>
                 <th>Status</th>
+                <th>Daily Earned</th>
                 <th>Time In</th>
                 <th>Time Out</th>
                 <th>Remarks</th>
@@ -857,10 +876,13 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
   const expenseSeries = buildMonthlyPayrollExpenseSeries(
     salaryRecords,
     Number(selYearStr) || undefined,
-    overtimeAll
+    overtimeAll,
+    staffList,
+    attendanceAll
   );
   const expenseChartHtml = renderBarChartSvg(expenseSeries, {
-    height: 185,
+    width: 920,
+    height: 195,
     emptyMessage: `No recorded staff payroll expenses in ${selYearStr} yet.`,
   });
 
@@ -1156,11 +1178,7 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
           </div>
         </div>
 
-        <div class="payroll-rule-note">
-          <strong>Accounting Rule:</strong> Weekly salaries are attributed to the month of the payroll week&rsquo;s <strong>end date</strong> (e.g., Nov 30 &ndash; Dec 6 is counted in December only) to guarantee zero double-counting. Historical payroll records remain preserved even if a staff member&rsquo;s salary rate changes later.
-        </div>
-
-        <div>
+        <div style="margin-top:4px;">
           <div style="font-size:0.77rem;font-weight:700;color:var(--text-secondary);margin-bottom:6px;">
             Recorded Monthly Staff Salary Expense (${escapeHtml(selYearStr)})
           </div>
@@ -1411,7 +1429,9 @@ export function renderAddEditStaffModalHtml(params: {
             <div class="field">
               <label for="stfModalSalaryRate">Agreed Rate (\u20B1) *</label>
               <input type="number" id="stfModalSalaryRate" min="0" step="0.01" value="${
-                editStaff?.salaryRate ?? 550
+                editStaff
+                  ? resolveEffectiveStaffRate(editStaff)
+                  : DEFAULT_STAFF_DAILY_RATE
               }" required />
             </div>
             <div class="field">

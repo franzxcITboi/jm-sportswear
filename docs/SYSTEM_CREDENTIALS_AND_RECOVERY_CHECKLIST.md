@@ -45,19 +45,10 @@ Only accounts and platforms **actually used** by this project are listed below. 
 | **JWT Signing Secret** | Managed by Supabase under **Project Settings → JWT Keys** | **CRITICAL PRIVILEGED SECRET** — server-side only |
 
 ### 2.2 Schema, Migrations, RLS, Realtime & Storage Summary
-- **Active Schema:** `public` (plus Supabase-managed `auth`)
-- **Normalized Tables (14):** `owner_profiles`, `customers`, `staff_members`, `staff_tasks`, `custom_orders`, `order_size_items`, `order_fulfillment_checklists`, `inventory_items`, `inventory_movements`, `payment_verification_links`, `payment_proof_submissions`, `sales_logbook`, `notifications`, `audit_logs` *(legacy `payment_accounts` table dropped by Migration 005)*
-- **Security-Invoker Views (2):** `v_monthly_sales_summary`, `v_staff_performance_summary`
-- **Transactional RPCs (7):** `resolve_payment_verification_link`, `submit_tokenized_payment_proof`, `approve_payment_proof`, `reject_payment_proof`, `record_order_payment`, `record_walk_in_stock_sale`, `reset_owner_store_data`
-- **Chronological SQL Migrations (Preserved in Git under `supabase/migrations/`):**
-  1. `202611260001_initial_schema.sql`
-  2. `202611260002_indexes_and_rls.sql`
-  3. `202611260003_functions_and_rpcs.sql`
-  4. `202611280004_staff_monitoring_and_pos_enhancements.sql`
-  5. `202612010005_thesis_scope_completion.sql`
-- **Row Level Security (RLS):** Enabled on all **14** tables (`owner_id = auth.uid()`); `anon` has **zero direct table privileges**; `audit_logs` revokes `UPDATE` and `DELETE` from `authenticated` and enforces `trg_audit_logs_immutable` (strictly append-only).
-- **Realtime Publication (`supabase_realtime`):** Must have `payment_proof_submissions` and `notifications` toggled **ON** in **Database → Publications**.
-- **Storage Bucket Configuration:** No cloud Storage bucket is currently required — product images, jersey templates, and receipt proofs are compressed client-side (`src/utils/imageCompressor.ts`) and persisted as Data URLs. (`supabase/config.toml` has `[storage] enabled = true, file_size_limit = "5MiB"` ready for optional future migration.)
+- **Schema Source:** The repository contains 21 ordered migration files under `supabase/migrations/`. This is a static source review, not confirmation of the live Supabase schema or migration state.
+- **Database Safety:** Historical migrations include table drops (`payment_accounts` with `CASCADE`, `auth_handoff_requests`, and `staff_tasks`). Inspect the target database, dependencies, and backup state before applying migrations; obtain explicit approval before dropping any table.
+- **RLS & Realtime:** Policies and publication changes are defined by the migration chain, but their live configuration has not been verified. Confirm RLS policies and the `supabase_realtime` publication in the Supabase project before production use.
+- **Storage Buckets:** Migration `202612100021_pos_custom_sizes_daily_rate_and_storage.sql` configures public shared media in `jm-store-media` and private payment proofs in `jm-store-proofs`. Confirm the migration and bucket policies have been applied before relying on cloud uploads. Offline mode continues to use browser-local state.
 - **Full Backup & Restore Procedures:** See [`docs/DATABASE_BACKUP_AND_RESTORATION_GUIDE.md`](./DATABASE_BACKUP_AND_RESTORATION_GUIDE.md).
 
 ---

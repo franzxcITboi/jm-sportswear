@@ -191,6 +191,7 @@ export interface SizeBreakdown {
   L: number;
   XL: number;
   XXL: number;
+  [customSize: string]: number;
 }
 
 export interface FulfillmentChecklist {

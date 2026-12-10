@@ -99,7 +99,7 @@ export type OrderSizeItemRow = {
   id: string;
   order_id: string;
   owner_id: string;
-  size_code: "XS" | "S" | "M" | "L" | "XL" | "XXL";
+  size_code: string;
   quantity: number;
   surcharge_per_piece: number;
   created_at: string;
