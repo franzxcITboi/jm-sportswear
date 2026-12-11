@@ -1,60 +1,75 @@
-# JM Maker Sportswear – Business & Inventory System
+# JM Maker Sportswear — Business & Inventory System
 
-Thesis web application for JM Maker Sportswear. It is operated by one Owner/Manager and runs entirely on **localhost**. No database is connected yet, so all records are saved in each browser's `localStorage`.
+Thesis web application for JM Maker Sportswear. The production app is hosted on Vercel and uses Supabase for authentication, PostgreSQL, storage, and real-time synchronization.
+
+- **Production:** [jm-maker-sportswear-ph.vercel.app](https://jm-maker-sportswear-ph.vercel.app)
+- **Supabase project:** `jm-maker-sportswear`
 
 ## Requirements
 
-- [Node.js](https://nodejs.org/) **v18 or newer** (the LTS version is fine)
-- An internet connection the **first time** you run it (Vite downloads automatically)
+- Node.js 22.12 or newer
+- npm
 
-## How to Run
+## Local Development
 
-```bash
-# 1. Download the project
-git clone https://github.com/franzxcITboi/jm-sportswear.git
-cd jm-sportswear
+```powershell
+npm ci
+Copy-Item .env.example .env.local
+```
 
-# 2. Start the local server (opens the browser automatically)
+Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in `.env.local` using the public project URL and publishable/anon key from the Supabase dashboard. Then start the app:
+
+```powershell
 npm run dev
 ```
 
-Then open **http://localhost:5173** if the browser does not open by itself.
+Open `http://localhost:5173`. If Supabase variables are missing, development can use local browser storage instead of shared cloud data.
 
-> No `npm install` step is needed. The project has no dependencies to install, and `npm run dev` downloads Vite automatically.
+## Production Deployment
 
-## Default Owner/Manager Login
+Vercel builds this Vite multi-page app from the `main` branch:
 
-| Field | Value |
+| Setting | Value |
 | --- | --- |
-| Email | `jmmakersportswear@gmail.com` |
-| Password | `jmowner2022` |
-| Owner Security PIN (for account creation / password reset) | `07122022` |
+| Framework | Vite |
+| Build command | `npm run build` |
+| Output directory | `dist` |
+| Supabase environment variables | `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` |
+
+Set the two Supabase variables in Vercel's Production and Preview environments, then redeploy. They are public client configuration; never put a Supabase `service_role`, `sb_secret_...`, SMTP password, or database password in a `VITE_*` variable.
+
+The Gmail OTP Edge Function requires SMTP secrets configured in Supabase Edge Function secrets. See [.env.example](./.env.example) for the variable names. Do not commit `.env.local` or real secrets.
+
+Build locally with:
+
+```powershell
+npm run build
+npx --yes -p typescript tsc --noEmit
+```
+
+Database migrations live in `supabase/migrations/`. Before applying migrations to an existing or production project, compare its migration history and take a backup; do not replay SQL blindly.
 
 ## Pages
 
 | URL | Purpose |
 | --- | --- |
-| `/index.html` | Owner/Manager login & account setup |
-| `/dashboard.html` | Owner/Manager dashboard (requires login) |
-| `/buyer.html?token=...` | Buyer payment proof upload (opened through a link generated in **Payment Proofs**) |
+| `/index.html` | Owner/Manager login and account setup |
+| `/dashboard.html` | Owner/Manager dashboard |
+| `/buyer.html?token=...` | Token-gated buyer payment-proof upload |
 
 ## Project Structure
 
 ```text
 index.html, dashboard.html, buyer.html   # Page entry points
 public/images/                           # Logo & showcase photo
-src/config/       # Constants, storage keys, pricing
+src/config/       # Constants and storage keys
 src/types/        # TypeScript interfaces
-src/store/        # localStorage persistence
-src/utils/        # Formatters, calculations, DOM helpers, logger
-src/components/   # Avatar builder & avatar modal
-src/services/     # Authentication & payment verification logic
-src/pages/        # Page controllers (login, dashboard, buyer)
-src/modules/      # Dashboard modules (inventory, POS, fulfillment, payments, sales, reports, notifications)
+src/store/        # Application state and persistence
+src/utils/        # Formatters, calculations, DOM helpers, logging
+src/components/   # Shared UI components
+src/services/     # Authentication, Supabase, and payment services
+src/pages/        # Login, dashboard, and buyer controllers
+src/modules/      # Dashboard modules
 src/styles/       # Login, buyer, and dashboard stylesheets
+supabase/         # Database migrations and Edge Functions
 ```
-
-## Notes
-
-- Data lives only in the browser on the laptop where it was entered. Each classmate starts with an empty system.
-- Use **Sales Reports → Clear Local Test Data** to reset the system.
