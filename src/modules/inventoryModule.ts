@@ -2,7 +2,7 @@
 // JM MAKER SPORTSWEAR — FINISHED GOODS INVENTORY MODULE
 // Overhauled per adviser feedback:
 //   - Removed "Record Finished Goods Sale" feature
-//   - Replaced separate restock panel with single "+ Restock Products" button
+//   - Replaced separate restock panel with single "+ Restock Apparels" button
 //     that opens a unified modal pop-up for adding new products or restocking
 //     existing products (with Confirmation Pop-Ups)
 //   - Preserves finished-goods stock adjustments, completed custom pickup
@@ -71,6 +71,12 @@ type StockFilter = "ALL" | "In Stock" | "Low Stock" | "Out of Stock";
 type ModalMode = "new" | "restock" | "edit";
 
 const FINISHED_GOODS_CATEGORIES = [
+  "Hats",
+  "Socks",
+  "Shirts",
+  "Uniforms",
+  "Jackets",
+  "Other Apparel",
   "Stock Jersey",
   "Basketball Jersey",
   "Team Polo Shirt",
@@ -775,7 +781,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
             .join("")
         : `<tr><td colspan="5" style="text-align:center;color:var(--text-muted);padding:20px;">${
             blankItems.length === 0
-              ? 'No finished goods products yet. Click <strong>+ Restock Products</strong> to add inventory.'
+              ? 'No finished goods products yet. Click <strong>+ Restock Apparels</strong> to add inventory.'
               : "No matching products found."
           }</td></tr>`;
 
@@ -835,7 +841,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
                 ? "Edit Finished Product"
                 : modalMode === "restock"
                 ? "Restock Existing Product"
-                : "Restock Products"
+                : "Restock Apparels"
             }</h3>
             <button type="button" class="modal-close-btn" id="invCloseModalBtn" aria-label="Close">&times;</button>
           </div>
@@ -1006,7 +1012,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
                   : modalMode === "edit"
                   ? "Save Changes"
                   : modalMode === "restock"
-                  ? "Confirm Restock"
+                  ? "Confirm Apparel Restock"
                   : "Save Product"
               }</button>
             </div>
@@ -1033,7 +1039,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
               Record Finished Goods Sale
             </button>
             <button type="button" id="openRestockModalBtn" class="btn btn-red btn-sm">
-              + Restock Products
+              + Restock Apparels
             </button>
           </div>
         </div>
@@ -2644,7 +2650,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
           mode: "set",
           unitPrice: price,
           lowStockThreshold: threshold,
-          reason: "Added via Restock Products (by size)",
+          reason: "Added via Restock Apparels (by size)",
           idempotencyKey: activeIdempotencyKey,
         });
         if (!sizeRpc.success || !sizeRpc.data) {
@@ -2669,7 +2675,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
           previousQty: 0,
           newQty: finalItem.qty,
           referenceCode: finalItem.id,
-          reason: `Added via Restock Products (${sizeSummaryLabel})`,
+          reason: `Added via Restock Apparels (${sizeSummaryLabel})`,
         });
         if (sizeRpc.data.movementCode) {
           movEntry.movementCode = sizeRpc.data.movementCode;
@@ -2688,7 +2694,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
           previousQty: 0,
           newQty: qty,
           referenceCode: finalItem.id,
-          reason: `Added via Restock Products (${sizeSummaryLabel})`,
+          reason: `Added via Restock Apparels (${sizeSummaryLabel})`,
         });
       }
 

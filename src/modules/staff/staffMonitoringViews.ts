@@ -604,6 +604,16 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
                       : ""
                   }
                   ${
+                    !isLocked &&
+                    ot.approvalStatus === "Approved" &&
+                    linkedPayroll &&
+                    (linkedPayroll.overtimePaid || 0) < (linkedPayroll.overtimePay || 0)
+                      ? `<button type="button" class="btn btn-red btn-sm" data-pay-ot-record-id="${escapeHtml(
+                          linkedPayroll.id
+                        )}">Pay Overtime</button>`
+                      : ""
+                  }
+                  ${
                     !isLocked && ot.approvalStatus === "Pending"
                       ? `<button type="button" class="btn btn-light btn-sm" data-reject-ot-id="${escapeHtml(
                           ot.id
@@ -967,9 +977,12 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
                 <div style="display:flex;gap:4px;flex-wrap:wrap;">
                   ${
                     !isPaid
-                      ? `<button type="button" class="btn btn-red btn-sm" data-pay-salary-id="${escapeHtml(
+                      ? `<button type="button" class="btn btn-light btn-sm" data-pay-daily-id="${escapeHtml(
                           rec.id
-                        )}">Pay</button>`
+                        )}">Pay Daily Rate</button>
+                         <button type="button" class="btn btn-red btn-sm" data-pay-overtime-id="${escapeHtml(
+                          rec.id
+                        )}" ${rec.overtimePay <= 0 ? "disabled" : ""}>Pay Overtime</button>`
                       : ""
                   }
                   ${
@@ -1060,6 +1073,7 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
               pay.id
             )}</small></td>
               <td><strong>${escapeHtml(stf?.fullName || pay.staffMemberId)}</strong></td>
+              <td><span class="module-tag ${pay.paymentCategory === "Overtime" ? "tag-red" : "tag-blue"}">${escapeHtml(pay.paymentCategory || "Salary")}</span></td>
               <td><span class="module-tag tag-blue">${escapeHtml(
                 pay.salaryPeriod
               )}</span> <small style="color:var(--text-muted);">${escapeHtml(
@@ -1083,7 +1097,7 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
             </tr>`;
           })
           .join("")
-      : `<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:14px;">No salary payments recorded yet.</td></tr>`;
+      : `<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:14px;">No salary payments recorded yet.</td></tr>`;
 
   const panel2Html = `
     <div id="staffPanel2View" ${
@@ -1308,6 +1322,7 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
               <tr>
                 <th>Payment Date &amp; ID</th>
                 <th>Staff Member</th>
+                <th>Category</th>
                 <th>Payroll Period</th>
                 <th>Amount Paid</th>
                 <th>Remaining After</th>
@@ -1735,13 +1750,27 @@ export function renderWeeklyPayrollModalHtml(params: {
 export function renderSalaryPaymentModalHtml(params: {
   payTarget: StaffSalaryRecord;
   staffName: string;
+  paymentCategory?: "Daily Rate" | "Overtime" | null;
 }): string {
-  const { payTarget, staffName } = params;
+  const { payTarget, staffName, paymentCategory = "Daily Rate" } = params;
+  const category = paymentCategory || "Daily Rate";
+  const categoryAmount =
+    category === "Overtime"
+      ? payTarget.overtimePay
+      : payTarget.regularSalary;
+  const categoryPaid =
+    category === "Overtime"
+      ? payTarget.overtimePaid || 0
+      : payTarget.dailyPaid || 0;
+  const safeCategoryAmount = Math.max(
+    0,
+    (Number(categoryAmount) || 0) - (Number(categoryPaid) || 0)
+  );
   return `
     <div id="salaryPayModal" class="jm-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="salaryPayModalTitle">
       <div class="jm-modal-card">
         <div class="jm-modal-head">
-          <h3 id="salaryPayModalTitle">Record Salary Payment</h3>
+          <h3 id="salaryPayModalTitle">${category === "Overtime" ? "Pay Overtime" : "Pay Daily Rate"}</h3>
           <button type="button" class="modal-close-btn" id="salPayCloseBtn" aria-label="Close">&times;</button>
         </div>
 
@@ -1750,20 +1779,24 @@ export function renderSalaryPaymentModalHtml(params: {
     payTarget.salaryPeriod
   )} (${escapeHtml(payTarget.periodLabel)})</div>
           <div class="payroll-breakdown-row">
-            <span>Regular + Approved OT + Adj</span>
-            <strong>${formatPeso(payTarget.totalEarned, true)}</strong>
+            <span>Payment Category</span>
+            <strong>${escapeHtml(category)}</strong>
+          </div>
+          <div class="payroll-breakdown-row">
+            <span>${category === "Overtime" ? `Overtime (${payTarget.overtimeHours || 0} hrs × ₱${OVERTIME_HOURLY_RATE})` : "Daily / Regular Salary"}</span>
+            <strong>${formatPeso(safeCategoryAmount, true)}</strong>
           </div>
           <div class="payroll-breakdown-row">
             <span>Already Paid</span>
             <strong style="color:var(--green-text);">${formatPeso(
-              payTarget.amountPaid,
+              categoryPaid,
               true
             )}</strong>
           </div>
           <div class="payroll-breakdown-row payroll-breakdown-total">
-            <span>Remaining Unpaid Balance</span>
+            <span>Remaining ${escapeHtml(category)} Balance</span>
             <strong style="color:var(--brand-red);">${formatPeso(
-              payTarget.remainingBalance,
+              safeCategoryAmount,
               true
             )}</strong>
           </div>
@@ -1774,8 +1807,8 @@ export function renderSalaryPaymentModalHtml(params: {
             <div class="field">
               <label for="salPayAmountInput">Payment Amount (\u20B1) *</label>
               <input type="number" id="salPayAmountInput" min="0.01" max="${
-                payTarget.remainingBalance
-              }" step="0.01" value="${payTarget.remainingBalance}" required />
+                safeCategoryAmount
+              }" step="0.01" value="${safeCategoryAmount}" required />
             </div>
             <div class="field">
               <label for="salPayDateInput">Payment Date *</label>
@@ -1801,7 +1834,7 @@ export function renderSalaryPaymentModalHtml(params: {
 
           <div class="jm-modal-actions">
             <button type="button" id="salPayCancelBtn" class="btn btn-light">Cancel</button>
-            <button type="submit" class="btn btn-red">Record Salary Payment</button>
+            <button type="submit" class="btn btn-red">${category === "Overtime" ? "Confirm Overtime Payment" : "Confirm Daily Rate Payment"}</button>
           </div>
         </form>
       </div>

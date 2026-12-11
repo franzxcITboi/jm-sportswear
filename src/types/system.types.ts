@@ -113,6 +113,8 @@ export interface StaffSalaryRecord {
   editHistory?: PayrollChangeLogEntry[];
   totalEarned: number;
   amountPaid: number;
+  dailyPaid?: number;
+  overtimePaid?: number;
   remainingBalance: number;
   status: StaffSalaryStatus;
   lastPaymentDate?: string;
@@ -133,6 +135,8 @@ export interface StaffSalaryPayment {
   paymentMethod: PaymentMethod;
   notes?: string;
   referenceNote?: string;
+  /** Auditable payment category: Daily Rate or Overtime. */
+  paymentCategory?: "Daily Rate" | "Overtime" | "Salary";
   idempotencyKey?: string;
   recordedAt: string;
 }

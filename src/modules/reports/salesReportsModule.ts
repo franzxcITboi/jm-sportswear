@@ -11,16 +11,6 @@
 //   - CSV & Print/PDF export + OTP-protected Backup / Restore / Reset utilities
 // ============================================================================
 
-import { STORAGE_KEY } from "../../config/constants";
-import { getOwnerSession } from "../../services/authService";
-import {
-  resetOwnerDataInSupabase,
-  updateOwnerProfileInSupabase,
-} from "../../services/supabaseRepository";
-import {
-  loadSystemState,
-  resetSystemState,
-} from "../../store/systemStore";
 import {
   computeSalesRevenueBreakdown,
   filterVerifiedActiveSalesEntries,
@@ -36,7 +26,6 @@ import { escapeHtml } from "../../utils/dom";
 import { buildSalesReportXlsxBytes } from "../../utils/excelExport";
 import {
   formatPeso,
-  formatTimeNow,
   getTodayIsoDate,
 } from "../../utils/formatters";
 import {
@@ -384,8 +373,6 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
         : "";
 
     container.innerHTML = `
-      <input type="file" id="anRestoreBackupInput" accept="application/json,.json" hidden />
-
       <!-- CLEAN FILTER BAR -->
       <div class="subnav-bar">
         <div class="subnav-tabs">
@@ -508,21 +495,6 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
         </div>
       </section>
 
-      <!-- COMPACT DATABASE BACKUP & RECOVERY BAR -->
-      <section class="module-card">
-        <div class="module-top">
-          <div class="title-with-tip">
-            <h2>Backup &amp; Recovery</h2>
-            ${renderInfoTip("Export or restore a full JSON snapshot of orders, inventory, staff attendance, and sales.")}
-          </div>
-          <div class="toolbar-group">
-            <span class="module-tag tag-green">Last: ${ctx.state.lastBackupTime}</span>
-            <button type="button" id="anBackupBtn" class="btn btn-light btn-sm">Download Backup</button>
-            <button type="button" id="anRestoreBtn" class="btn btn-light btn-sm">Restore Backup</button>
-            <button type="button" id="anClearDataBtn" class="btn btn-danger-outline btn-sm">Reset Store Data</button>
-          </div>
-        </div>
-      </section>
     `;
   }
 
@@ -546,39 +518,6 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
     } else if (target.id === "repDateTo") {
       customTo = target.value;
       render();
-    } else if (target.id === "anRestoreBackupInput") {
-      const file = (target as HTMLInputElement).files?.[0];
-      if (!file) return;
-      (target as HTMLInputElement).value = "";
-
-      const verified = await ctx.requireOwnerVerification(
-        "Verify Restore Backup",
-        "Click the Verification Link sent to your Gmail before restoring a database snapshot."
-      );
-      if (!verified) return;
-
-      const confirmed = await ctx.confirmAction({
-        title: "Restore Backup Snapshot",
-        message: `Restore records from "${file.name}"? This replaces current local workspace records.`,
-        confirmLabel: "Restore",
-        tone: "warning",
-      });
-      if (!confirmed) return;
-
-      try {
-        const text = await file.text();
-        const parsed = JSON.parse(text);
-        if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.orders)) {
-          ctx.showToast("Invalid backup JSON format.");
-          return;
-        }
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
-        Object.assign(ctx.state, loadSystemState());
-        ctx.refreshAll();
-        ctx.showToast("Backup restored successfully.");
-      } catch {
-        ctx.showToast("Could not read backup file.");
-      }
     }
   });
 
@@ -649,64 +588,6 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
       return;
     }
 
-    if (target.closest("#anBackupBtn")) {
-      const confirmed = await ctx.confirmAction({
-        title: "Download Backup",
-        message: "Download a full JSON backup snapshot of your current system records?",
-        confirmLabel: "Download",
-      });
-      if (!confirmed) return;
-
-      ctx.state.lastBackupTime = formatTimeNow();
-      const sess = getOwnerSession();
-      if (sess?.userId) {
-        void updateOwnerProfileInSupabase(sess.userId, {
-          lastBackupAt: new Date().toISOString(),
-        });
-      }
-      const blob = new Blob([JSON.stringify(ctx.state, null, 2)], {
-        type: "application/json",
-      });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `JM-Maker-Backup-${getTodayIsoDate()}.json`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      ctx.refreshAll();
-      ctx.showToast("JSON backup downloaded.");
-      return;
-    }
-
-    if (target.closest("#anRestoreBtn")) {
-      document.getElementById("anRestoreBackupInput")?.click();
-      return;
-    }
-
-    if (target.closest("#anClearDataBtn")) {
-      const verified = await ctx.requireOwnerVerification(
-        "Verify Reset Store Data",
-        "Click the Verification Link sent to your Gmail before clearing store records."
-      );
-      if (!verified) return;
-
-      const confirmed = await ctx.confirmAction({
-        title: "Reset Store Data",
-        message:
-          "Are you sure you want to permanently clear all orders, inventory, attendance, and sales records?",
-        confirmLabel: "Confirm Reset",
-        tone: "danger",
-      });
-      if (!confirmed) return;
-
-      await resetOwnerDataInSupabase();
-      const fresh = resetSystemState();
-      Object.assign(ctx.state, fresh);
-      ctx.refreshAll();
-      ctx.showToast("Store records cleared.");
-    }
   });
 
   return { render };

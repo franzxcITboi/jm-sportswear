@@ -558,6 +558,8 @@ export function mapStaffSalaryRecordRowToDomain(
       : [],
     totalEarned,
     amountPaid: Number(row.amount_paid) || 0,
+    dailyPaid: Number(row.daily_paid) || 0,
+    overtimePaid: Number(row.overtime_paid) || 0,
     remainingBalance: Number(row.remaining_balance) || 0,
     status: row.status,
     lastPaymentDate: row.last_payment_date || undefined,
@@ -586,6 +588,7 @@ export function mapStaffSalaryPaymentRowToDomain(
     paymentMethod: row.payment_method,
     notes: row.notes || "",
     referenceNote: row.reference_note || row.notes || "",
+    paymentCategory: row.payment_category || "Salary",
     idempotencyKey: row.idempotency_key || undefined,
     recordedAt: formatDbLogbookTimestamp(row.recorded_at || row.created_at),
   };

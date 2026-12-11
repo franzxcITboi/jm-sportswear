@@ -433,6 +433,8 @@ export type StaffSalaryRecordRow = {
   edit_history?: Json;
   total_earned: number;
   amount_paid: number;
+  daily_paid?: number;
+  overtime_paid?: number;
   remaining_balance: number;
   status: "Paid" | "Partially Paid" | "Unpaid";
   last_payment_date: string | null;
@@ -455,6 +457,7 @@ export type StaffSalaryPaymentRow = {
   payment_method: "Cash" | "GCash" | "Bank Transfer" | "Maya";
   notes: string;
   reference_note?: string;
+  payment_category?: "Daily Rate" | "Overtime" | "Salary";
   idempotency_key?: string | null;
   recorded_at: string;
   created_at: string;

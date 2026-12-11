@@ -729,6 +729,8 @@ async function syncSystemStateToSupabaseInner(
           edit_history: (rec.editHistory || []) as unknown as import("../types/database.types").Json,
           total_earned: Math.max(0, Number(rec.totalEarned) || 0),
           amount_paid: Math.max(0, Number(rec.amountPaid) || 0),
+          daily_paid: Math.max(0, Number(rec.dailyPaid) || 0),
+          overtime_paid: Math.max(0, Number(rec.overtimePaid) || 0),
           remaining_balance: Math.max(0, Number(rec.remainingBalance) || 0),
           status: rec.status || "Unpaid",
           last_payment_date: rec.lastPaymentDate || null,
@@ -828,6 +830,7 @@ async function syncSystemStateToSupabaseInner(
           payment_method: p.paymentMethod || "Cash",
           notes: p.notes || "",
           reference_note: p.referenceNote || p.notes || "",
+          payment_category: p.paymentCategory || "Salary",
           idempotency_key: p.idempotencyKey || null,
         };
       })
@@ -2583,6 +2586,68 @@ export async function recordStaffSalaryPaymentInSupabase(params: {
     : {
         success: false,
         error: res.error || "Unable to record staff salary payment.",
+      };
+}
+
+export async function recordStaffSalaryPaymentCategoryInSupabase(params: {
+  salaryRecordId: string;
+  paymentCategory: "Daily Rate" | "Overtime";
+  amount: number;
+  paymentDate?: string;
+  paymentMethod?: string;
+  notes?: string;
+  idempotencyKey?: string;
+}): Promise<
+  ServiceResult<{
+    paymentCode: string;
+    amountPaid: number;
+    remainingBalance: number;
+    status: string;
+  }>
+> {
+  if (!supabase) {
+    return { success: false, error: "Supabase client is not configured." };
+  }
+  const { data, error } = await supabase.rpc(
+    "record_staff_salary_payment_category",
+    {
+      p_salary_record_id: params.salaryRecordId,
+      p_payment_category: params.paymentCategory,
+      p_amount: params.amount,
+      p_payment_date: params.paymentDate || getTodayIsoDate(),
+      p_payment_method: params.paymentMethod || "Cash",
+      p_notes: params.notes || "",
+      p_idempotency_key: params.idempotencyKey || null,
+    }
+  );
+  if (error || !data || typeof data !== "object") {
+    logError("OwnerRPC", "Failed recording categorized staff payment.", error);
+    return {
+      success: false,
+      error: error?.message || "Unable to record staff payment.",
+    };
+  }
+  const res = data as unknown as {
+    success: boolean;
+    paymentCode?: string;
+    amountPaid?: number;
+    remainingBalance?: number;
+    status?: string;
+    error?: string;
+  };
+  return res.success && res.paymentCode
+    ? {
+        success: true,
+        data: {
+          paymentCode: res.paymentCode,
+          amountPaid: Number(res.amountPaid) || 0,
+          remainingBalance: Number(res.remainingBalance) || 0,
+          status: res.status || "Partially Paid",
+        },
+      }
+    : {
+        success: false,
+        error: res.error || "Unable to record staff payment.",
       };
 }
 

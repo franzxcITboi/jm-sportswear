@@ -23,7 +23,7 @@ import {
   calculateAndSaveWeeklyPayrollInSupabase,
   flushSupabaseStateSync,
   hasCompletedSupabaseHydration,
-  recordStaffSalaryPaymentInSupabase,
+  recordStaffSalaryPaymentCategoryInSupabase,
 } from "../../services/supabaseRepository";
 import { appendAuditLog } from "../../store/systemStore";
 import type {
@@ -171,6 +171,7 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
 
   // Modal 4: Record Salary Payment
   let paySalaryRecordId: string | null = null;
+  let paySalaryCategory: "Daily Rate" | "Overtime" | null = null;
 
   // Modal 5: Change History Viewer
   let historyModalTitle = "";
@@ -392,6 +393,7 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
         modalsHtml = renderSalaryPaymentModalHtml({
           payTarget,
           staffName: payStaff?.fullName || payTarget.staffMemberId,
+          paymentCategory: paySalaryCategory,
         });
       }
     } else if (historyModalEntries) {
@@ -1521,9 +1523,17 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
     }
 
     // Open Record Salary Payment Modal
-    const payBtn = target.closest<HTMLElement>("[data-pay-salary-id]");
-    if (payBtn) {
-      paySalaryRecordId = payBtn.getAttribute("data-pay-salary-id");
+    const payDailyBtn = target.closest<HTMLElement>("[data-pay-daily-id]");
+    const payOvertimeBtn = target.closest<HTMLElement>("[data-pay-overtime-id]");
+    const payOtRecordBtn = target.closest<HTMLElement>("[data-pay-ot-record-id]");
+    if (payDailyBtn || payOvertimeBtn || payOtRecordBtn) {
+      paySalaryRecordId = (
+        payDailyBtn?.getAttribute("data-pay-daily-id") ||
+        payOvertimeBtn?.getAttribute("data-pay-overtime-id") ||
+        payOtRecordBtn?.getAttribute("data-pay-ot-record-id")
+      );
+      paySalaryCategory =
+        payDailyBtn ? "Daily Rate" : "Overtime";
       render();
       return;
     }
@@ -1535,6 +1545,8 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
       target.id === "salaryPayModal"
     ) {
       paySalaryRecordId = null;
+      paySalaryCategory = null;
+      paySalaryCategory = null;
       render();
       return;
     }
@@ -2230,10 +2242,14 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
         ctx.showToast("Salary payment date cannot be in the future.");
         return;
       }
-      if (amount > rec.remainingBalance) {
+      const categoryRemaining =
+        paySalaryCategory === "Overtime"
+          ? Math.max(0, roundCurrency((rec.overtimePay || 0) - (rec.overtimePaid || 0)))
+          : Math.max(0, roundCurrency((rec.regularSalary || 0) - (rec.dailyPaid || 0)));
+      if (amount > categoryRemaining) {
         ctx.showToast(
-          `Payment cannot exceed remaining salary balance (${formatPeso(
-            rec.remainingBalance,
+          `Payment cannot exceed remaining ${paySalaryCategory || "salary"} balance (${formatPeso(
+            categoryRemaining,
             true
           )}).`
         );
@@ -2246,11 +2262,15 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
       isSubmittingPayment = true;
       try {
         const confirmed = await ctx.confirmAction({
-          title: "Confirm Salary Payment",
-          message: `Record ${formatPeso(amount, true)} (${paymentMethod}) salary payment for ${
+          title: paySalaryCategory === "Overtime" ? "Confirm Overtime Payment" : "Confirm Daily Rate Payment",
+          message: `Payment Category: ${paySalaryCategory || "Salary"}\nRecipient: ${
             stf?.fullName || rec.staffMemberId
-          } (${rec.periodLabel}) on ${paymentDate}?`,
-          confirmLabel: "Record Payment",
+          }\nAmount: ${formatPeso(amount, true)} (${paymentMethod})\nPeriod: ${rec.periodLabel}\nPayment Date: ${paymentDate}${
+            paySalaryCategory === "Overtime"
+              ? `\nOvertime: ${rec.overtimeHours || 0} hrs × ₱${OVERTIME_HOURLY_RATE}/hr`
+              : `\nDaily/Regular Salary: ${formatPeso(rec.regularSalary || 0, true)}`
+          }`,
+          confirmLabel: paySalaryCategory === "Overtime" ? "Pay Overtime" : "Pay Daily Rate",
         });
         if (!confirmed) return;
 
@@ -2262,8 +2282,9 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
             await flushSupabaseStateSync(ownerId, ctx.state);
           }
           if (isUuid(rec.dbId)) {
-            const rpcRes = await recordStaffSalaryPaymentInSupabase({
+            const rpcRes = await recordStaffSalaryPaymentCategoryInSupabase({
               salaryRecordId: rec.dbId,
+              paymentCategory: paySalaryCategory || "Daily Rate",
               amount,
               paymentDate,
               paymentMethod,
@@ -2294,11 +2315,17 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
           paymentMethod,
           notes,
           referenceNote: notes,
+          paymentCategory: paySalaryCategory || "Daily Rate",
           idempotencyKey,
           recordedAt: formatLogbookDateNow(),
         };
 
         ctx.state.staffSalaryPayments.unshift(newPayment);
+        if (paySalaryCategory === "Overtime") {
+          rec.overtimePaid = roundCurrency((rec.overtimePaid || 0) + amount);
+        } else {
+          rec.dailyPaid = roundCurrency((rec.dailyPaid || 0) + amount);
+        }
         recalcSalaryRecordFromPayments(rec);
         rec.lastPaymentDate = paymentDate;
         rec.updatedAt = formatLogbookDateNow();
