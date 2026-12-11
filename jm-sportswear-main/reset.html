@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>JM Maker POS - System Reset</title>
+</head>
+<body>
+  <h1>Resetting JM Maker POS System...</h1>
+  <p>Clearing all localStorage data and restoring empty state...</p>
+  <div id="status"></div>
+  <script>
+document.addEventListener("DOMContentLoaded", function () {
+  try {
+    // Clear all JM POS localStorage keys
+    const keys = [
+      'jm_pos_inventory_system_v3',
+      'jm_pos_inventory_system_v2',
+      'jm_pos_inventory_system_v1',
+      'jm_owner_registered_accounts',
+      'jm_owner_session',
+      'jm_dashboard_theme',
+      'jm_owner_custom_avatar',
+      'jm_owner_avatar_config_v3'
+    ];
+
+    let cleared = 0;
+    keys.forEach(key => {
+      try {
+        localStorage.removeItem(key);
+        cleared++;
+      } catch (e) {
+        // key may not exist, ignore
+      }
+    });
+
+    // Set empty system state
+    const emptyState = {
+      selectedOrderId: '',
+      baseMonthlyRevenue: 0,
+      lastBackupTime: 'Not yet backed up',
+      historicalMonthlySales: [],
+      paymentAccounts: [],
+      paymentVerificationLinks: [],
+      paymentProofSubmissions: [],
+      orders: [],
+      inventory: [],
+      salesLogbook: [],
+      notifications: [],
+      auditLogs: []
+    };
+
+    localStorage.setItem('jm_pos_inventory_system_v3', JSON.stringify(emptyState));
+    cleared++;
+
+    // Verify the state
+    const state = JSON.parse(localStorage.getItem('jm_pos_inventory_system_v3') || '{}');
+    const counts = {
+      orders: state.orders ? state.orders.length : 0,
+      inventory: state.inventory ? state.inventory.length : 0,
+      salesLogbook: state.salesLogbook ? state.salesLogbook.length : 0,
+      paymentAccounts: state.paymentAccounts ? state.paymentAccounts.length : 0,
+      paymentVerificationLinks: state.paymentVerificationLinks ? state.paymentVerificationLinks.length : 0,
+      paymentProofSubmissions: state.paymentProofSubmissions ? state.paymentProofSubmissions.length : 0,
+      notifications: state.notifications ? state.notifications.length : 0,
+      auditLogs: state.auditLogs ? state.auditLogs.length : 0
+    };
+
+    document.getElementById("status").innerHTML = "<strong>SUCCESS:</strong> System state reset completed. " + cleared + " keys cleared.<br/><br/>" +
+      "Verification: Orders=" + counts.orders + ", Inventory=" + counts.inventory + ", Sales=" + counts.salesLogbook +
+      "<br/>Payment Accounts=" + counts.paymentAccounts + ", Links=" + counts.paymentVerificationLinks +
+      ", Proofs=" + counts.paymentProofSubmissions + ", Notifications=" + counts.notifications + ", Audits=" + counts.auditLogs;
+
+    // Auto-redirect to dashboard after 3 seconds
+    setTimeout(() => {
+      window.location.href = "./dashboard.html";
+    }, 3000);
+  } catch (err) {
+    document.getElementById("status").innerHTML = "<strong>ERROR:</strong> Failed to reset system.<br/>" + err.message;
+    console.error("Reset error:", err);
+  }
+});
+  </script>
+</body>
