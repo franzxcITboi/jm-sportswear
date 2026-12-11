@@ -12,12 +12,18 @@ import type { SalesLogbookEntry } from "../types/system.types";
 import {
   computeSalesRevenueBreakdown,
   computeStockStatus,
+  filterVerifiedActiveSalesEntries,
   getOrderFinancialSummary,
   roundCurrency,
 } from "../utils/calculations";
-import { renderTrendLineChartSvg } from "../utils/charts";
+import { renderTrendLineChartSvg, type ChartDatum } from "../utils/charts";
 import { escapeHtml } from "../utils/dom";
-import { formatPeso, formatSizeSummary, formatStageEcommerce } from "../utils/formatters";
+import {
+  formatPeso,
+  formatSizeSummary,
+  formatStageEcommerce,
+  getTodayIsoDate,
+} from "../utils/formatters";
 import {
   renderJerseyOrderIcon,
   renderJerseyPesoIcon,
@@ -48,44 +54,22 @@ export function initOverviewModule(ctx: ModuleContext): { render: () => void } {
   const container = document.getElementById("overviewPageContent");
   let graphRange: "7D" | "6M" | "1Y" = "7D";
 
-  function getYearlyVerifiedEntries(year: number): SalesLogbookEntry[] {
-    const cancelledOrderIds = new Set(
-      (ctx.state.orders || [])
-        .filter((o) => o.stage === "Cancelled")
-        .map((o) => String(o.id || "").replace(/^#/, "").trim().toUpperCase())
+  function buildRangeSeriesAndEntries(): {
+    rangeEntries: SalesLogbookEntry[];
+    chartData: ChartDatum[];
+  } {
+    const entries = filterVerifiedActiveSalesEntries(
+      ctx.state.salesLogbook || [],
+      ctx.state.orders || []
     );
-    const seenLogNos = new Set<string>();
-    return (ctx.state.salesLogbook || []).filter((e) => {
-      if (e.isVerified === false) return false;
-      if (roundCurrency(e.amountPaid) <= 0) return false;
-      const orderRef = String(e.orderId || "")
-        .replace(/^#/, "")
-        .trim()
-        .toUpperCase();
-      if (orderRef && orderRef !== "STOCK" && cancelledOrderIds.has(orderRef)) {
-        return false;
-      }
-      const match = String(e.isoDate || "").match(/^(\d{4})-(0[1-9]|1[0-2])/);
-      if (!match || Number(match[1]) !== year) return false;
-      if (e.logNo && seenLogNos.has(e.logNo)) return false;
-      if (e.logNo) seenLogNos.add(e.logNo);
-      return true;
-    });
-  }
-
-  function buildRevenueSeries(
-    yearlyEntries?: SalesLogbookEntry[]
-  ): Array<{ label: string; value: number }> {
-    const entries = (ctx.state.salesLogbook || []).filter(
-      (e) => e.isVerified !== false
-    );
-    const today = new Date();
+    const todayIso = getTodayIsoDate();
+    const [yyyyNum, mmNum, ddNum] = todayIso.split("-").map(Number);
+    const today = new Date(yyyyNum, (mmNum || 1) - 1, ddNum || 1);
 
     if (graphRange === "7D") {
-      const days: Array<{ label: string; iso: string; value: number }> = [];
+      const days: Array<{ label: string; iso: string; value: number; txns: number }> = [];
       for (let i = 6; i >= 0; i -= 1) {
-        const d = new Date(today);
-        d.setDate(today.getDate() - i);
+        const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - i);
         const yyyy = d.getFullYear();
         const mm = String(d.getMonth() + 1).padStart(2, "0");
         const dd = String(d.getDate()).padStart(2, "0");
@@ -94,67 +78,120 @@ export function initOverviewModule(ctx: ModuleContext): { render: () => void } {
           label: `${MONTH_SHORT[d.getMonth()]} ${d.getDate()}`,
           iso,
           value: 0,
+          txns: 0,
         });
       }
-      entries.forEach((e) => {
+      const startIso = days[0].iso;
+      const endIso = days[days.length - 1].iso;
+      const rangeEntries = entries.filter(
+        (e) => e.isoDate >= startIso && e.isoDate <= endIso
+      );
+      rangeEntries.forEach((e) => {
         const slot = days.find((d) => d.iso === e.isoDate);
-        if (slot) slot.value += Number(e.amountPaid) || 0;
+        if (slot) {
+          slot.value = roundCurrency(slot.value + roundCurrency(e.amountPaid));
+          slot.txns += 1;
+        }
       });
-      return days.map((d) => ({ label: d.label, value: d.value }));
+      return {
+        rangeEntries,
+        chartData: days.map((d) => ({
+          label: d.label,
+          value: d.value,
+          sublabel: `${d.iso} • ${d.txns} txn${d.txns === 1 ? "" : "s"}`,
+        })),
+      };
     }
 
     if (graphRange === "1Y") {
-      const months: Array<{ label: string; value: number }> = MONTH_SHORT.map(
-        (label) => ({ label, value: 0 })
-      );
-      (yearlyEntries || []).forEach((e) => {
+      const targetYear = today.getFullYear();
+      const months: Array<{ label: string; value: number; txns: number }> =
+        MONTH_SHORT.map((label) => ({ label, value: 0, txns: 0 }));
+      const rangeEntries = entries.filter((e) => {
+        const match = String(e.isoDate || "").match(/^(\d{4})-(0[1-9]|1[0-2])/);
+        return Boolean(match && Number(match[1]) === targetYear);
+      });
+      rangeEntries.forEach((e) => {
         const match = String(e.isoDate || "").match(/^(\d{4})-(0[1-9]|1[0-2])/);
         if (!match) return;
         const monthIdx = Number(match[2]) - 1;
         if (monthIdx >= 0 && monthIdx < 12) {
           months[monthIdx].value = roundCurrency(
-            months[monthIdx].value + Math.max(0, roundCurrency(e.amountPaid))
+            months[monthIdx].value + roundCurrency(e.amountPaid)
           );
+          months[monthIdx].txns += 1;
         }
       });
-      return months;
+      return {
+        rangeEntries,
+        chartData: months.map((m) => ({
+          label: m.label,
+          value: m.value,
+          sublabel: `${m.label} ${targetYear} • ${m.txns} txn${
+            m.txns === 1 ? "" : "s"
+          }`,
+        })),
+      };
     }
 
-    // Last 6 months
-    const months: Array<{ label: string; key: string; value: number }> = [];
+    // Last 6 chronological months
+    const months: Array<{
+      label: string;
+      fullLabel: string;
+      key: string;
+      value: number;
+      txns: number;
+    }> = [];
     for (let i = 5; i >= 0; i -= 1) {
       const d = new Date(today.getFullYear(), today.getMonth() - i, 1);
-      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-      months.push({ label: MONTH_SHORT[d.getMonth()], key, value: 0 });
+      const yr = d.getFullYear();
+      const key = `${yr}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+      const shortMonth = MONTH_SHORT[d.getMonth()];
+      months.push({
+        label: yr !== today.getFullYear() ? `${shortMonth} '${String(yr).slice(-2)}` : shortMonth,
+        fullLabel: `${shortMonth} ${yr}`,
+        key,
+        value: 0,
+        txns: 0,
+      });
     }
-    entries.forEach((e) => {
+    const validKeys = new Set(months.map((m) => m.key));
+    const rangeEntries = entries.filter((e) =>
+      validKeys.has((e.isoDate || "").slice(0, 7))
+    );
+    rangeEntries.forEach((e) => {
       const mKey = (e.isoDate || "").slice(0, 7);
       const slot = months.find((m) => m.key === mKey);
-      if (slot) slot.value += Number(e.amountPaid) || 0;
+      if (slot) {
+        slot.value = roundCurrency(slot.value + roundCurrency(e.amountPaid));
+        slot.txns += 1;
+      }
     });
-    return months.map((m) => ({ label: m.label, value: m.value }));
+    return {
+      rangeEntries,
+      chartData: months.map((m) => ({
+        label: m.label,
+        value: m.value,
+        sublabel: `${m.fullLabel} • ${m.txns} txn${m.txns === 1 ? "" : "s"}`,
+      })),
+    };
   }
 
   function render(): void {
     if (!container) return;
 
-    const today = new Date();
-    const allTimeSales = computeSalesRevenueBreakdown(
-      ctx.state.salesLogbook || []
+    const allVerifiedSales = filterVerifiedActiveSalesEntries(
+      ctx.state.salesLogbook || [],
+      ctx.state.orders || []
     );
+    const allTimeSales = computeSalesRevenueBreakdown(allVerifiedSales);
     const totalPendingBal = (ctx.state.orders || []).reduce((sum, o) => {
       if (o.stage === "Cancelled") return sum;
       return sum + getOrderFinancialSummary(o).remainingBalance;
     }, 0);
 
-    const yearlyEntries =
-      graphRange === "1Y"
-        ? getYearlyVerifiedEntries(today.getFullYear())
-        : undefined;
-    const rev = computeSalesRevenueBreakdown(
-      graphRange === "1Y" ? yearlyEntries || [] : ctx.state.salesLogbook || []
-    );
-    const chartData = buildRevenueSeries(yearlyEntries);
+    const { rangeEntries, chartData } = buildRangeSeriesAndEntries();
+    const rev = computeSalesRevenueBreakdown(rangeEntries);
 
     const activeOrders = ctx.state.orders.filter(
       (o) => o.stage !== "Released" && o.stage !== "Cancelled"

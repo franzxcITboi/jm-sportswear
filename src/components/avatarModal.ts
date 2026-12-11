@@ -26,6 +26,7 @@ import {
   type ConcurrentSessionStatusResult,
 } from "../services/sessionLimitService";
 import {
+  removeImageFromSupabaseStorage,
   uploadImageToSupabaseStorage,
 } from "../services/storageService";
 import { updateOwnerProfileInSupabase } from "../services/supabaseRepository";
@@ -260,7 +261,7 @@ export function initAvatarCustomizationModal(
 
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;flex-wrap:wrap;">
         <span style="font-size:0.74rem;color:var(--text-muted);">
-          Multiple tabs in the same browser share 1 slot. Expired or abandoned sessions auto-release.
+          Same-browser tabs share 1 slot; idle sessions auto-release.
         </span>
         <button
           type="button"
@@ -626,7 +627,7 @@ export function initAvatarCustomizationModal(
               <div class="verif-group-label">Phone Numbers (${counts.phoneCount} / ${MAX_VERIFICATION_PHONES})</div>
               <div class="verif-method-list">${renderMethodRows(
                 phoneMethods,
-                "No Philippine mobile numbers added yet. Click + Add Verification Method to register up to 3."
+                "No Philippine mobile numbers added yet."
               )}</div>
             </div>`
       }
@@ -1284,7 +1285,15 @@ export function initAvatarCustomizationModal(
       });
       if (!confirmed) return;
 
+      const prevConfig = getOwnerAvatarConfig();
       saveOwnerAvatarConfig(draftConfig);
+      if (
+        prevConfig.uploadedDataUrl &&
+        (draftConfig.mode !== "upload" ||
+          prevConfig.uploadedDataUrl !== draftConfig.uploadedDataUrl)
+      ) {
+        void removeImageFromSupabaseStorage(prevConfig.uploadedDataUrl);
+      }
       const session = getOwnerSession();
       if (session?.userId) {
         void updateOwnerProfileInSupabase(session.userId, {

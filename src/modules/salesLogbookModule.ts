@@ -7,6 +7,7 @@
 
 import {
   computeSalesRevenueBreakdown,
+  filterVerifiedActiveSalesEntries,
   getOrderFinancialSummary,
   inferSalesCategory,
 } from "../utils/calculations";
@@ -325,8 +326,11 @@ export function initSalesLogbookModule(ctx: ModuleContext): {
   }
 
   function getFilteredEntries() {
-    return (ctx.state.salesLogbook || []).filter((entry) => {
-      if (entry.isVerified === false) return false;
+    const verifiedEntries = filterVerifiedActiveSalesEntries(
+      ctx.state.salesLogbook || [],
+      ctx.state.orders || []
+    );
+    return verifiedEntries.filter((entry) => {
       const cat = inferSalesCategory(entry);
       const matchesCat = categoryFilter === "ALL" || cat === categoryFilter;
       const matchesType =

@@ -23,7 +23,9 @@ import {
 } from "../../store/systemStore";
 import {
   computeSalesRevenueBreakdown,
+  filterVerifiedActiveSalesEntries,
   inferSalesCategory,
+  roundCurrency,
 } from "../../utils/calculations";
 import {
   renderBarChartSvg,
@@ -112,8 +114,9 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
     barData: ChartDatum[];
     trendData: ChartDatum[];
   } {
-    const allVerified = (ctx.state.salesLogbook || []).filter(
-      (e) => e.isVerified !== false
+    const allVerified = filterVerifiedActiveSalesEntries(
+      ctx.state.salesLogbook || [],
+      ctx.state.orders || []
     );
     const applyCat = (list: typeof allVerified) =>
       categoryFilter === "ALL"
@@ -125,21 +128,32 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
     const months = buildYearMonths(currentYear);
 
     const annualTrend: ChartDatum[] = months.map((m) => {
-      const mTotal = all
-        .filter((e) => (e.isoDate || "").startsWith(m.key))
-        .reduce((sum, e) => sum + (Number(e.amountPaid) || 0), 0);
-      return { label: m.short, value: mTotal };
+      const monthRows = all.filter((e) => (e.isoDate || "").startsWith(m.key));
+      const mTotal = roundCurrency(
+        monthRows.reduce((sum, e) => sum + roundCurrency(e.amountPaid), 0)
+      );
+      return {
+        label: m.short,
+        value: mTotal,
+        sublabel: `${m.full} • ${monthRows.length} txn${
+          monthRows.length === 1 ? "" : "s"
+        }`,
+      };
     });
 
     if (viewMode === "DAILY") {
       const allPeriodEntries = allVerified.filter(
         (e) => e.isoDate === selectedDay
       );
-      const dayEntries = applyCat(allPeriodEntries);
+      const dayEntries = [...applyCat(allPeriodEntries)].sort((a, b) =>
+        (a.logNo || "").localeCompare(b.logNo || "", undefined, { numeric: true })
+      );
       const byTxn: ChartDatum[] = dayEntries.map((e) => ({
-        label: e.orderId.replace(/^#/, "#"),
-        value: Number(e.amountPaid) || 0,
-        sublabel: `${e.clientName} • ${e.paymentMethod || "Cash"}`,
+        label: e.logNo || e.orderId.replace(/^#/, "#"),
+        value: roundCurrency(e.amountPaid),
+        sublabel: `${selectedDay} • ${e.orderId} • ${e.clientName} • ${
+          e.paymentMethod || "Cash"
+        }`,
       }));
       return {
         periodLabel: `Daily Sales (${shortDateLabel(selectedDay)})`,
@@ -159,10 +173,17 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
       const barData: ChartDatum[] = [];
       for (let i = 6; i >= 0; i -= 1) {
         const iso = shiftIsoDate(selectedWeekEnd, -i);
-        const total = weekEntries
-          .filter((e) => e.isoDate === iso)
-          .reduce((s, e) => s + (Number(e.amountPaid) || 0), 0);
-        barData.push({ label: shortDateLabel(iso), value: total });
+        const dayRows = weekEntries.filter((e) => e.isoDate === iso);
+        const total = roundCurrency(
+          dayRows.reduce((s, e) => s + roundCurrency(e.amountPaid), 0)
+        );
+        barData.push({
+          label: shortDateLabel(iso),
+          value: total,
+          sublabel: `${iso} • ${dayRows.length} txn${
+            dayRows.length === 1 ? "" : "s"
+          }`,
+        });
       }
       return {
         periodLabel: `Weekly Sales (${shortDateLabel(start)} – ${shortDateLabel(
@@ -181,44 +202,109 @@ export function initAnalyticsUtilitiesModule(ctx: ModuleContext): {
       );
       const monthEntries = applyCat(allPeriodEntries);
       const mObj = months.find((m) => m.key === selectedMonthKey);
-      const buckets: ChartDatum[] = [
-        { label: "Week 1 (1-7)", value: 0 },
-        { label: "Week 2 (8-14)", value: 0 },
-        { label: "Week 3 (15-21)", value: 0 },
-        { label: "Week 4 (22-31)", value: 0 },
-      ];
+      const [mYearStr, mMonthStr] = selectedMonthKey.split("-");
+      const mYear = Number(mYearStr) || currentYear;
+      const mMonth = Number(mMonthStr) || 1;
+      const daysInMonth = new Date(mYear, mMonth, 0).getDate();
+      const shortMonth = SHORT_MONTHS[Math.max(0, Math.min(11, mMonth - 1))];
+
+      const byDay = new Map<string, { value: number; txns: number }>();
       monthEntries.forEach((e) => {
-        const dayNum = Number((e.isoDate || "").slice(8, 10)) || 1;
-        const idx = dayNum <= 7 ? 0 : dayNum <= 14 ? 1 : dayNum <= 21 ? 2 : 3;
-        buckets[idx].value += Number(e.amountPaid) || 0;
+        const cur = byDay.get(e.isoDate) || { value: 0, txns: 0 };
+        cur.value = roundCurrency(cur.value + roundCurrency(e.amountPaid));
+        cur.txns += 1;
+        byDay.set(e.isoDate, cur);
       });
+
+      const barData: ChartDatum[] = [];
+      for (let d = 1; d <= daysInMonth; d += 1) {
+        const dd = String(d).padStart(2, "0");
+        const iso = `${mYear}-${String(mMonth).padStart(2, "0")}-${dd}`;
+        const stat = byDay.get(iso);
+        barData.push({
+          label: `${shortMonth} ${d}`,
+          value: stat?.value ?? 0,
+          sublabel: `${iso} • ${stat?.txns ?? 0} txn${
+            (stat?.txns ?? 0) === 1 ? "" : "s"
+          }`,
+        });
+      }
+
       return {
         periodLabel: `Monthly Sales (${mObj ? mObj.full : selectedMonthKey})`,
         allPeriodEntries,
         entries: monthEntries,
-        barData: buckets,
+        barData,
         trendData: annualTrend,
       };
     }
 
     if (viewMode === "CUSTOM") {
-      const effectiveFrom =
-        customFrom && customTo && customFrom > customTo ? customTo : customFrom;
-      const effectiveTo =
-        customFrom && customTo && customFrom > customTo ? customFrom : customTo;
+      const rawFrom = customFrom || shiftIsoDate(getTodayIsoDate(), -13);
+      const rawTo = customTo || getTodayIsoDate();
+      const effectiveFrom = rawFrom > rawTo ? rawTo : rawFrom;
+      const effectiveTo = rawFrom > rawTo ? rawFrom : rawTo;
       const allPeriodEntries = allVerified.filter((e) => {
         if (effectiveFrom && e.isoDate < effectiveFrom) return false;
         if (effectiveTo && e.isoDate > effectiveTo) return false;
         return true;
       });
       const rangeEntries = applyCat(allPeriodEntries);
-      const byDay = new Map<string, number>();
-      rangeEntries.forEach((e) => {
-        byDay.set(e.isoDate, (byDay.get(e.isoDate) || 0) + (Number(e.amountPaid) || 0));
-      });
-      const barData: ChartDatum[] = [...byDay.entries()]
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([iso, value]) => ({ label: shortDateLabel(iso), value }));
+
+      const startDt = new Date(`${effectiveFrom}T00:00:00`);
+      const endDt = new Date(`${effectiveTo}T00:00:00`);
+      const spanDays =
+        !Number.isNaN(startDt.getTime()) && !Number.isNaN(endDt.getTime())
+          ? Math.round((endDt.getTime() - startDt.getTime()) / 86_400_000) + 1
+          : 0;
+
+      let barData: ChartDatum[] = [];
+      if (spanDays >= 1 && spanDays <= 62) {
+        const byDay = new Map<string, { value: number; txns: number }>();
+        rangeEntries.forEach((e) => {
+          const cur = byDay.get(e.isoDate) || { value: 0, txns: 0 };
+          cur.value = roundCurrency(cur.value + roundCurrency(e.amountPaid));
+          cur.txns += 1;
+          byDay.set(e.isoDate, cur);
+        });
+        for (let i = 0; i < spanDays; i += 1) {
+          const iso = shiftIsoDate(effectiveFrom, i);
+          const stat = byDay.get(iso);
+          barData.push({
+            label: shortDateLabel(iso),
+            value: stat?.value ?? 0,
+            sublabel: `${iso} • ${stat?.txns ?? 0} txn${
+              (stat?.txns ?? 0) === 1 ? "" : "s"
+            }`,
+          });
+        }
+      } else if (spanDays > 62) {
+        const byMonth = new Map<string, { value: number; txns: number }>();
+        rangeEntries.forEach((e) => {
+          const mk = (e.isoDate || "").slice(0, 7);
+          const cur = byMonth.get(mk) || { value: 0, txns: 0 };
+          cur.value = roundCurrency(cur.value + roundCurrency(e.amountPaid));
+          cur.txns += 1;
+          byMonth.set(mk, cur);
+        });
+        let cursor = new Date(startDt.getFullYear(), startDt.getMonth(), 1);
+        const endMonth = new Date(endDt.getFullYear(), endDt.getMonth(), 1);
+        while (cursor <= endMonth) {
+          const yr = cursor.getFullYear();
+          const mo = cursor.getMonth();
+          const mk = `${yr}-${String(mo + 1).padStart(2, "0")}`;
+          const stat = byMonth.get(mk);
+          barData.push({
+            label: `${SHORT_MONTHS[mo]} '${String(yr).slice(-2)}`,
+            value: stat?.value ?? 0,
+            sublabel: `${SHORT_MONTHS[mo]} ${yr} • ${stat?.txns ?? 0} txn${
+              (stat?.txns ?? 0) === 1 ? "" : "s"
+            }`,
+          });
+          cursor = new Date(yr, mo + 1, 1);
+        }
+      }
+
       return {
         periodLabel: `Custom Range (${effectiveFrom} to ${effectiveTo})`,
         allPeriodEntries,

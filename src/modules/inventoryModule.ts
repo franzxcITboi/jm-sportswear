@@ -424,7 +424,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
           )}) &bull; Current: <strong>${summary.currentTotal} pcs</strong> &rarr; New Total: <strong style="color:var(--green-text);">${summary.projectedTotal} pcs</strong>`
         : `Enter additional pieces per size above (Current total: <strong>${summary.currentTotal} pcs</strong>).`
       : isEdit && isLegacyUntracked && !sizeMatrixEditedInEditMode
-      ? `Current legacy total: <strong>${summary.currentTotal} pcs</strong> (no per-size split saved yet). Leave zeros untouched to keep ${summary.currentTotal} pcs, or enter exact per-size stock above to switch to size-tracked inventory.`
+      ? `Current total: <strong>${summary.currentTotal} pcs</strong>. Enter per-size stock above to update.`
       : summary.totalEntered > 0
       ? `Total Allocated: <strong>${summary.totalEntered} pcs</strong> (${escapeHtml(
           summary.activeParts.join(" • ")
@@ -584,10 +584,10 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
       label: "Product Specifications / Details",
       predefinedOptions: PREDEFINED_PRODUCT_SPECS,
       selectedValues: parseMultiValues(modalDraft.specs, /[,|•]+/),
-      customPlaceholder: "",
+      customPlaceholder: "Add custom spec (e.g., Mesh Side Panel)...",
       customInputId: "invCustomSpecInput",
       showColorSwatches: false,
-      emptyHint: "Select predefined fabric & print details or add custom specs.",
+      emptyHint: "Select fabric & print details or add custom specs.",
     });
   }
 

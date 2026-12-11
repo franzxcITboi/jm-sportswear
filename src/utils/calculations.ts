@@ -399,7 +399,9 @@ export function computeWeeklyPayrollPreview(params: {
 
   let regularSalary = 0;
   if (payBasis === "Fixed Weekly") {
-    if (absentDays > 0 && !allowPaidAbsence) {
+    if (paidDayUnits <= 0 && absentDays > 0 && !allowPaidAbsence) {
+      regularSalary = 0;
+    } else if (absentDays > 0 && !allowPaidAbsence) {
       regularSalary = roundCurrency(
         Math.max(0, salaryRate * Math.max(0, (6 - absentDays) / 6))
       );
@@ -980,7 +982,39 @@ export function computeSalesRevenueBreakdown(
   };
 }
 
+/**
+ * Filters verified, non-duplicate, non-cancelled sales logbook entries for
+ * consistent chart and KPI aggregation across Dashboard, Sales History, and Sales Reports.
+ */
+export function filterVerifiedActiveSalesEntries(
+  entries: SalesLogbookEntry[],
+  orders: CustomOrder[] = []
+): SalesLogbookEntry[] {
+  const cancelledOrderIds = new Set(
+    (orders || [])
+      .filter((o) => o.stage === "Cancelled")
+      .map((o) => String(o.id || "").replace(/^#/, "").trim().toUpperCase())
+  );
+  const seenLogNos = new Set<string>();
+  return (entries || []).filter((e) => {
+    if (e.isVerified === false) return false;
+    if (roundCurrency(e.amountPaid) <= 0) return false;
+    const orderRef = String(e.orderId || "")
+      .replace(/^#/, "")
+      .trim()
+      .toUpperCase();
+    if (orderRef && orderRef !== "STOCK" && cancelledOrderIds.has(orderRef)) {
+      return false;
+    }
+    if (e.logNo && seenLogNos.has(e.logNo)) return false;
+    if (e.logNo) seenLogNos.add(e.logNo);
+    return true;
+  });
+}
+
 /** Returns exact cent-safe sum of all verified sales transactions in system state. */
 export function computeMonthlyRevenue(state: SystemState): number {
-  return computeSalesRevenueBreakdown(state.salesLogbook || []).totalRevenue;
+  return computeSalesRevenueBreakdown(
+    filterVerifiedActiveSalesEntries(state.salesLogbook || [], state.orders || [])
+  ).totalRevenue;
 }

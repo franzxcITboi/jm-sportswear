@@ -35,6 +35,7 @@ import { paymentAdapter } from "../services/paymentAdapter";
 import { generateNextFourDigitOrderId } from "../services/paymentLinkService";
 import { isPaymentLinkExpired } from "../services/paymentValidation";
 import {
+  removeImageFromSupabaseStorage,
   uploadImageToSupabaseStorage,
 } from "../services/storageService";
 import { isUuid } from "../services/supabaseMappers";
@@ -2437,8 +2438,12 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
         existing.totalQty = computed.totalQty;
         existing.discountAmount = computed.discountAmount;
         existing.totalAmount = computed.totalAmount;
+        const prevTemplateUrl = existing.jerseyTemplateImage;
         existing.jerseyTemplateImage = draft.jerseyTemplateImage;
         existing.jerseyTemplateName = draft.jerseyTemplateName;
+        if (prevTemplateUrl && prevTemplateUrl !== draft.jerseyTemplateImage) {
+          void removeImageFromSupabaseStorage(prevTemplateUrl);
+        }
         syncOrderFinancialState(existing);
 
         // Keep active payment links synced with revised balance without auto-revoking

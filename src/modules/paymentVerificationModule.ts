@@ -775,7 +775,7 @@ export function initPaymentVerificationModule(ctx: ModuleContext): {
             }
 
             <p style="margin:0;font-size:0.8rem;color:var(--text-secondary);line-height:1.45;">
-              Please confirm that you have received <strong>${formatPeso(sub.amount, true)}</strong> via <strong>${escapeHtml(sub.paymentMethod)}</strong> (Ref: <code>${escapeHtml(sub.referenceNumber)}</code>). Clicking <strong>Confirm &amp; Credit Payment</strong> will permanently update the order balance and record this verified transaction in Supabase.
+              Confirm receipt of <strong>${formatPeso(sub.amount, true)}</strong> via <strong>${escapeHtml(sub.paymentMethod)}</strong> before crediting this order in Supabase.
             </p>
 
             ${

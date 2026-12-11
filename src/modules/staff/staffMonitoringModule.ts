@@ -467,31 +467,32 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
       existingRecordId: existing?.id,
     });
 
+    const hadExistingRecord = Boolean(existing);
     if (existing) {
       if (preview.totalWeeklySalary <= 0 && existing.amountPaid <= 0) {
         ctx.state.staffSalaryRecords.splice(existingIdx, 1);
+      } else if (preview.totalWeeklySalary < existing.amountPaid) {
         return;
+      } else {
+        existing.salaryRate = preview.salaryRate;
+        existing.payBasis = preview.payBasis;
+        existing.presentDays =
+          preview.presentDays + preview.lateDays + preview.halfDays * 0.5;
+        existing.absentDays = preview.absentDays;
+        existing.unitsWorked =
+          preview.payBasis === "Hourly Rate"
+            ? Math.max(0.5, preview.loggedHours)
+            : preview.payBasis === "Fixed Weekly"
+            ? 1
+            : Math.max(0.5, preview.paidDayUnits);
+        existing.regularSalary = preview.regularSalary;
+        existing.overtimeHours = preview.approvedOvertimeHours;
+        existing.overtimePay = preview.approvedOvertimePay;
+        existing.totalEarned = preview.totalWeeklySalary;
+        existing.attributionMonth = preview.attributionMonth;
+        existing.updatedAt = formatLogbookDateNow();
+        recalcSalaryRecordFromPayments(existing);
       }
-      if (preview.totalWeeklySalary < existing.amountPaid) {
-        return;
-      }
-      existing.salaryRate = preview.salaryRate;
-      existing.payBasis = preview.payBasis;
-      existing.presentDays = preview.presentDays + preview.lateDays + preview.halfDays * 0.5;
-      existing.absentDays = preview.absentDays;
-      existing.unitsWorked =
-        preview.payBasis === "Hourly Rate"
-          ? Math.max(0.5, preview.loggedHours)
-          : preview.payBasis === "Fixed Weekly"
-          ? 1
-          : Math.max(0.5, preview.paidDayUnits);
-      existing.regularSalary = preview.regularSalary;
-      existing.overtimeHours = preview.approvedOvertimeHours;
-      existing.overtimePay = preview.approvedOvertimePay;
-      existing.totalEarned = preview.totalWeeklySalary;
-      existing.attributionMonth = preview.attributionMonth;
-      existing.updatedAt = formatLogbookDateNow();
-      recalcSalaryRecordFromPayments(existing);
     } else if (preview.totalWeeklySalary > 0) {
       const newRec: StaffSalaryRecord = {
         id: generateNextSalaryRecordId(ctx.state.staffSalaryRecords),
@@ -544,7 +545,7 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
       ownerId &&
       hasCompletedSupabaseHydration(ownerId) &&
       isUuid(stf.dbId) &&
-      preview.totalWeeklySalary > 0
+      (preview.totalWeeklySalary > 0 || hadExistingRecord)
     ) {
       void flushSupabaseStateSync(ownerId, ctx.state)
         .then(async () => {
