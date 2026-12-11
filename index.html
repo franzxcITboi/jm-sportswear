@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Owner Portal | JM Maker Sportswear</title>
+    <link rel="icon" type="image/png" href="./images/logo.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Oswald:wght@600;700&family=Teko:wght@600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./src/styles/login.css" />
+  </head>
+  <body>
+    <!-- OWNER PORTAL: TWO-STEP EMAIL VERIFICATION & PASSWORD SIGN-IN -->
+    <div id="authView" class="login-container">
+      <div class="login-card">
+        <div class="logo-box">
+          <img id="brandLogo" src="./images/logo.png" alt="JM Maker Sportswear Logo" />
+          <h2>JM Maker Sportswear</h2>
+          <p class="verse">Philippians 1:6</p>
+          <p class="motto">To God Be All The Glory</p>
+          <p class="founded-date">Founded July 12, 2022</p>
+        </div>
+
+        <div id="statusBanner" class="status-banner" role="status" aria-live="polite" hidden></div>
+
+        <!-- STEP 1: EMAIL VERIFICATION GATEKEEPER (6-DIGIT GMAIL OTP) -->
+        <form id="otpLoginForm" novalidate>
+          <div class="input-group">
+            <label for="otpEmail">Gmail Address</label>
+            <div class="input-icon-wrapper">
+              <span class="input-lead-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path>
+                  <polyline points="22,6 12,13 2,6"></polyline>
+                </svg>
+              </span>
+              <input
+                type="email"
+                id="otpEmail"
+                placeholder="Enter your Gmail address"
+                autocomplete="email"
+              />
+            </div>
+            <span class="error-msg" id="otpEmailError"></span>
+          </div>
+
+          <button type="button" id="sendLoginOtpBtn" class="secondary-action-btn">
+            <span class="btn-spinner btn-spinner-dark" aria-hidden="true"></span>
+            <span class="btn-text">Send Verification Code</span>
+          </button>
+
+          <div id="otpCooldownNote" class="handoff-cooldown-note" hidden></div>
+
+          <div class="otp-code-section" id="loginOtpCodeSection">
+            <div class="label-row" style="margin-bottom: 0.45rem;">
+              <label for="loginOtpDigit0">Six-Digit Verification Code</label>
+              <span id="loginOtpExpiryBadge" class="otp-expiry-badge" hidden>Expires in 3m 00s</span>
+            </div>
+
+            <div id="loginOtpDigitsGrid" class="otp-digits-grid" role="group" aria-label="Six-digit verification code">
+              <input type="text" id="loginOtpDigit0" class="otp-digit-input" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="one-time-code" aria-label="Digit 1" />
+              <input type="text" id="loginOtpDigit1" class="otp-digit-input" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 2" />
+              <input type="text" id="loginOtpDigit2" class="otp-digit-input" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 3" />
+              <input type="text" id="loginOtpDigit3" class="otp-digit-input" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 4" />
+              <input type="text" id="loginOtpDigit4" class="otp-digit-input" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 5" />
+              <input type="text" id="loginOtpDigit5" class="otp-digit-input" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 6" />
+            </div>
+            <span class="error-msg" id="otpCodeError"></span>
+          </div>
+
+          <button type="submit" id="verifyLoginOtpBtn" class="login-btn" disabled>
+            <span class="btn-spinner" aria-hidden="true"></span>
+            <span class="btn-text">Verify Email</span>
+          </button>
+        </form>
+
+        <!-- STEP 2: PASSWORD SIGN-IN (UNLOCKED AFTER EMAIL VERIFICATION) -->
+        <form id="loginForm" novalidate hidden>
+          <div class="input-group">
+            <div class="label-row">
+              <label for="email">Email Address</label>
+              <a href="#" id="changeEmailLink" class="forgot-link">Change email</a>
+            </div>
+            <div class="input-icon-wrapper">
+              <span class="input-lead-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+                  <circle cx="12" cy="7" r="4"></circle>
+                </svg>
+              </span>
+              <input
+                type="email"
+                id="email"
+                placeholder="Enter your Gmail address"
+                autocomplete="username"
+                readonly
+              />
+            </div>
+            <span class="error-msg" id="emailError"></span>
+          </div>
+
+          <div class="input-group">
+            <div class="label-row">
+              <label for="password">Password</label>
+              <a href="#" id="forgotPasswordLink" class="forgot-link">Forgot Password?</a>
+            </div>
+            <div class="password-wrapper has-lead-icon">
+              <span class="input-lead-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+                </svg>
+              </span>
+              <input
+                type="password"
+                id="password"
+                placeholder="Enter your password"
+                autocomplete="current-password"
+              />
+              <button
+                type="button"
+                id="togglePasswordBtn"
+                class="toggle-password-btn"
+                aria-label="Show password"
+              >
+                Show
+              </button>
+            </div>
+            <span class="caps-warning" id="capsLockWarning" hidden>&#9888; Caps Lock is ON</span>
+            <span class="error-msg" id="passwordError"></span>
+          </div>
+
+          <div class="form-options">
+            <label class="remember-label" for="rememberMe">
+              <input type="checkbox" id="rememberMe" />
+              <span>Remember my email</span>
+            </label>
+          </div>
+
+          <button type="submit" id="loginBtn" class="login-btn">
+            <span class="btn-spinner" aria-hidden="true"></span>
+            <span class="btn-text">SIGN IN</span>
+          </button>
+        </form>
+
+        <!-- Owner Account Creation Form -->
+        <form id="registerOwnerForm" novalidate hidden>
+          <div class="form-section-badge">Owner Account Setup</div>
+
+          <div class="input-group">
+            <label for="regOwnerName">Owner Full Name</label>
+            <input
+              type="text"
+              id="regOwnerName"
+              placeholder="Enter owner full name"
+              autocomplete="name"
+            />
+            <span class="error-msg" id="regOwnerNameError"></span>
+          </div>
+
+          <div class="input-group">
+            <label for="regEmail">Owner Gmail Address</label>
+            <input
+              type="email"
+              id="regEmail"
+              placeholder="owner@gmail.com"
+              autocomplete="email"
+            />
+            <span class="error-msg" id="regEmailError"></span>
+          </div>
+
+          <div class="input-group">
+            <label for="regMobile">Philippine Mobile Number</label>
+            <input
+              type="tel"
+              id="regMobile"
+              maxlength="13"
+              placeholder="09171234567 or 639171234567"
+              autocomplete="tel"
+            />
+            <span class="error-msg" id="regMobileError"></span>
+          </div>
+
+          <div class="input-group">
+            <label for="regPassword">Create Password</label>
+            <div class="password-wrapper">
+              <input
+                type="password"
+                id="regPassword"
+                placeholder="At least 8 characters"
+                autocomplete="new-password"
+              />
+              <button
+                type="button"
+                id="toggleRegPasswordBtn"
+                class="toggle-password-btn"
+                aria-label="Show password"
+              >
+                Show
+              </button>
+            </div>
+            <div id="passwordStrengthBox" class="strength-box" hidden>
+              <div class="strength-bars">
+                <span class="strength-bar"></span>
+                <span class="strength-bar"></span>
+                <span class="strength-bar"></span>
+              </div>
+              <span id="passwordStrengthText" class="strength-label"></span>
+            </div>
+            <span class="error-msg" id="regPasswordError"></span>
+          </div>
+
+          <div class="input-group">
+            <label for="regConfirmPassword">Confirm Password</label>
+            <input
+              type="password"
+              id="regConfirmPassword"
+              placeholder="Re-enter your password"
+              autocomplete="new-password"
+            />
+            <span class="error-msg" id="regConfirmPasswordError"></span>
+          </div>
+
+          <button type="submit" id="registerOwnerBtn" class="login-btn">
+            <span class="btn-spinner" aria-hidden="true"></span>
+            <span class="btn-text">Create Owner Account</span>
+          </button>
+        </form>
+
+        <div class="card-footer">
+          <p class="auth-switch-text">
+            <span id="authSwitchPrompt">Setting up your owner login?</span>
+            <a href="#" id="toggleAuthModeLink" class="auth-switch-link">Create Account</a>
+          </p>
+          <p class="owner-notice">Authorized Owner Access Only</p>
+        </div>
+      </div>
+
+      <div class="showcase-panel" aria-hidden="true">
+        <img src="./images/showcase-team.jpg" alt="" class="showcase-img" />
+      </div>
+    </div>
+
+    <!-- Forgot Password Modal (6-Digit Gmail Recovery OTP -> Set New Password) -->
+    <div id="forgotModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="forgotModalTitle" hidden>
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3 id="forgotModalTitle">Reset Owner Password</h3>
+          <button type="button" id="closeForgotModalBtn" class="modal-close-btn" aria-label="Close modal">&times;</button>
+        </div>
+
+        <!-- Mode A: Send & Verify 6-Digit Password Reset OTP -->
+        <form id="forgotForm" novalidate>
+          <p class="modal-desc">
+            Enter your registered owner Gmail address to receive a six-digit verification code via SMTP, then enter the code below to reset your password.
+          </p>
+
+          <div class="input-group">
+            <label for="recoveryEmail">Registered Gmail Address</label>
+            <input
+              type="email"
+              id="recoveryEmail"
+              placeholder="owner@gmail.com"
+              autocomplete="email"
+            />
+            <span class="error-msg" id="recoveryError"></span>
+          </div>
+
+          <button type="button" id="sendRecoveryBtn" class="secondary-action-btn" style="margin-bottom: 0.7rem;">
+            <span class="btn-spinner btn-spinner-dark" aria-hidden="true"></span>
+            <span class="btn-text">Send 6-Digit Reset Code</span>
+          </button>
+
+          <div id="recoverySuccess" class="status-banner status-success" hidden></div>
+          <div id="recoveryCooldownNote" class="handoff-cooldown-note" hidden style="margin-bottom: 0.65rem;"></div>
+
+          <div class="otp-code-section" style="margin-top: 0.25rem;">
+            <div class="label-row" style="margin-bottom: 0.4rem;">
+              <label for="recOtpDigit0">Enter 6-Digit Reset Code</label>
+              <span id="recOtpExpiryBadge" class="otp-expiry-badge" hidden>Expires in 3m 00s</span>
+            </div>
+            <div id="recOtpDigitsGrid" class="otp-digits-grid" role="group" aria-label="Six-digit password reset code">
+              <input type="text" id="recOtpDigit0" class="otp-digit-input" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="one-time-code" aria-label="Reset Digit 1" />
+              <input type="text" id="recOtpDigit1" class="otp-digit-input" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Reset Digit 2" />
+              <input type="text" id="recOtpDigit2" class="otp-digit-input" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Reset Digit 3" />
+              <input type="text" id="recOtpDigit3" class="otp-digit-input" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Reset Digit 4" />
+              <input type="text" id="recOtpDigit4" class="otp-digit-input" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Reset Digit 5" />
+              <input type="text" id="recOtpDigit5" class="otp-digit-input" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Reset Digit 6" />
+            </div>
+            <span class="error-msg" id="recoveryCodeError"></span>
+          </div>
+
+          <div class="modal-actions">
+            <button type="button" id="cancelForgotBtn" class="secondary-btn">Cancel</button>
+            <button type="submit" id="verifyRecoveryOtpBtn" class="login-btn modal-submit-btn" disabled>
+              <span class="btn-spinner" aria-hidden="true"></span>
+              <span class="btn-text">Verify Code</span>
+            </button>
+          </div>
+        </form>
+
+        <!-- Mode B: Set New Password (Auto-opened after 6-Digit Reset OTP Verified) -->
+        <form id="completeRecoveryForm" novalidate hidden>
+          <p class="modal-desc">
+            Your six-digit reset code is verified. Enter your new owner password below.
+          </p>
+
+          <div class="input-group">
+            <label for="recoveryNewPassword">New Password</label>
+            <div class="password-wrapper">
+              <input
+                type="password"
+                id="recoveryNewPassword"
+                placeholder="Enter new password (min. 8 chars)"
+                autocomplete="new-password"
+              />
+              <button
+                type="button"
+                id="toggleRecoveryPasswordBtn"
+                class="toggle-password-btn"
+                aria-label="Show password"
+              >
+                Show
+              </button>
+            </div>
+            <span class="error-msg" id="recoveryNewPasswordError"></span>
+          </div>
+
+          <div class="input-group">
+            <label for="recoveryConfirmPassword">Confirm New Password</label>
+            <input
+              type="password"
+              id="recoveryConfirmPassword"
+              placeholder="Re-enter your new password"
+              autocomplete="new-password"
+            />
+            <span class="error-msg" id="recoveryConfirmPasswordError"></span>
+          </div>
+
+          <div id="completeRecoverySuccess" class="status-banner status-success" hidden></div>
+
+          <div class="modal-actions">
+            <button type="button" id="cancelCompleteRecoveryBtn" class="secondary-btn">Cancel</button>
+            <button type="submit" id="updatePasswordBtn" class="login-btn modal-submit-btn">
+              <span class="btn-spinner" aria-hidden="true"></span>
+              <span class="btn-text">Update Owner Password</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <script type="module" src="./src/pages/loginEntry.ts"></script>
+  </body>
+</html>

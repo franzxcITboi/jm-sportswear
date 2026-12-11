@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>JM Maker Sportswear — Business Management System</title>
+    <link rel="icon" type="image/png" href="./images/logo.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Oswald:wght@600;700&family=Teko:wght@600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./src/styles/dashboard/dashboard.css" />
+  </head>
+  <body>
+    <div class="app-layout" id="appLayoutRoot">
+      <!-- Mobile Sidebar Drawer Backdrop -->
+      <div id="sidebarBackdrop" class="sidebar-backdrop" hidden></div>
+
+      <!-- ================= COLLAPSIBLE LEFT SIDEBAR NAVIGATION ================= -->
+      <aside id="sidebarNav" class="sidebar-shell" aria-label="Main Navigation Sidebar">
+        <!-- Upper-Left Brand Logo + Collapse Control -->
+        <div class="sidebar-brand-bar">
+          <button
+            type="button"
+            id="brandHomeBtn"
+            class="sidebar-brand-btn"
+            title="JM Maker Sportswear — Dashboard"
+          >
+            <img src="./images/logo.png" alt="JM Maker Sportswear Logo" class="sidebar-logo" />
+            <div class="sidebar-brand-text">
+              <span class="sidebar-brand-name">JM Maker</span>
+              <span class="sidebar-brand-sub">Sportswear POS</span>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            id="sidebarCollapseBtn"
+            class="sidebar-collapse-btn"
+            title="Minimize / Expand Sidebar"
+            aria-label="Toggle sidebar width"
+          >
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="15 18 9 12 15 6"></polyline>
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            id="mobileSidebarCloseBtn"
+            class="mobile-sidebar-close-btn"
+            aria-label="Close navigation menu"
+            title="Close menu"
+          >
+            &times;
+          </button>
+        </div>
+
+        <nav class="sidebar-nav-scroll" aria-label="Business Management Modules">
+          <div class="sidebar-group">
+            <span class="sidebar-group-label">Overview</span>
+            <button type="button" class="sidebar-item active" data-nav-page="overview" title="Dashboard">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
+                <polyline points="9 22 9 12 15 12 15 22"></polyline>
+              </svg>
+              <span class="sidebar-item-label">Dashboard</span>
+            </button>
+          </div>
+
+          <div class="sidebar-group">
+            <span class="sidebar-group-label">Operations</span>
+            <button type="button" class="sidebar-item" data-nav-page="inventory" title="Finished Goods">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path>
+                <polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline>
+                <line x1="12" y1="22.08" x2="12" y2="12"></line>
+              </svg>
+              <span class="sidebar-item-label">Finished Goods</span>
+            </button>
+
+            <button type="button" class="sidebar-item" data-nav-page="pos-specs" title="Custom Orders &amp; POS">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"></path>
+                <line x1="3" y1="6" x2="21" y2="6"></line>
+                <path d="M16 10a4 4 0 0 1-8 0"></path>
+              </svg>
+              <span class="sidebar-item-label">Custom Orders &amp; POS</span>
+            </button>
+
+            <button type="button" class="sidebar-item" data-nav-page="workflow" title="Order Fulfillment">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M9 11l3 3L22 4"></path>
+                <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
+              </svg>
+              <span class="sidebar-item-label">Order Fulfillment</span>
+            </button>
+
+            <button type="button" class="sidebar-item" data-nav-page="payment-proofs" title="Payment Proofs">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2" y="5" width="20" height="14" rx="2"></rect>
+                <line x1="2" y1="10" x2="22" y2="10"></line>
+                <path d="M7 15h4"></path>
+              </svg>
+              <span class="sidebar-item-label">Payment Proofs</span>
+              <span id="navPaymentsBadge" class="sidebar-badge" hidden>0</span>
+            </button>
+          </div>
+
+          <div class="sidebar-group">
+            <span class="sidebar-group-label">Reports &amp; Staff</span>
+            <button type="button" class="sidebar-item" data-nav-page="sales-logbook" title="Sales History">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                <polyline points="14 2 14 8 20 8"></polyline>
+                <line x1="16" y1="13" x2="8" y2="13"></line>
+                <line x1="16" y1="17" x2="8" y2="17"></line>
+              </svg>
+              <span class="sidebar-item-label">Sales History</span>
+            </button>
+
+            <button type="button" class="sidebar-item" data-nav-page="analytics" title="Sales Reports">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="18" y1="20" x2="18" y2="10"></line>
+                <line x1="12" y1="20" x2="12" y2="4"></line>
+                <line x1="6" y1="20" x2="6" y2="14"></line>
+              </svg>
+              <span class="sidebar-item-label">Sales Reports</span>
+            </button>
+
+            <button type="button" class="sidebar-item" data-nav-page="staff-monitoring" title="Staff Monitoring">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path>
+                <circle cx="9" cy="7" r="4"></circle>
+                <path d="M23 21v-2a4 4 0 0 0-3-3.87"></path>
+                <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+              </svg>
+              <span class="sidebar-item-label">Staff Monitoring</span>
+            </button>
+          </div>
+
+          <div class="sidebar-group">
+            <span class="sidebar-group-label">Alerts</span>
+            <button type="button" class="sidebar-item" data-nav-page="notifications" title="Notifications">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+                <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+              </svg>
+              <span class="sidebar-item-label">Notifications</span>
+              <span id="navNotifBadge" class="sidebar-badge" hidden>0</span>
+            </button>
+          </div>
+        </nav>
+
+        <div class="sidebar-footer">
+          <p class="sidebar-motto">JM Maker &bull; Philippians 1:6</p>
+        </div>
+      </aside>
+
+      <!-- ================= MAIN WORKSPACE COLUMN ================= -->
+      <div class="workspace-column">
+        <!-- Clean Minimal Top Header -->
+        <header class="top-shell">
+          <div class="topbar">
+            <div class="topbar-left">
+              <button
+                type="button"
+                id="sidebarToggleBtn"
+                class="mobile-menu-btn"
+                aria-label="Open navigation menu"
+                title="Open menu"
+              >
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="3" y1="6" x2="21" y2="6"></line>
+                  <line x1="3" y1="12" x2="21" y2="12"></line>
+                  <line x1="3" y1="18" x2="21" y2="18"></line>
+                </svg>
+              </button>
+
+              <div class="topbar-title-cluster">
+                <h1 id="pageHeaderTitle" class="topbar-page-title">Dashboard</h1>
+              </div>
+
+              <button type="button" id="backToDashboardBtn" class="btn btn-light btn-sm topbar-back-btn" hidden>
+                &larr; Dashboard
+              </button>
+            </div>
+
+            <!-- Upper-Right: Notification Preview Bell + Combined Owner Profile/Settings/Sign-Out Menu -->
+            <div class="topbar-right">
+              <div class="notif-preview-wrap" id="notifPreviewWrap">
+                <button
+                  type="button"
+                  id="topbarNotifBtn"
+                  class="util-pill-btn notif-pill-btn"
+                  aria-label="Notifications"
+                  aria-haspopup="true"
+                  aria-expanded="false"
+                  title="Notifications"
+                >
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+                    <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+                  </svg>
+                  <span id="topbarNotifBadge" class="notif-badge" hidden>0</span>
+                </button>
+
+                <!-- Hover (Desktop) & Tap (Mobile) Notification Preview Popover -->
+                <div id="notifPreviewPopover" class="notif-preview-popover" role="region" aria-label="Notification Preview" hidden>
+                  <div class="notif-preview-head">
+                    <strong>Notifications</strong>
+                    <button type="button" id="notifPreviewMarkReadBtn" class="link-mini-btn">Mark all read</button>
+                  </div>
+                  <div id="notifPreviewList" class="notif-preview-list"></div>
+                  <div class="notif-preview-foot">
+                    <button type="button" id="notifPreviewViewAllBtn" class="btn btn-light btn-sm" style="width:100%;">
+                      View All Notifications &rarr;
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Combined Owner Logo/Avatar + Customization Settings + Sign Out Dropdown -->
+              <div class="header-profile-wrap" id="headerProfileWrap">
+                <button
+                  type="button"
+                  id="headerProfileMenuBtn"
+                  class="header-profile-pill"
+                  aria-haspopup="true"
+                  aria-expanded="false"
+                  title="Owner Menu, Settings &amp; Sign Out"
+                >
+                  <img id="ownerAvatarImg" src="./images/logo.png" alt="Owner Avatar" class="header-avatar-img" />
+                  <span id="ownerDisplayName" class="header-owner-name">Owner</span>
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="6 9 12 15 18 9"></polyline>
+                  </svg>
+                </button>
+
+                <div id="headerProfileDropdown" class="header-profile-dropdown" role="menu" hidden>
+                  <div class="profile-dd-head">
+                    <strong id="profileDropdownName">JM Maker Owner</strong>
+                    <span id="profileDropdownEmail" class="profile-dd-sub">Owner Access &bull; Email Verified</span>
+                  </div>
+
+                  <button type="button" id="ownerProfileBtn" class="profile-dd-item" role="menuitem">
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M12 20h9"></path>
+                      <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+                    </svg>
+                    <span>Customize Profile &amp; Avatar</span>
+                  </button>
+
+                  <button type="button" id="open2faSettingsBtn" class="profile-dd-item" role="menuitem">
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                    </svg>
+                    <span>Account Security</span>
+                  </button>
+
+                  <button type="button" id="themeToggleBtn" class="profile-dd-item" role="menuitem">
+                    <span id="themeToggleIcon" style="font-size:0.95rem;line-height:1;">&#9790;</span>
+                    <span id="themeToggleText">Switch to Dark Mode</span>
+                  </button>
+
+                  <div class="profile-dd-divider"></div>
+
+                  <button type="button" id="signOutBtn" class="profile-dd-item profile-dd-danger" role="menuitem">
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+                      <polyline points="16 17 21 12 16 7"></polyline>
+                      <line x1="21" y1="12" x2="9" y2="12"></line>
+                    </svg>
+                    <span>Sign Out</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </header>
+
+        <!-- Toast Feedback Banner -->
+        <div
+          id="dashboardToast"
+          class="dashboard-toast"
+          role="status"
+          aria-live="polite"
+          hidden
+        ></div>
+
+        <!-- ================= WORKSPACE PAGE VIEWS ================= -->
+        <main class="page-stage">
+          <div id="overviewPageContent" class="page-view" data-page-view="overview"></div>
+          <div id="posSpecsPageContent" class="page-view" data-page-view="pos-specs" hidden></div>
+          <div id="workflowPageContent" class="page-view" data-page-view="workflow" hidden></div>
+          <div id="inventoryPageContent" class="page-view" data-page-view="inventory" hidden></div>
+          <div id="paymentProofsPageContent" class="page-view" data-page-view="payment-proofs" hidden></div>
+          <div id="salesLogbookPageContent" class="page-view" data-page-view="sales-logbook" hidden></div>
+          <div id="analyticsPageContent" class="page-view" data-page-view="analytics" hidden></div>
+          <div id="staffMonitoringPageContent" class="page-view" data-page-view="staff-monitoring" hidden></div>
+          <div id="notificationsPageContent" class="page-view" data-page-view="notifications" hidden></div>
+        </main>
+      </div>
+    </div>
+
+    <!-- ================= PROFILE, AVATAR & 2FA SETTINGS MODAL ================= -->
+    <div id="profileAvatarModal" class="preview-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="profileModalTitle" hidden>
+      <div class="preview-modal-card avatar-modal-card">
+        <div class="preview-modal-head">
+          <h3 id="profileModalTitle">Owner Profile &amp; Security Settings</h3>
+          <button type="button" id="closeProfileModalBtn" class="preview-close-btn" aria-label="Close modal">&times;</button>
+        </div>
+
+        <div class="profile-modal-tabs">
+          <button type="button" id="profileTabAvatarBtn" class="btn btn-red btn-sm">Profile &amp; Avatar</button>
+          <button type="button" id="profileTab2faBtn" class="btn btn-light btn-sm">Account Security</button>
+        </div>
+
+        <!-- TAB 1: Avatar Customization -->
+        <div id="profileTabAvatarPane" class="avatar-modal-body">
+          <div class="avatar-preview-banner">
+            <img id="avatarModalPreviewImg" src="./images/logo.png" alt="Avatar Preview" class="avatar-large-preview" />
+            <div style="flex:1;min-width:0;">
+              <h4 id="avatarModalOwnerName">JM Maker Owner</h4>
+              <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
+                <input type="file" id="ownerAvatarInput" accept="image/jpeg,image/png,image/webp" hidden />
+                <button type="button" id="triggerUploadAvatarBtn" class="btn btn-red btn-sm">
+                  + Upload Photo
+                </button>
+                <button type="button" id="resetDefaultAvatarBtn" class="btn btn-light btn-sm">
+                  Use JM Logo
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="avatar-customizer-grid">
+            <div class="avatar-section-block">
+              <span class="matrix-title">Hairstyle</span>
+              <div id="charHairStyleGrid" class="char-chip-grid"></div>
+            </div>
+
+            <div class="avatar-section-block">
+              <span class="matrix-title">Expression</span>
+              <div id="charAccessoryGrid" class="char-chip-grid"></div>
+            </div>
+          </div>
+
+          <div class="avatar-customizer-grid">
+            <div class="avatar-section-block">
+              <span class="matrix-title">Skin Tone</span>
+              <div id="charSkinColorGrid" class="avatar-color-grid"></div>
+            </div>
+
+            <div class="avatar-section-block">
+              <span class="matrix-title">Hair Color</span>
+              <div id="charHairColorGrid" class="avatar-color-grid"></div>
+            </div>
+          </div>
+
+          <div class="avatar-customizer-grid">
+            <div class="avatar-section-block">
+              <span class="matrix-title">Jersey Color</span>
+              <div id="charJerseyColorGrid" class="avatar-color-grid"></div>
+            </div>
+
+            <div class="avatar-section-block">
+              <span class="matrix-title">Background</span>
+              <div id="avatarColorGrid" class="avatar-color-grid"></div>
+            </div>
+          </div>
+
+          <div class="module-footer-actions" style="border-top:1px solid var(--border-color);padding-top:10px;">
+            <button type="button" id="cancelProfileModalBtn" class="btn btn-light">Cancel</button>
+            <button type="button" id="saveProfileAvatarBtn" class="btn btn-red">Save Profile</button>
+          </div>
+        </div>
+
+        <!-- TAB 2: Owner Account Security & Verification Methods (Photo 9 / Section 8) -->
+        <div id="profileTab2faPane" class="avatar-modal-body" hidden>
+          <div class="otp-notice-banner" style="margin-bottom:8px;">
+            Secured via <strong>Gmail OTP &amp; Supabase Auth</strong> (up to <strong>3 emails</strong> and <strong>3 PH mobile numbers</strong>).
+          </div>
+
+          <div class="field">
+            <label for="settings2faGmailInput">Registered Owner Gmail</label>
+            <input type="email" id="settings2faGmailInput" placeholder="owner@gmail.com" />
+          </div>
+
+          <div class="field">
+            <label for="settings2faMobileInput">Owner Philippine Mobile Number (Contact)</label>
+            <input type="tel" id="settings2faMobileInput" maxlength="13" placeholder="09171234567 or 639171234567" />
+            <span id="settings2faMobileError" class="field-error-text"></span>
+          </div>
+
+          <!-- Multi-Contact Verification Methods Manager (Max 3 Emails + Max 3 Phones) -->
+          <div id="verifMethodsManagerRoot" class="verif-methods-shell"></div>
+
+          <!-- Active Simultaneous Users & Session Limit Manager -->
+          <div id="activeSessionsManagerRoot" class="verif-methods-shell" style="margin-top:12px;"></div>
+
+          <div class="module-footer-actions" style="border-top:1px solid var(--border-color);padding-top:10px;">
+            <button type="button" id="cancel2faModalBtn" class="btn btn-light">Cancel</button>
+            <button type="button" id="save2faSettingsBtn" class="btn btn-red">Save Security Settings</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Image Preview Modal -->
+    <div id="imagePreviewModal" class="preview-modal-backdrop" role="dialog" aria-modal="true" hidden>
+      <div class="preview-modal-card">
+        <div class="preview-modal-head">
+          <h3 id="imagePreviewTitle">Image Preview</h3>
+          <button type="button" id="closeImagePreviewBtn" class="preview-close-btn" aria-label="Close preview">&times;</button>
+        </div>
+        <div class="preview-modal-body">
+          <img id="imagePreviewImg" src="" alt="Preview" />
+        </div>
+      </div>
+    </div>
+
+    <!-- Printable Area -->
+    <div id="printableArea" class="printable-area" aria-hidden="true"></div>
+
+    <script type="module" src="./src/pages/dashboardController.ts"></script>
+  </body>
+</html>

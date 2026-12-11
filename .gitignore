@@ -1,0 +1,25 @@
+# Dependencies & Vite cache (re-created automatically on each laptop)
+node_modules/
+.vite/
+.vite-temp/
+
+# Production build output
+dist/
+
+# Local environment secrets (NEVER commit Supabase keys)
+.env
+.env.local
+.env.*.local
+
+# Supabase CLI & Vercel local runtime cache
+supabase/.temp/
+.vercel/
+
+# Editor / OS files
+.vscode/
+.DS_Store
+Thumbs.db
+*.log
+.vercel
+.env*
+!.env.example

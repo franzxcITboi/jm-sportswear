@@ -1,0 +1,192 @@
+%% ============================================================================
+%% JM MAKER POS AND BUSINESS MANAGEMENT SYSTEM — UPDATED SYSTEM FLOWCHART
+%% Editable Mermaid Source (Mermaid v10+ / Live Editor compatible)
+%% Standard ISO Flowchart Symbols:
+%%   ([Oval])          = Start / End
+%%   [Rectangle]       = Process / Action
+%%   {Diamond}         = Decision
+%%   [/Parallelogram/] = Input / Output (Forms, Uploads, Receipts, Excel/PDF)
+%%   [(Cylinder)]      = Supabase PostgreSQL / Auth / Edge Function
+%% ============================================================================
+
+flowchart TD
+  %% ===================== 1. OWNER AUTH & 6-DIGIT GMAIL SMTP OTP =====================
+  subgraph AUTH["1. Owner Authentication (6-Digit Gmail SMTP OTP & Password)"]
+    direction TB
+    START(["START: Owner Opens JM Maker Website"])
+    AUTH_TAB{"Select Sign-In Method\n(index.html)"}
+
+    OTP_EMAIL[/"Enter Registered Owner Gmail\nClick 'Send Verification Code'"/]
+    OTP_LIMIT{"Server Check (auth_rate_limits):\nLocked Out (1m-30m) or\n30-Min Resend Cooldown?"}
+    OTP_WAIT["Display Live Countdown\n(Cooldown Never Blocks Valid Code Entry)"]
+    OTP_EDGE["Supabase Edge Function (auth-otp):\nVerify Owner Account, Generate CSPRNG 6-Digit OTP,\nStore Salted SHA-256 Hash (5-Min Expiry)"]
+    OTP_SMTP["Deliver Branded 6-Digit Code to Gmail\nvia SMTP SSL/TLS (smtp.gmail.com:465)"]
+    OTP_SMTP_OK{"SMTP Delivery\nSucceeded?"}
+    OTP_SMTP_ERR["Display SMTP Error\n(No False 30-Min Cooldown Recorded)"]
+    OTP_READ[/"Owner Reads 6-Digit Code in Gmail\n(Same PC or Mobile Phone — Zero Mobile Login)"/]
+    OTP_ENTER[/"Enter 6 Digits in PC 6-Box OTP Grid\nClick 'Verify Code & Sign In'"/]
+    OTP_VAL{"Server Hash Valid,\nNot Expired (5m) & Unused?"}
+    OTP_FAIL["Increment Failed Counter\nProgressive Lockout: 1m->5m->10m->15m->30m"]
+    OTP_MINT["Consume Single-Use OTP, Reset Lockout,\nMint Supabase token_hash -> verifyOtp()\nEstablish Genuine PC JWT Session"]
+
+    PWD_IN[/"Enter Owner Gmail & Password\n(or Open Forgot Password 6-Digit OTP Modal)"/]
+    PWD_CHK{"Supabase Password Valid\n& Not Locked Out?"}
+    PWD_FAIL["Record Failed Attempt (1m-30m Lockout)\nDisplay Generic Error"]
+
+    AUTH_DB[("Supabase Auth + PostgreSQL\nauth_email_otp_challenges,\nauth_rate_limits, owner_profiles")]
+    DASH_LOAD["Load Authenticated Owner Workspace\n(dashboard.html + Realtime Sync)"]
+
+    START --> AUTH_TAB
+    AUTH_TAB -- "6-Digit Gmail OTP (Primary)" --> OTP_EMAIL --> OTP_LIMIT
+    OTP_LIMIT -- "Locked / Cooldown" --> OTP_WAIT --> OTP_ENTER
+    OTP_LIMIT -- "Allowed" --> OTP_EDGE --> OTP_SMTP --> OTP_SMTP_OK
+    OTP_SMTP_OK -- "No" --> OTP_SMTP_ERR --> OTP_EMAIL
+    OTP_SMTP_OK -- "Yes (Start 30m Cooldown)" --> OTP_READ --> OTP_ENTER --> OTP_VAL
+    OTP_VAL -- "No" --> OTP_FAIL --> OTP_ENTER
+    OTP_VAL -- "Yes" --> OTP_MINT --> AUTH_DB --> DASH_LOAD
+
+    AUTH_TAB -- "Password Sign In" --> PWD_IN --> PWD_CHK
+    PWD_CHK -- "No" --> PWD_FAIL --> PWD_IN
+    PWD_CHK -- "Yes" --> AUTH_DB
+
+    subgraph VERIF_MGR["Account Security: Multiple Verification Contacts (Max 3 Emails + Max 3 Phones)"]
+      direction TB
+      VM_IN[/"Add/Edit Email or +63 Mobile\n(Profile -> Account Security)"/]
+      VM_LIM{"Valid Format,\nNot Duplicate & < 3?"}
+      VM_SAVE["Save Unverified Contact\n(owner_verification_methods)"]
+      VM_SEND["Email: Send 6-Digit OTP via auth-otp SMTP\nPhone: Server Hashed OTP Challenge\n(5-Min Expiry, 30-Min Resend Cooldown)"]
+      VM_CONF{"Valid 6-Digit Code\n(confirm_verification_method_challenge)?"}
+      VM_OK["Mark Verified + Write Audit Log"]
+
+      VM_IN --> VM_LIM
+      VM_LIM -- "No" --> VM_IN
+      VM_LIM -- "Yes" --> VM_SAVE --> VM_SEND --> VM_CONF
+      VM_CONF -- "No" --> VM_SEND
+      VM_CONF -- "Yes" --> VM_OK
+    end
+
+    DASH_LOAD --> VM_IN
+  end
+
+  %% ===================== 2. DASHBOARD & NAVIGATION =====================
+  subgraph DASH["2. Dashboard Overview & Navigation Hub"]
+    direction TB
+    DASH_VIEW[/"3-Panel Business Dashboard:\nRevenue Graph + Active Orders\n+ Finished Goods Stock Monitor"/]
+    NAV_DEC{"Select Workspace Module\n(Collapsible Sidebar)"}
+    DASH_LOAD --> DASH_VIEW --> NAV_DEC
+  end
+
+  %% ===================== 3. CUSTOM ORDERS & POS =====================
+  subgraph POS["3. Custom Orders & POS Module"]
+    direction TB
+    POS_CAT{"Select Sale Category"}
+    CO_FORM[/"Create Custom Order Form:\n1. Jersey Template Upload\n2. Customer Information Box:\n   Customer Name * + Team/Org (Optional) + +63 Mobile *\n3. Apparel Package & Sizes (XS-XXL)\n4. Discount & Initial Payment + Order Notes"/]
+    CO_VAL{"Customer Name, +63 Mobile,\nQty >= 1 & Confirmed?"}
+    CO_CUST["Find or Reuse Existing Customer Record\n(customers table — No Duplicates)"]
+    CO_SAVE["Save custom_orders + order_size_items\nAuto-Generate Tokenized Buyer Link"]
+    CO_PAY[/"Record Manual Payment\n(Cash / GCash / Bank / Maya)"/]
+    CO_PAY_OK{"Amount > 0, <= Remaining\n& Unique Ref #?"}
+    CO_RPC["record_order_payment RPC\nUpdate Balance, Status & sales_transactions"]
+    CO_DB[("Supabase DB\ncustomers, custom_orders,\norder_size_items, sales_transactions")]
+
+    POS_CAT -- "Custom Orders" --> CO_FORM --> CO_VAL
+    CO_VAL -- "No" --> CO_FORM
+    CO_VAL -- "Yes" --> CO_CUST --> CO_SAVE --> CO_DB
+    CO_DB --> CO_PAY --> CO_PAY_OK
+    CO_PAY_OK -- "No" --> CO_PAY
+    CO_PAY_OK -- "Yes" --> CO_RPC --> CO_DB
+  end
+
+  %% ===================== 4. BUYER PAYMENT LINK & PROOF VERIFICATION =====================
+  subgraph PAY["4. Buyer Payment Link & Proof Verification"]
+    direction TB
+    BUYER_OPEN[/"Buyer Opens Tokenized Link\n(buyer.html?token=... — No Login)"/]
+    BUYER_VALID{"Token Active &\nNot Expired/Revoked?"}
+    BUYER_SUB[/"Upload Receipt Screenshot,\nReference # & Notes"/]
+    BUYER_RPC["submit_tokenized_payment_proof RPC\nStatus = 'Pending Verification'"]
+    OWNER_REV["Owner Reviews Proof in Payment Proofs"]
+    OWNER_DEC{"Approve or Reject?"}
+    PROOF_REJ["reject_payment_proof RPC\nRecord Reason & Re-Activate Link"]
+    PROOF_APP["approve_payment_proof RPC\nCredit Balance, Revoke Paid Link,\nLog Verified Sale in sales_transactions"]
+
+    CO_SAVE -. "Share Link" .-> BUYER_OPEN
+    BUYER_OPEN --> BUYER_VALID
+    BUYER_VALID -- "Yes" --> BUYER_SUB --> BUYER_RPC --> OWNER_REV --> OWNER_DEC
+    OWNER_DEC -- "Reject" --> PROOF_REJ
+    OWNER_DEC -- "Approve" --> PROOF_APP --> CO_DB
+  end
+
+  %% ===================== 5. ORDER FULFILLMENT =====================
+  subgraph FULFILL["5. Order Fulfillment Lifecycle"]
+    direction TB
+    WF_LOAD["Display Customer Name, Team Badge\n& Live PAID / PARTIALLY PAID / TO PAY Badge"]
+    WF_STAGE["Advance 5 Stages:\nReceived -> Production -> QC -> Ready -> Released"]
+    WF_EDIT["Optional Edit Steps + Fulfillment Edit History\nStage Completed Set in Inventory Until Released"]
+    WF_LOAD --> WF_STAGE --> WF_EDIT
+  end
+
+  %% ===================== 6. FINISHED GOODS INVENTORY =====================
+  subgraph INV["6. Finished Goods Inventory & Direct Stock Sales"]
+    direction TB
+    INV_ACT{"Finished Goods Action\n(Raw Materials Excluded)"}
+    INV_RESTOCK[/"Restock / Adjust Finished Goods Modal"/]
+    INV_SALE[/"Record Finished Goods Sale\n(From Inventory or POS Tab)"/]
+    INV_RPC["record_walk_in_stock_sale RPC\nDeduct Qty, Update Status,\nLog inventory_movements & sales_transactions"]
+    INV_DB[("Supabase DB\ninventory_items, inventory_movements")]
+
+    POS_CAT -- "Finished Goods" --> INV_SALE
+    INV_ACT -- "Restock" --> INV_RESTOCK --> INV_DB
+    INV_ACT -- "Sale" --> INV_SALE --> INV_RPC --> INV_DB
+  end
+
+  %% ===================== 7. SALES REPORTS & RECEIPTS =====================
+  subgraph REPORTS["7. Verified Sales Reports, Excel (.xlsx) & Portrait Receipts"]
+    direction TB
+    RPT_LOAD["Aggregate Verified Sales Only\nDeduplicate Custom Order Units by Order ID"]
+    RPT_OUT{"Export / Print Option"}
+    OUT_XLSX[/"4-Sheet Excel Workbook (.xlsx)\nwith Live =SUM() Formulas"/]
+    OUT_PDF[/"CSV Export or Printable Sales Report"/]
+    OUT_RCPT[/"Vertical Portrait Customer Receipt\n(Customer Name, Team, Item, Payment History)"/]
+
+    CO_DB --> RPT_LOAD
+    INV_DB --> RPT_LOAD
+    RPT_LOAD --> RPT_OUT
+    RPT_OUT -- "Excel" --> OUT_XLSX
+    RPT_OUT -- "CSV / PDF" --> OUT_PDF
+    RPT_OUT -- "Receipt" --> OUT_RCPT
+  end
+
+  %% ===================== 8. TWO-PANEL STAFF MONITORING & PAYROLL =====================
+  subgraph STAFF["8. Two-Panel Staff Monitoring, Overtime (₱100/hr) & Payroll"]
+    direction TB
+    ST_TAB{"Select Staff Panel"}
+    ST_P1["Panel 1 (Quick-Jump Nav + Diagram Grid):\nStaff Profiles | Daily Attendance |\nOvertime ₱100/hr | Attendance Log"]
+    ST_OT{"Overtime Action:\nApprove or Discard?"}
+    ST_OT_APP["Approve OT (Hours x ₱100):\nImmediately Add to Monthly Salary Earned,\nRemaining Unpaid & Covering Weekly Payroll"]
+    ST_OT_DIS["Discard / Reject OT:\nImmediately Subtract from Monthly Earned\n& Covering Unfinalized Payroll"]
+    ST_P2["Panel 2: Payroll & Salary Monitoring\nWeekly Payroll = Regular + Approved OT + Adjustments\nCross-Month Weeks Attributed to period_end Month"]
+    ST_PAY["record_staff_salary_payment_v2 RPC\nIdempotent Partial/Full Payouts & History"]
+    ST_DB[("Supabase DB\nstaff_members, staff_attendance_records,\nstaff_overtime_records, staff_salary_records,\nstaff_salary_payments")]
+
+    ST_TAB -- "Panel 1" --> ST_P1 --> ST_OT
+    ST_OT -- "Approve" --> ST_OT_APP --> ST_DB
+    ST_OT -- "Discard / Reject" --> ST_OT_DIS --> ST_DB
+    ST_TAB -- "Panel 2" --> ST_P2 --> ST_PAY --> ST_DB
+  end
+
+  %% ===================== 9. CLOUD & END =====================
+  subgraph CLOUD["9. Cloud Sync, Immutable Audit & Hosting"]
+    direction TB
+    AUDIT_DB[("Supabase Realtime + Append-Only audit_logs\nVercel Production (jm-maker-sportswear-ph.vercel.app)")]
+    END_NODE(["END / Owner Session Active Until Sign Out"])
+    AUDIT_DB --> END_NODE
+  end
+
+  NAV_DEC -- "POS & Custom Orders" --> POS_CAT
+  NAV_DEC -- "Payment Proofs" --> OWNER_REV
+  NAV_DEC -- "Order Fulfillment" --> WF_LOAD
+  NAV_DEC -- "Finished Goods" --> INV_ACT
+  NAV_DEC -- "Sales Reports" --> RPT_LOAD
+  NAV_DEC -- "Staff Monitoring" --> ST_TAB
+  CO_DB --> AUDIT_DB
+  ST_DB --> AUDIT_DB

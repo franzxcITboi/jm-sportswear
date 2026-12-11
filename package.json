@@ -1,0 +1,15 @@
+{
+  "name": "jm-sportswear",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "npx --yes vite --host --port 5173 --open",
+    "start": "npx --yes vite --host --port 5173",
+    "build": "npx --yes vite build",
+    "preview": "npx --yes vite preview --host --port 5173"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.119.2"
+  }
+}
