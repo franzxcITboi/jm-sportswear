@@ -458,6 +458,8 @@ export type StaffSalaryPaymentRow = {
   notes: string;
   reference_note?: string;
   payment_category?: "Daily Rate" | "Overtime" | "Salary";
+  attendance_record_id?: string | null;
+  overtime_record_id?: string | null;
   idempotency_key?: string | null;
   recorded_at: string;
   created_at: string;
@@ -759,6 +761,20 @@ export type Database = {
           p_allow_paid_absence?: boolean;
           p_notes?: string;
           p_finalize?: boolean;
+        };
+        Returns: Json;
+      };
+      record_staff_component_payment: {
+        Args: {
+          p_salary_record_id: string;
+          p_payment_category: string;
+          p_attendance_record_id?: string | null;
+          p_overtime_record_id?: string | null;
+          p_expected_amount: number;
+          p_payment_date?: string;
+          p_payment_method?: string;
+          p_notes?: string;
+          p_idempotency_key?: string | null;
         };
         Returns: Json;
       };

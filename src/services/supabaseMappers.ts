@@ -589,6 +589,8 @@ export function mapStaffSalaryPaymentRowToDomain(
     notes: row.notes || "",
     referenceNote: row.reference_note || row.notes || "",
     paymentCategory: row.payment_category || "Salary",
+    attendanceRecordId: row.attendance_record_id || undefined,
+    overtimeRecordId: row.overtime_record_id || undefined,
     idempotencyKey: row.idempotency_key || undefined,
     recordedAt: formatDbLogbookTimestamp(row.recorded_at || row.created_at),
   };

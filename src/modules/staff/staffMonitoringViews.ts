@@ -467,14 +467,58 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
               (a) =>
                 a.staffMemberId === staff.id && a.attendanceDate === selectedDate
             );
+            const payrollRecord = salaryRecords.find(
+              (salary) =>
+                salary.staffMemberId === staff.id &&
+                (!salary.periodStart || selectedDate >= salary.periodStart) &&
+                (!salary.periodEnd || selectedDate <= salary.periodEnd)
+            );
+            const attendanceSourceId = rec?.dbId || rec?.id;
+            const attendancePayment = rec
+              ? salaryPayments.find(
+                  (payment) =>
+                    payment.attendanceRecordId === attendanceSourceId ||
+                    payment.idempotencyKey === `spay_att_${attendanceSourceId}`
+                )
+              : undefined;
+            const payrollStaff = payrollRecord
+              ? {
+                  ...staff,
+                  payBasis: payrollRecord.payBasis || staff.payBasis,
+                  salaryPeriod: payrollRecord.salaryPeriod,
+                  salaryRate: payrollRecord.salaryRate,
+                }
+              : staff;
             const curStatus: StaffAttendanceStatus = rec?.status || "Present";
             const curTimeIn = rec?.timeIn || "08:00";
             const curTimeOut = rec?.timeOut || "17:00";
             const curRemarks = rec?.remarks || "";
             const isMarked = Boolean(rec);
             const dayRateVal = rec
-              ? computeDailyAttendanceEarnings(staff, rec)
+              ? computeDailyAttendanceEarnings(payrollStaff, rec)
               : resolveEffectiveStaffRate(staff);
+            const isPayrollLocked = Boolean(
+              payrollRecord &&
+                (payrollRecord.isFinalized || payrollRecord.status === "Paid")
+            );
+            const canPayDaily = Boolean(
+              rec &&
+                !attendancePayment &&
+                !isPayrollLocked &&
+                payrollRecord &&
+                dayRateVal > 0 &&
+                dayRateVal <= payrollRecord.remainingBalance &&
+                dayRateVal <=
+                  (payrollRecord.regularSalary || 0) -
+                    (payrollRecord.dailyPaid || 0)
+            );
+            const attendancePaymentStatus = attendancePayment
+              ? `<span class="status-pill status-available">Paid</span>`
+              : !rec
+                ? `<span class="status-pill status-pending">Not recorded</span>`
+                : dayRateVal <= 0
+                  ? `<span class="status-pill status-out">Not payable</span>`
+                  : `<span class="status-pill status-pending">Unpaid</span>`;
 
             return `<tr data-att-staff-row="${escapeHtml(staff.id)}">
               <td>
@@ -486,7 +530,9 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
               <td>
                 <select class="toolbar-input att-status-sel" data-att-status="${escapeHtml(
                   staff.id
-                )}" style="width:130px;min-width:120px;padding:6px 8px;">
+                )}" style="width:130px;min-width:120px;padding:6px 8px;" ${
+                  attendancePayment ? "disabled" : ""
+                }>
                   ${ATTENDANCE_STATUSES.map(
                     (st) =>
                       `<option value="${st}" ${
@@ -509,26 +555,44 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
               </td>
               <td><input type="time" class="toolbar-input" data-att-in="${escapeHtml(
                 staff.id
-              )}" value="${escapeHtml(curTimeIn)}" style="width:128px;min-width:120px;padding:6px 8px;" /></td>
+              )}" value="${escapeHtml(curTimeIn)}" style="width:128px;min-width:120px;padding:6px 8px;" ${
+                attendancePayment ? "disabled" : ""
+              } /></td>
               <td><input type="time" class="toolbar-input" data-att-out="${escapeHtml(
                 staff.id
-              )}" value="${escapeHtml(curTimeOut)}" style="width:128px;min-width:120px;padding:6px 8px;" /></td>
+              )}" value="${escapeHtml(curTimeOut)}" style="width:128px;min-width:120px;padding:6px 8px;" ${
+                attendancePayment ? "disabled" : ""
+              } /></td>
               <td><input type="text" class="toolbar-input" data-att-remarks="${escapeHtml(
                 staff.id
               )}" value="${escapeHtml(
               curRemarks
-            )}" placeholder="Optional note..." style="width:100%;min-width:160px;padding:6px 10px;" /></td>
+            )}" placeholder="Optional note..." style="width:100%;min-width:160px;padding:6px 10px;" ${
+              attendancePayment ? "disabled" : ""
+            } /></td>
               <td>
                 <button type="button" class="btn ${
                   isMarked ? "btn-light" : "btn-red"
-                } btn-sm" data-save-att-id="${escapeHtml(staff.id)}">
+                } btn-sm" data-save-att-id="${escapeHtml(staff.id)}" ${
+                  attendancePayment ? "disabled title=\"Attendance cannot be changed after payment.\"" : ""
+                }>
                   ${isMarked ? "Update" : "Mark"}
                 </button>
+              </td>
+              <td>
+                ${attendancePaymentStatus}
+                ${
+                  canPayDaily
+                    ? `<button type="button" class="btn btn-sm" style="margin-top:5px;background:var(--green-text);border-color:var(--green-text);color:#fff;" data-pay-attendance-id="${escapeHtml(
+                        rec!.id
+                      )}">Pay Daily Salary</button>`
+                    : ""
+                }
               </td>
             </tr>`;
           })
           .join("")
-      : `<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:16px;">No active staff registered yet.</td></tr>`;
+      : `<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:16px;">No active staff registered yet.</td></tr>`;
 
   // Overtime Records Table (₱100/hr)
   const filteredOvertime = overtimeAll
@@ -551,10 +615,34 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
             const stf = staffMap.get(ot.staffMemberId);
             const linkedPayroll = ot.salaryRecordId
               ? salaryRecords.find((r) => r.id === ot.salaryRecordId)
-              : undefined;
+              : salaryRecords.find(
+                  (r) =>
+                    r.staffMemberId === ot.staffMemberId &&
+                    (!r.periodStart || ot.overtimeDate >= r.periodStart) &&
+                    (!r.periodEnd || ot.overtimeDate <= r.periodEnd)
+                );
+            const overtimeSourceId = ot.dbId || ot.id;
+            const overtimePayment = salaryPayments.find(
+              (payment) =>
+                payment.overtimeRecordId === overtimeSourceId ||
+                payment.idempotencyKey === `spay_ot_${overtimeSourceId}`
+            );
             const isLocked = Boolean(
-              linkedPayroll &&
-                (linkedPayroll.isFinalized || linkedPayroll.status === "Paid")
+              overtimePayment ||
+                (linkedPayroll &&
+                  (linkedPayroll.isFinalized || linkedPayroll.status === "Paid"))
+            );
+            const canPayOvertime = Boolean(
+              ot.approvalStatus === "Approved" &&
+                !overtimePayment &&
+                linkedPayroll &&
+                !linkedPayroll.isFinalized &&
+                linkedPayroll.status !== "Paid" &&
+                ot.overtimePay > 0 &&
+                ot.overtimePay <= linkedPayroll.remainingBalance &&
+                ot.overtimePay <=
+                  (linkedPayroll.overtimePay || 0) -
+                    (linkedPayroll.overtimePaid || 0)
             );
 
             return `<tr>
@@ -587,6 +675,13 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
               <td><span class="status-pill ${getOvertimePillClass(
                 ot.approvalStatus
               )}">${escapeHtml(ot.approvalStatus)}</span></td>
+              <td>${
+                overtimePayment
+                  ? `<span class="status-pill status-available">Paid</span>`
+                  : ot.approvalStatus !== "Approved"
+                    ? `<span class="status-pill status-pending">Awaiting approval</span>`
+                    : `<span class="status-pill status-pending">Unpaid</span>`
+              }</td>
               <td>
                 <div style="display:flex;gap:4px;flex-wrap:wrap;">
                   ${
@@ -604,13 +699,10 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
                       : ""
                   }
                   ${
-                    !isLocked &&
-                    ot.approvalStatus === "Approved" &&
-                    linkedPayroll &&
-                    (linkedPayroll.overtimePaid || 0) < (linkedPayroll.overtimePay || 0)
-                      ? `<button type="button" class="btn btn-red btn-sm" data-pay-ot-record-id="${escapeHtml(
-                          linkedPayroll.id
-                        )}">Pay Overtime</button>`
+                    ot.approvalStatus === "Approved" && !overtimePayment
+                      ? `<button type="button" class="btn btn-sm" style="background:#2563eb;border-color:#2563eb;color:#fff;" data-pay-ot-record-id="${escapeHtml(
+                          ot.id
+                        )}" ${canPayOvertime ? "" : "disabled title=\"Calculate payroll or resolve the outstanding balance before paying.\""}>Pay Overtime</button>`
                       : ""
                   }
                   ${
@@ -639,7 +731,7 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
             </tr>`;
           })
           .join("")
-      : `<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:16px;">No overtime records yet. Click <strong>+ Record Overtime</strong> when a staff member works approved overtime (\u20B1${OVERTIME_HOURLY_RATE}/hour).</td></tr>`;
+      : `<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:16px;">No overtime records yet. Click <strong>+ Record Overtime</strong> when a staff member works approved overtime (\u20B1${OVERTIME_HOURLY_RATE}/hour).</td></tr>`;
 
   // Attendance History Table
   const filteredAttHistory = attendanceAll
@@ -754,6 +846,7 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
                 <th>Time Out</th>
                 <th>Remarks</th>
                 <th>Action</th>
+                <th>Payment</th>
               </tr>
             </thead>
             <tbody>${dailyAttRowsHtml}</tbody>
@@ -806,6 +899,7 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
                 <th>OT Pay (\u20B1100/hr)</th>
                 <th>Reason / Payroll Ref</th>
                 <th>Status</th>
+                <th>Payment Status</th>
                 <th>Owner Actions</th>
               </tr>
             </thead>
@@ -976,16 +1070,6 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
               <td>
                 <div style="display:flex;gap:4px;flex-wrap:wrap;">
                   ${
-                    !isPaid
-                      ? `<button type="button" class="btn btn-light btn-sm" data-pay-daily-id="${escapeHtml(
-                          rec.id
-                        )}">Pay Daily Rate</button>
-                         <button type="button" class="btn btn-red btn-sm" data-pay-overtime-id="${escapeHtml(
-                          rec.id
-                        )}" ${rec.overtimePay <= 0 ? "disabled" : ""}>Pay Overtime</button>`
-                      : ""
-                  }
-                  ${
                     !isPaid && !rec.isFinalized
                       ? `<button type="button" class="btn btn-light btn-sm" data-edit-salary-id="${escapeHtml(
                           rec.id
@@ -1064,6 +1148,21 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
           .slice(0, 50)
           .map((pay) => {
             const stf = staffMap.get(pay.staffMemberId);
+            const attendanceSource = attendanceAll.find(
+              (record) =>
+                record.dbId === pay.attendanceRecordId ||
+                record.id === pay.attendanceRecordId
+            );
+            const overtimeSource = overtimeAll.find(
+              (record) =>
+                record.dbId === pay.overtimeRecordId ||
+                record.id === pay.overtimeRecordId
+            );
+            const sourceLabel = attendanceSource
+              ? `Attendance ${attendanceSource.attendanceDate}`
+              : overtimeSource
+                ? `Overtime ${overtimeSource.id}`
+                : "";
             const payStatusLabel =
               pay.remainingAfter <= 0 ? "Fully Paid" : "Partially Paid";
             const payPill =
@@ -1073,7 +1172,13 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
               pay.id
             )}</small></td>
               <td><strong>${escapeHtml(stf?.fullName || pay.staffMemberId)}</strong></td>
-              <td><span class="module-tag ${pay.paymentCategory === "Overtime" ? "tag-red" : "tag-blue"}">${escapeHtml(pay.paymentCategory || "Salary")}</span></td>
+              <td><span class="module-tag ${pay.paymentCategory === "Overtime" ? "tag-red" : "tag-blue"}">${escapeHtml(pay.paymentCategory || "Salary")}</span>${
+                sourceLabel
+                  ? `<div style="font-size:0.7rem;color:var(--text-muted);">${escapeHtml(
+                      sourceLabel
+                    )}</div>`
+                  : ""
+              }</td>
               <td><span class="module-tag tag-blue">${escapeHtml(
                 pay.salaryPeriod
               )}</span> <small style="color:var(--text-muted);">${escapeHtml(
@@ -1750,27 +1855,22 @@ export function renderWeeklyPayrollModalHtml(params: {
 export function renderSalaryPaymentModalHtml(params: {
   payTarget: StaffSalaryRecord;
   staffName: string;
-  paymentCategory?: "Daily Rate" | "Overtime" | null;
+  paymentCategory: "Daily Rate" | "Overtime";
+  paymentAmount: number;
+  sourceLabel: string;
 }): string {
-  const { payTarget, staffName, paymentCategory = "Daily Rate" } = params;
-  const category = paymentCategory || "Daily Rate";
-  const categoryAmount =
-    category === "Overtime"
-      ? payTarget.overtimePay
-      : payTarget.regularSalary;
-  const categoryPaid =
-    category === "Overtime"
-      ? payTarget.overtimePaid || 0
-      : payTarget.dailyPaid || 0;
-  const safeCategoryAmount = Math.max(
+  const { payTarget, staffName, paymentCategory: category, sourceLabel } = params;
+  const paymentAmount = Math.max(0, Number(params.paymentAmount) || 0);
+  const newBalance = Math.max(
     0,
-    (Number(categoryAmount) || 0) - (Number(categoryPaid) || 0)
+    (Number(payTarget.remainingBalance) || 0) - paymentAmount
   );
+  const isDaily = category === "Daily Rate";
   return `
     <div id="salaryPayModal" class="jm-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="salaryPayModalTitle">
       <div class="jm-modal-card">
         <div class="jm-modal-head">
-          <h3 id="salaryPayModalTitle">${category === "Overtime" ? "Pay Overtime" : "Pay Daily Rate"}</h3>
+          <h3 id="salaryPayModalTitle">${isDaily ? "Pay Daily Salary" : "Pay Overtime"}</h3>
           <button type="button" class="modal-close-btn" id="salPayCloseBtn" aria-label="Close">&times;</button>
         </div>
 
@@ -1779,26 +1879,33 @@ export function renderSalaryPaymentModalHtml(params: {
     payTarget.salaryPeriod
   )} (${escapeHtml(payTarget.periodLabel)})</div>
           <div class="payroll-breakdown-row">
+            <span>Payment Status</span>
+            <span class="status-pill status-available">Eligible &bull; Unpaid</span>
+          </div>
+          <div class="payroll-breakdown-row">
             <span>Payment Category</span>
             <strong>${escapeHtml(category)}</strong>
           </div>
           <div class="payroll-breakdown-row">
-            <span>${category === "Overtime" ? `Overtime (${payTarget.overtimeHours || 0} hrs × ₱${OVERTIME_HOURLY_RATE})` : "Daily / Regular Salary"}</span>
-            <strong>${formatPeso(safeCategoryAmount, true)}</strong>
+            <span>Source Record</span>
+            <strong>${escapeHtml(sourceLabel)}</strong>
           </div>
           <div class="payroll-breakdown-row">
-            <span>Already Paid</span>
-            <strong style="color:var(--green-text);">${formatPeso(
-              categoryPaid,
+            <span>Previous Outstanding Balance</span>
+            <strong>${formatPeso(payTarget.remainingBalance, true)}</strong>
+          </div>
+          <div class="payroll-breakdown-row">
+            <span>Confirmed Payment Deduction</span>
+            <strong style="color:${isDaily ? "var(--green-text)" : "#2563eb"};">−${formatPeso(
+              paymentAmount,
               true
             )}</strong>
           </div>
           <div class="payroll-breakdown-row payroll-breakdown-total">
-            <span>Remaining ${escapeHtml(category)} Balance</span>
-            <strong style="color:var(--brand-red);">${formatPeso(
-              safeCategoryAmount,
-              true
-            )}</strong>
+            <span>New Remaining Balance</span>
+            <strong style="color:${
+              newBalance > 0 ? "var(--brand-red)" : "var(--green-text)"
+            };">${formatPeso(newBalance, true)}</strong>
           </div>
         </div>
 
@@ -1806,9 +1913,7 @@ export function renderSalaryPaymentModalHtml(params: {
           <div class="form-grid-2">
             <div class="field">
               <label for="salPayAmountInput">Payment Amount (\u20B1) *</label>
-              <input type="number" id="salPayAmountInput" min="0.01" max="${
-                safeCategoryAmount
-              }" step="0.01" value="${safeCategoryAmount}" required />
+              <input type="number" id="salPayAmountInput" min="0.01" step="0.01" value="${paymentAmount}" readonly required />
             </div>
             <div class="field">
               <label for="salPayDateInput">Payment Date *</label>
@@ -1834,7 +1939,11 @@ export function renderSalaryPaymentModalHtml(params: {
 
           <div class="jm-modal-actions">
             <button type="button" id="salPayCancelBtn" class="btn btn-light">Cancel</button>
-            <button type="submit" class="btn btn-red">${category === "Overtime" ? "Confirm Overtime Payment" : "Confirm Daily Rate Payment"}</button>
+            <button type="submit" class="btn" style="background:${
+              isDaily ? "var(--green-text)" : "#2563eb"
+            };border-color:${isDaily ? "var(--green-text)" : "#2563eb"};color:#fff;" ${
+              paymentAmount <= 0 ? "disabled" : ""
+            }>${isDaily ? "Confirm Daily Salary Payment" : "Confirm Overtime Payment"}</button>
           </div>
         </form>
       </div>

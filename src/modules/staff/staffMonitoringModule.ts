@@ -113,11 +113,6 @@ function currentActorName(): string {
   return getOwnerSession()?.ownerName || "JM Maker Owner/Manager";
 }
 
-function createIdempotencyKey(recordId: string): string {
-  const rand = Math.random().toString(36).slice(2, 8);
-  return `spay_${recordId}_${Date.now()}_${rand}`;
-}
-
 function isFutureIsoDate(isoDate: string): boolean {
   const cleaned = String(isoDate || "").trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(cleaned)) return false;
@@ -172,6 +167,8 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
   // Modal 4: Record Salary Payment
   let paySalaryRecordId: string | null = null;
   let paySalaryCategory: "Daily Rate" | "Overtime" | null = null;
+  let payAttendanceRecordId: string | null = null;
+  let payOvertimeRecordId: string | null = null;
 
   // Modal 5: Change History Viewer
   let historyModalTitle = "";
@@ -195,11 +192,33 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
     const payments = (ctx.state.staffSalaryPayments || []).filter(
       (p) => p.salaryRecordId === rec.id
     );
-    const totalPaid = roundCurrency(
+    const recordedPayments = roundCurrency(
       payments.reduce(
         (sum, p) => sum + Math.max(0, roundCurrency(p.amountPaid)),
         0
       )
+    );
+    const totalPaid = Math.max(
+      recordedPayments,
+      Math.max(0, roundCurrency(rec.amountPaid))
+    );
+    const dailyPaid = roundCurrency(
+      payments
+        .filter((payment) => payment.paymentCategory === "Daily Rate")
+        .reduce((sum, payment) => sum + Math.max(0, payment.amountPaid), 0)
+    );
+    const overtimePaid = roundCurrency(
+      payments
+        .filter((payment) => payment.paymentCategory === "Overtime")
+        .reduce((sum, payment) => sum + Math.max(0, payment.amountPaid), 0)
+    );
+    rec.dailyPaid = Math.max(
+      dailyPaid,
+      Math.max(0, roundCurrency(rec.dailyPaid || 0))
+    );
+    rec.overtimePaid = Math.max(
+      overtimePaid,
+      Math.max(0, roundCurrency(rec.overtimePaid || 0))
     );
     const earned = Math.max(0, roundCurrency(rec.totalEarned));
     rec.totalEarned = earned;
@@ -216,11 +235,51 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
   }
 
   function isOvertimeLockedByPaidPayroll(ot: StaffOvertimeRecord): boolean {
+    const sourceId = ot.dbId || ot.id;
+    if (
+      ctx.state.staffSalaryPayments.some(
+        (payment) =>
+          payment.overtimeRecordId === sourceId ||
+          payment.idempotencyKey === `spay_ot_${sourceId}`
+      )
+    ) {
+      return true;
+    }
     if (!ot.salaryRecordId) return false;
     const rec = (ctx.state.staffSalaryRecords || []).find(
       (r) => r.id === ot.salaryRecordId
     );
     return Boolean(rec && (rec.isFinalized || rec.status === "Paid"));
+  }
+
+  function getCoveringSalaryRecord(
+    staffMemberId: string,
+    dateIso: string
+  ): StaffSalaryRecord | undefined {
+    return ctx.state.staffSalaryRecords.find(
+      (record) =>
+        record.staffMemberId === staffMemberId &&
+        (!record.periodStart || dateIso >= record.periodStart) &&
+        (!record.periodEnd || dateIso <= record.periodEnd)
+    );
+  }
+
+  function hasAttendancePayment(attendance: StaffAttendanceRecord): boolean {
+    const sourceId = attendance.dbId || attendance.id;
+    return ctx.state.staffSalaryPayments.some(
+      (payment) =>
+        payment.attendanceRecordId === sourceId ||
+        payment.idempotencyKey === `spay_att_${sourceId}`
+    );
+  }
+
+  function hasOvertimePayment(overtime: StaffOvertimeRecord): boolean {
+    const sourceId = overtime.dbId || overtime.id;
+    return ctx.state.staffSalaryPayments.some(
+      (payment) =>
+        payment.overtimeRecordId === sourceId ||
+        payment.idempotencyKey === `spay_ot_${sourceId}`
+    );
   }
 
   /**
@@ -388,12 +447,40 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
       });
     } else if (paySalaryRecordId) {
       const payTarget = salaryRecords.find((r) => r.id === paySalaryRecordId);
-      if (payTarget) {
+      if (payTarget && paySalaryCategory) {
         const payStaff = staffList.find((s) => s.id === payTarget.staffMemberId);
+        const payAttendance = payAttendanceRecordId
+          ? attendanceAll.find((a) => a.id === payAttendanceRecordId)
+          : undefined;
+        const payOvertime = payOvertimeRecordId
+          ? overtimeAll.find((ot) => ot.id === payOvertimeRecordId)
+          : undefined;
+        const paymentAmount =
+          paySalaryCategory === "Daily Rate" && payAttendance && payStaff
+            ? computeDailyAttendanceEarnings(
+                {
+                  ...payStaff,
+                  payBasis: payTarget.payBasis || payStaff.payBasis,
+                  salaryPeriod: payTarget.salaryPeriod,
+                  salaryRate: payTarget.salaryRate,
+                },
+                payAttendance
+              )
+            : paySalaryCategory === "Overtime"
+              ? payOvertime?.overtimePay || 0
+              : 0;
+        const sourceLabel =
+          paySalaryCategory === "Daily Rate" && payAttendance
+            ? `${payAttendance.attendanceDate} • ${payAttendance.status}`
+            : payOvertime
+              ? `${payOvertime.id} • ${payOvertime.overtimeHours} hr × ₱${OVERTIME_HOURLY_RATE}/hr`
+              : "";
         modalsHtml = renderSalaryPaymentModalHtml({
           payTarget,
           staffName: payStaff?.fullName || payTarget.staffMemberId,
           paymentCategory: paySalaryCategory,
+          paymentAmount,
+          sourceLabel,
         });
       }
     } else if (historyModalEntries) {
@@ -585,11 +672,15 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
     timeOut: string,
     remarks: string,
     syncRemotePayroll = true
-  ): StaffAttendanceRecord {
+  ): StaffAttendanceRecord | null {
     ensureArrays();
     const matches = ctx.state.staffAttendance.filter(
       (a) => a.staffMemberId === staffId && a.attendanceDate === dateIso
     );
+    if (matches[0] && hasAttendancePayment(matches[0])) {
+      ctx.showToast("Paid attendance records cannot be changed.", "error");
+      return null;
+    }
     let record: StaffAttendanceRecord;
     if (matches.length > 0) {
       record = matches[0];
@@ -812,6 +903,7 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
         outInput?.value || "17:00",
         remInput?.value.trim() || ""
       );
+      if (!rec) return;
       const dayEarned = computeDailyAttendanceEarnings(stf, rec);
       appendAuditLog(
         ctx.state,
@@ -1202,6 +1294,7 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
         outInput?.value || "17:00",
         remInput?.value.trim() || ""
       );
+      if (!rec) return;
       const dayEarned = computeDailyAttendanceEarnings(stf, rec);
       appendAuditLog(
         ctx.state,
@@ -1244,6 +1337,8 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
       });
       if (!confirmed) return;
 
+      let savedCount = 0;
+      let skippedPaidCount = 0;
       active.forEach((stf) => {
         const statusSel = container.querySelector<HTMLSelectElement>(
           `[data-att-status="${stf.id}"]`
@@ -1257,7 +1352,7 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
         const remInput = container.querySelector<HTMLInputElement>(
           `[data-att-remarks="${stf.id}"]`
         );
-        upsertAttendance(
+        const record = upsertAttendance(
           stf.id,
           selectedDate,
           (statusSel?.value as StaffAttendanceStatus) || "Present",
@@ -1265,15 +1360,23 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
           outInput?.value || "",
           remInput?.value.trim() || ""
         );
+        if (record) savedCount += 1;
+        else skippedPaidCount += 1;
       });
       appendAuditLog(
         ctx.state,
         "Staff Attendance",
-        `Saved attendance for ${active.length} staff member(s) on ${selectedDate}.`,
+        `Saved attendance for ${savedCount} staff member(s) on ${selectedDate}.`,
         { actionType: "staff_admin", recordAffected: selectedDate }
       );
       ctx.refreshAll();
-      ctx.showToast(`Saved attendance for ${active.length} staff on ${selectedDate}.`);
+      ctx.showToast(
+        `Saved attendance for ${savedCount} staff on ${selectedDate}.${
+          skippedPaidCount > 0
+            ? ` ${skippedPaidCount} paid record(s) were left unchanged.`
+            : ""
+        }`
+      );
       return;
     }
 
@@ -1522,18 +1625,149 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
       return;
     }
 
-    // Open Record Salary Payment Modal
-    const payDailyBtn = target.closest<HTMLElement>("[data-pay-daily-id]");
-    const payOvertimeBtn = target.closest<HTMLElement>("[data-pay-overtime-id]");
+    // Open payment preview for one attendance or approved overtime source.
+    const payAttendanceBtn = target.closest<HTMLElement>(
+      "[data-pay-attendance-id]"
+    );
     const payOtRecordBtn = target.closest<HTMLElement>("[data-pay-ot-record-id]");
-    if (payDailyBtn || payOvertimeBtn || payOtRecordBtn) {
-      paySalaryRecordId = (
-        payDailyBtn?.getAttribute("data-pay-daily-id") ||
-        payOvertimeBtn?.getAttribute("data-pay-overtime-id") ||
-        payOtRecordBtn?.getAttribute("data-pay-ot-record-id")
-      );
-      paySalaryCategory =
-        payDailyBtn ? "Daily Rate" : "Overtime";
+    if (payAttendanceBtn || payOtRecordBtn) {
+      const attendance = payAttendanceBtn
+        ? ctx.state.staffAttendance.find(
+            (record) =>
+              record.id === payAttendanceBtn.getAttribute("data-pay-attendance-id")
+          )
+        : undefined;
+      const overtime = payOtRecordBtn
+        ? ctx.state.staffOvertimeRecords.find(
+            (record) =>
+              record.id === payOtRecordBtn.getAttribute("data-pay-ot-record-id")
+          )
+        : undefined;
+
+      if (attendance) {
+        if (hasAttendancePayment(attendance)) {
+          ctx.showToast("This attendance record has already been paid.");
+          return;
+        }
+        if (!["Present", "Late", "Half Day"].includes(attendance.status)) {
+          ctx.showToast("Only present, late, or half-day attendance can be paid.");
+          return;
+        }
+        let payroll = getCoveringSalaryRecord(
+          attendance.staffMemberId,
+          attendance.attendanceDate
+        );
+        if (!payroll) {
+          ctx.showToast("Calculate weekly payroll before paying this attendance day.");
+          return;
+        }
+        if (
+          isSupabaseConfigured() &&
+          (!isUuid(attendance.dbId) || !isUuid(payroll.dbId))
+        ) {
+          const ownerId = getOwnerSession()?.userId;
+          if (ownerId) await flushSupabaseStateSync(ownerId, ctx.state);
+        }
+        if (
+          isSupabaseConfigured() &&
+          (!isUuid(attendance.dbId) || !isUuid(payroll.dbId))
+        ) {
+          ctx.showToast("Unable to link this attendance payment to Supabase. Retry after sync completes.");
+          return;
+        }
+        payroll =
+          ctx.state.staffSalaryRecords.find((record) => record.id === payroll!.id) ||
+          payroll;
+        const staff = ctx.state.staffMembers.find(
+          (record) => record.id === attendance.staffMemberId
+        );
+        if (!staff) return;
+        const payRateProfile = {
+          ...staff,
+          payBasis: payroll.payBasis || staff.payBasis,
+          salaryPeriod: payroll.salaryPeriod,
+          salaryRate: payroll.salaryRate,
+        };
+        const amount = computeDailyAttendanceEarnings(payRateProfile, attendance);
+        const categoryBalance = Math.max(
+          0,
+          roundCurrency(
+            (payroll.regularSalary || 0) - (payroll.dailyPaid || 0)
+          )
+        );
+        if (
+          amount <= 0 ||
+          amount > payroll.remainingBalance ||
+          amount > categoryBalance ||
+          payroll.isFinalized ||
+          payroll.status === "Paid"
+        ) {
+          ctx.showToast("This attendance day has no eligible unpaid salary balance.");
+          return;
+        }
+        paySalaryRecordId = payroll.id;
+        paySalaryCategory = "Daily Rate";
+        payAttendanceRecordId = attendance.id;
+        payOvertimeRecordId = null;
+      } else if (overtime) {
+        if (overtime.approvalStatus !== "Approved") {
+          ctx.showToast("Only approved overtime can be paid.");
+          return;
+        }
+        if (hasOvertimePayment(overtime)) {
+          ctx.showToast("This overtime record has already been paid.");
+          return;
+        }
+        let payroll = overtime.salaryRecordId
+          ? ctx.state.staffSalaryRecords.find(
+              (record) => record.id === overtime.salaryRecordId
+            )
+          : getCoveringSalaryRecord(overtime.staffMemberId, overtime.overtimeDate);
+        if (!payroll) {
+          ctx.showToast("Calculate weekly payroll before paying this overtime.");
+          return;
+        }
+        if (!overtime.salaryRecordId) overtime.salaryRecordId = payroll.id;
+        if (
+          isSupabaseConfigured() &&
+          (!isUuid(overtime.dbId) || !isUuid(payroll.dbId))
+        ) {
+          const ownerId = getOwnerSession()?.userId;
+          if (ownerId) await flushSupabaseStateSync(ownerId, ctx.state);
+        }
+        if (
+          isSupabaseConfigured() &&
+          (!isUuid(overtime.dbId) || !isUuid(payroll.dbId))
+        ) {
+          ctx.showToast("Unable to link this overtime payment to Supabase. Retry after sync completes.");
+          return;
+        }
+        payroll =
+          ctx.state.staffSalaryRecords.find((record) => record.id === payroll!.id) ||
+          payroll;
+        const amount = roundCurrency(overtime.overtimePay);
+        const categoryBalance = Math.max(
+          0,
+          roundCurrency(
+            (payroll.overtimePay || 0) - (payroll.overtimePaid || 0)
+          )
+        );
+        if (
+          amount <= 0 ||
+          amount > payroll.remainingBalance ||
+          amount > categoryBalance ||
+          payroll.isFinalized ||
+          payroll.status === "Paid" ||
+          isOvertimeLockedByPaidPayroll(overtime)
+        ) {
+          ctx.showToast("This overtime record has no eligible unpaid balance.");
+          return;
+        }
+        paySalaryRecordId = payroll.id;
+        paySalaryCategory = "Overtime";
+        payOvertimeRecordId = overtime.id;
+        payAttendanceRecordId = null;
+      }
       render();
       return;
     }
@@ -1546,7 +1780,8 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
     ) {
       paySalaryRecordId = null;
       paySalaryCategory = null;
-      paySalaryCategory = null;
+      payAttendanceRecordId = null;
+      payOvertimeRecordId = null;
       render();
       return;
     }
@@ -2199,7 +2434,7 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
       return;
     }
 
-    // ---------------- SUBMIT 4: RECORD SALARY PAYMENT (IDEMPOTENCY GUARDED) ----------------
+    // ---------------- SUBMIT 4: SOURCE-LINKED STAFF PAYMENT ----------------
     if (form.id === "salaryPaymentForm" && paySalaryRecordId) {
       event.preventDefault();
       if (isSubmittingPayment) return;
@@ -2207,18 +2442,67 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
       const rec = ctx.state.staffSalaryRecords.find(
         (r) => r.id === paySalaryRecordId
       );
-      if (!rec) return;
+      if (!rec || !paySalaryCategory) return;
       recalcSalaryRecordFromPayments(rec);
 
-      const amount = roundCurrency(
-        Number(
-          (
-            document.getElementById(
-              "salPayAmountInput"
-            ) as HTMLInputElement | null
-          )?.value
-        ) || 0
-      );
+      const attendance = payAttendanceRecordId
+        ? ctx.state.staffAttendance.find(
+            (record) => record.id === payAttendanceRecordId
+          )
+        : undefined;
+      const overtime = payOvertimeRecordId
+        ? ctx.state.staffOvertimeRecords.find(
+            (record) => record.id === payOvertimeRecordId
+          )
+        : undefined;
+      if (
+        (paySalaryCategory === "Daily Rate" && !attendance) ||
+        (paySalaryCategory === "Overtime" && !overtime)
+      ) {
+        ctx.showToast("The source attendance or overtime record is no longer available.");
+        return;
+      }
+
+      const stf = ctx.state.staffMembers.find((s) => s.id === rec.staffMemberId);
+      if (!stf) return;
+      if (
+        paySalaryCategory === "Daily Rate" &&
+        attendance &&
+        (hasAttendancePayment(attendance) ||
+          !["Present", "Late", "Half Day"].includes(attendance.status))
+      ) {
+        ctx.showToast("This attendance record is no longer eligible for payment.");
+        return;
+      }
+      if (
+        paySalaryCategory === "Overtime" &&
+        overtime &&
+        (overtime.approvalStatus !== "Approved" ||
+          hasOvertimePayment(overtime) ||
+          isOvertimeLockedByPaidPayroll(overtime))
+      ) {
+        ctx.showToast("This overtime record is no longer eligible for payment.");
+        return;
+      }
+
+      const payProfile = {
+        ...stf,
+        payBasis: rec.payBasis || stf.payBasis,
+        salaryPeriod: rec.salaryPeriod,
+        salaryRate: rec.salaryRate,
+      };
+      const amount =
+        paySalaryCategory === "Daily Rate" && attendance
+          ? computeDailyAttendanceEarnings(payProfile, attendance)
+          : roundCurrency(overtime?.overtimePay || 0);
+      const amountInput = document.getElementById(
+        "salPayAmountInput"
+      ) as HTMLInputElement | null;
+      const amountShown = roundCurrency(Number(amountInput?.value) || 0);
+      if (amount <= 0 || amountShown !== amount) {
+        ctx.showToast("The source payment amount changed. Close and reopen the preview.");
+        return;
+      }
       const paymentDate =
         (
           document.getElementById("salPayDateInput") as HTMLInputElement | null
@@ -2231,10 +2515,6 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
           document.getElementById("salPayNotesInput") as HTMLInputElement | null
         )?.value.trim() || "";
 
-      if (amount <= 0) {
-        ctx.showToast("Payment amount must be greater than ₱0.00.");
-        return;
-      }
       if (isFutureIsoDate(paymentDate)) {
         const payDateEl = document.getElementById("salPayDateInput");
         payDateEl?.classList.remove("input-valid");
@@ -2242,67 +2522,121 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
         ctx.showToast("Salary payment date cannot be in the future.");
         return;
       }
-      const categoryRemaining =
+      const categoryTotal =
         paySalaryCategory === "Overtime"
-          ? Math.max(0, roundCurrency((rec.overtimePay || 0) - (rec.overtimePaid || 0)))
-          : Math.max(0, roundCurrency((rec.regularSalary || 0) - (rec.dailyPaid || 0)));
-      if (amount > categoryRemaining) {
+          ? rec.overtimePay || 0
+          : rec.regularSalary || 0;
+      const categoryPaid =
+        paySalaryCategory === "Overtime"
+          ? rec.overtimePaid || 0
+          : rec.dailyPaid || 0;
+      const categoryRemaining =
+        Math.max(0, roundCurrency(categoryTotal - categoryPaid));
+      if (
+        amount > categoryRemaining ||
+        amount > rec.remainingBalance ||
+        rec.isFinalized ||
+        rec.status === "Paid"
+      ) {
         ctx.showToast(
-          `Payment cannot exceed remaining ${paySalaryCategory || "salary"} balance (${formatPeso(
-            categoryRemaining,
-            true
-          )}).`
+          `This source payment exceeds the outstanding ${paySalaryCategory} balance.`
         );
         return;
       }
 
-      const stf = ctx.state.staffMembers.find((s) => s.id === rec.staffMemberId);
-      const idempotencyKey = createIdempotencyKey(rec.id);
+      const attendanceSourceId = attendance?.dbId || attendance?.id;
+      const overtimeSourceId = overtime?.dbId || overtime?.id;
+      const idempotencyKey =
+        paySalaryCategory === "Daily Rate"
+          ? `spay_att_${attendanceSourceId}`
+          : `spay_ot_${overtimeSourceId}`;
+      const sourceLabel =
+        paySalaryCategory === "Daily Rate" && attendance
+          ? `${attendance.attendanceDate} • ${attendance.status}`
+          : overtime
+            ? `${overtime.id} • ${overtime.overtimeHours} hr × ₱${OVERTIME_HOURLY_RATE}/hr`
+            : "";
+      const previousBalance = rec.remainingBalance;
+      const newBalance = Math.max(0, roundCurrency(previousBalance - amount));
 
       isSubmittingPayment = true;
       try {
         const confirmed = await ctx.confirmAction({
-          title: paySalaryCategory === "Overtime" ? "Confirm Overtime Payment" : "Confirm Daily Rate Payment",
+          title: paySalaryCategory === "Overtime" ? "Confirm Overtime Payment" : "Confirm Daily Salary Payment",
           message: `Payment Category: ${paySalaryCategory || "Salary"}\nRecipient: ${
             stf?.fullName || rec.staffMemberId
-          }\nAmount: ${formatPeso(amount, true)} (${paymentMethod})\nPeriod: ${rec.periodLabel}\nPayment Date: ${paymentDate}${
-            paySalaryCategory === "Overtime"
-              ? `\nOvertime: ${rec.overtimeHours || 0} hrs × ₱${OVERTIME_HOURLY_RATE}/hr`
-              : `\nDaily/Regular Salary: ${formatPeso(rec.regularSalary || 0, true)}`
-          }`,
-          confirmLabel: paySalaryCategory === "Overtime" ? "Pay Overtime" : "Pay Daily Rate",
+          }\nSource: ${sourceLabel}\nPayment: ${formatPeso(amount, true)} (${paymentMethod})\nPrevious Outstanding Balance: ${formatPeso(
+            previousBalance,
+            true
+          )}\nConfirmed Payment Deduction: −${formatPeso(amount, true)}\nNew Remaining Balance: ${formatPeso(
+            newBalance,
+            true
+          )}\nPeriod: ${rec.periodLabel}\nPayment Date: ${paymentDate}`,
+          confirmLabel: paySalaryCategory === "Overtime" ? "Pay Overtime" : "Pay Daily Salary",
         });
         if (!confirmed) return;
 
         let payCode = generateNextSalaryPaymentId(ctx.state.staffSalaryPayments);
+        let remainingAfter = newBalance;
+        let totalAmountPaid = roundCurrency(rec.amountPaid + amount);
+        let savedStatus = computeSalaryStatus(rec.totalEarned, totalAmountPaid);
 
         if (isSupabaseConfigured()) {
-          const ownerId = getOwnerSession()?.userId;
-          if (ownerId && !isUuid(rec.dbId)) {
-            await flushSupabaseStateSync(ownerId, ctx.state);
+          let sourceRecordId =
+            paySalaryCategory === "Daily Rate"
+              ? attendance?.dbId
+              : overtime?.dbId;
+          if (!isUuid(rec.dbId) || !isUuid(sourceRecordId)) {
+            const ownerId = getOwnerSession()?.userId;
+            if (ownerId) await flushSupabaseStateSync(ownerId, ctx.state);
+            sourceRecordId =
+              paySalaryCategory === "Daily Rate"
+                ? attendance?.dbId
+                : overtime?.dbId;
           }
-          if (isUuid(rec.dbId)) {
-            const rpcRes = await recordStaffSalaryPaymentCategoryInSupabase({
-              salaryRecordId: rec.dbId,
-              paymentCategory: paySalaryCategory || "Daily Rate",
-              amount,
-              paymentDate,
-              paymentMethod,
-              notes,
-              idempotencyKey,
-            });
-            if (!rpcRes.success || !rpcRes.data) {
-              ctx.showToast(
-                rpcRes.error || "Unable to record salary payment in database."
-              );
-              return;
-            }
-            payCode = rpcRes.data.paymentCode;
+          if (!isUuid(rec.dbId) || !isUuid(sourceRecordId)) {
+            ctx.showToast("The payroll source is not synchronized to Supabase yet. Retry after sync completes.");
+            return;
           }
+          const rpcRes = await recordStaffSalaryPaymentCategoryInSupabase({
+            salaryRecordId: rec.dbId,
+            paymentCategory: paySalaryCategory,
+            expectedAmount: amount,
+            attendanceRecordId:
+              paySalaryCategory === "Daily Rate" ? sourceRecordId : undefined,
+            overtimeRecordId:
+              paySalaryCategory === "Overtime" ? sourceRecordId : undefined,
+            paymentDate,
+            paymentMethod,
+            notes,
+            idempotencyKey,
+          });
+          if (!rpcRes.success || !rpcRes.data) {
+            ctx.showToast(
+              rpcRes.error || "Unable to record salary payment in database."
+            );
+            return;
+          }
+          if (rpcRes.data.duplicate) {
+            ctx.showToast("This attendance or overtime record has already been paid; no duplicate was created.");
+            paySalaryRecordId = null;
+            paySalaryCategory = null;
+            payAttendanceRecordId = null;
+            payOvertimeRecordId = null;
+            ctx.refreshAll();
+            return;
+          }
+          payCode = rpcRes.data.paymentCode;
+          remainingAfter = rpcRes.data.remainingBalance;
+          totalAmountPaid = rpcRes.data.totalAmountPaid;
+          savedStatus =
+            rpcRes.data.status === "Paid"
+              ? "Paid"
+              : rpcRes.data.status === "Unpaid"
+                ? "Unpaid"
+                : "Partially Paid";
         }
 
-        const newPaid = roundCurrency(rec.amountPaid + amount);
-        const remAfter = computeRemainingSalary(rec.totalEarned, newPaid);
         const newPayment: StaffSalaryPayment = {
           id: payCode,
           salaryRecordId: rec.id,
@@ -2310,12 +2644,20 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
           salaryPeriod: rec.salaryPeriod,
           periodLabel: rec.periodLabel,
           amountPaid: amount,
-          remainingAfter: remAfter,
+          remainingAfter,
           paymentDate,
           paymentMethod,
           notes,
           referenceNote: notes,
-          paymentCategory: paySalaryCategory || "Daily Rate",
+          paymentCategory: paySalaryCategory,
+          attendanceRecordId:
+            paySalaryCategory === "Daily Rate"
+              ? attendance?.dbId || attendance?.id
+              : undefined,
+          overtimeRecordId:
+            paySalaryCategory === "Overtime"
+              ? overtime?.dbId || overtime?.id
+              : undefined,
           idempotencyKey,
           recordedAt: formatLogbookDateNow(),
         };
@@ -2326,7 +2668,10 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
         } else {
           rec.dailyPaid = roundCurrency((rec.dailyPaid || 0) + amount);
         }
-        recalcSalaryRecordFromPayments(rec);
+        rec.amountPaid = totalAmountPaid;
+        rec.remainingBalance = remainingAfter;
+        rec.status = savedStatus;
+        rec.isFinalized = savedStatus === "Paid";
         rec.lastPaymentDate = paymentDate;
         rec.updatedAt = formatLogbookDateNow();
 
@@ -2349,11 +2694,15 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
         );
 
         paySalaryRecordId = null;
+        paySalaryCategory = null;
+        payAttendanceRecordId = null;
+        payOvertimeRecordId = null;
         ctx.refreshAll();
         ctx.showToast(
-          `Recorded ${formatPeso(amount, true)} payout (${formatSalaryStatusDisplay(
-            rec.status
-          )}).`
+          `Paid ${formatPeso(amount, true)}. Remaining balance: ${formatPeso(
+            rec.remainingBalance,
+            true
+          )} (${formatSalaryStatusDisplay(rec.status)}).`
         );
       } finally {
         isSubmittingPayment = false;

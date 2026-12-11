@@ -137,6 +137,8 @@ export interface StaffSalaryPayment {
   referenceNote?: string;
   /** Auditable payment category: Daily Rate or Overtime. */
   paymentCategory?: "Daily Rate" | "Overtime" | "Salary";
+  attendanceRecordId?: string;
+  overtimeRecordId?: string;
   idempotencyKey?: string;
   recordedAt: string;
 }

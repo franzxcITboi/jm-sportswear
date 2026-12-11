@@ -169,6 +169,64 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
   let saleRemarks = "";
   let isSubmittingSale = false;
 
+  function isOneSizeProduct(category = modalDraft.category, name = modalDraft.name): boolean {
+    return (
+      /^(hats?|socks?)$/i.test(category.trim()) ||
+      /\b(hats?|socks?)\b/i.test(name.trim())
+    );
+  }
+
+  function updateModalSizeMode(
+    category: string,
+    name: string,
+    item?: InventoryItem
+  ): void {
+    if (isOneSizeProduct(category, name)) {
+      const currentTotal = modalSizeList.reduce((total, size) => {
+        const quantity = validateSizeQtyString(modalSizeQtyMap[size] ?? "0");
+        return total + (quantity.valid ? quantity.value : 0);
+      }, 0);
+      const existingTotal =
+        modalMode === "edit" && item
+          ? Object.values(item.sizeBreakdown || {}).reduce(
+              (total, quantity) => total + Math.max(0, Number(quantity) || 0),
+              0
+            )
+          : 0;
+      const oneSizeQuantity =
+        modalMode === "edit" && item
+          ? existingTotal || item.qty
+          : currentTotal;
+      modalSizeList = ["ONE SIZE"];
+      modalSizeQtyMap = { "ONE SIZE": String(oneSizeQuantity) };
+      return;
+    }
+
+    const sizes = new Set<string>(DEFAULT_RESTOCK_SIZES);
+    for (const size of Object.keys(item?.sizeBreakdown || {})) {
+      const clean = size.trim().toUpperCase();
+      if (clean) sizes.add(clean);
+    }
+    if (
+      modalSizeList.includes("ONE SIZE") &&
+      Number(modalSizeQtyMap["ONE SIZE"]) > 0
+    ) {
+      sizes.add("ONE SIZE");
+    }
+    modalSizeList = sortSizeCodes(Array.from(sizes));
+    const updatedQtyMap: Record<string, string> = {};
+    for (const size of modalSizeList) {
+      const existingQuantity = item?.sizeBreakdown?.[size];
+      updatedQtyMap[size] =
+        modalMode === "edit" && existingQuantity !== undefined
+          ? String(existingQuantity)
+          : size === "ONE SIZE"
+            ? modalSizeQtyMap["ONE SIZE"] || "0"
+            : "0";
+    }
+    modalSizeQtyMap = updatedQtyMap;
+  }
+
   function nextUniqueMovementCode(): string {
     const year = new Date().getFullYear();
     const existing = new Set(
@@ -351,6 +409,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
     const summary = computeSizeAllocationSummary(existingItem);
     const isRestock = modalMode === "restock";
     const isEdit = modalMode === "edit";
+    const isOneSize = isOneSizeProduct();
     const isLegacyUntracked = Boolean(
       existingItem &&
         existingItem.qty > 0 &&
@@ -414,10 +473,16 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
       .join("");
 
     const matrixTitle = isRestock
-      ? "Restock Quantity by Size (XS – XXL)"
+      ? isOneSize
+        ? "Restock Quantity (ONE SIZE)"
+        : "Restock Quantity by Size (XS – XXL)"
       : isEdit
-      ? "Stock Quantity by Size (XS – XXL)"
-      : "Initial Stock by Size (XS – XXL)";
+      ? isOneSize
+        ? "Stock Quantity (ONE SIZE)"
+        : "Stock Quantity by Size (XS – XXL)"
+      : isOneSize
+        ? "Initial Stock (ONE SIZE)"
+        : "Initial Stock by Size (XS – XXL)";
 
     const badgeText = isRestock
       ? `Total Restock: +${summary.totalEntered} pcs`
@@ -460,15 +525,19 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
           ${cellsHtml}
         </div>
 
-        <div class="ms-custom-row" style="margin-top:8px;">
-          <input
-            type="text"
-            id="invAddCustomSizeInput"
-            placeholder="Add custom size (e.g., 3XL, 4XL, FREE)..."
-            maxlength="20"
-          />
-          <button type="button" id="invAddCustomSizeBtn" class="btn btn-light btn-sm">+ Add Size</button>
-        </div>
+        ${
+          isOneSize
+            ? ""
+            : `<div class="ms-custom-row" style="margin-top:8px;">
+                <input
+                  type="text"
+                  id="invAddCustomSizeInput"
+                  placeholder="Add custom size (e.g., 3XL, 4XL, FREE)..."
+                  maxlength="20"
+                />
+                <button type="button" id="invAddCustomSizeBtn" class="btn btn-light btn-sm">+ Add Size</button>
+              </div>`
+        }
 
         <div id="invSizeTotalSummary" style="margin-top:8px;font-size:0.77rem;color:var(--text-secondary);background:var(--bg-card);border:1px solid var(--border-color);border-radius:8px;padding:7px 10px;line-height:1.45;">
           ${summaryLine}
@@ -550,6 +619,10 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
   }
 
   function addCustomSizeToMatrix(raw: string): void {
+    if (isOneSizeProduct()) {
+      ctx.showToast("Hats and socks use ONE SIZE and cannot have custom sizes.", "advisory");
+      return;
+    }
     const clean = normalizeCustomSizeCode(raw);
     if (!clean) {
       ctx.showToast("Enter a custom size label (e.g., 3XL, 4XL, FREE).", "advisory");
@@ -1359,6 +1432,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
         price: "",
         threshold: "",
       };
+      updateModalSizeMode(modalDraft.category, modalDraft.name);
       return;
     }
     const parsedSizes = parseMultiValues(item.sizeInfo, /[,/|•]+/);
@@ -1375,6 +1449,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
           ? String(item.lowStockThreshold)
           : "",
     };
+    updateModalSizeMode(modalDraft.category, modalDraft.name, item);
   }
 
   function openModal(mode: ModalMode, itemId = ""): void {
@@ -1564,6 +1639,17 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
   container?.addEventListener("change", async (e) => {
     const target = e.target as HTMLInputElement | HTMLSelectElement;
 
+    if (target.id === "invModalName") {
+      modalDraft.name = target.value;
+      const activeItem =
+        modalMode === "edit" || modalMode === "restock"
+          ? ctx.state.inventory.find((i) => i.id === targetItemId)
+          : undefined;
+      updateModalSizeMode(modalDraft.category, modalDraft.name, activeItem);
+      render();
+      return;
+    }
+
     if (target.id === "invExistingSelect") {
       targetItemId = target.value;
       const found = ctx.state.inventory.find((i) => i.id === targetItemId);
@@ -1576,6 +1662,12 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
 
     if (target.id === "invModalCategory") {
       modalDraft.category = target.value;
+      const activeItem =
+        modalMode === "edit" || modalMode === "restock"
+          ? ctx.state.inventory.find((i) => i.id === targetItemId)
+          : undefined;
+      updateModalSizeMode(modalDraft.category, modalDraft.name, activeItem);
+      render();
       return;
     }
 
@@ -2255,6 +2347,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
       modalMode === "edit" || modalMode === "restock"
         ? ctx.state.inventory.find((i) => i.id === targetItemId)
         : undefined;
+    updateModalSizeMode(category, name, activeExistingItem);
     const sizeSummary = computeSizeAllocationSummary(activeExistingItem);
 
     if (!name || name.length < 2) {
@@ -2281,8 +2374,10 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
     }
 
     const qty = sizeSummary.totalEntered;
-    const derivedSizeInfo =
-      sizeSummary.activeSizeCodes.length > 0
+    const oneSizeProduct = isOneSizeProduct(category, name);
+    const derivedSizeInfo = oneSizeProduct
+      ? "ONE SIZE"
+      : sizeSummary.activeSizeCodes.length > 0
         ? sizeSummary.activeSizeCodes.join(", ")
         : activeExistingItem?.sizeInfo || "Assorted";
     const sizeSummaryLabel =

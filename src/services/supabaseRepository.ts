@@ -686,13 +686,28 @@ async function syncSystemStateToSupabaseInner(
       .filter((x): x is NonNullable<typeof x> => x !== null);
 
     if (attPayloads.length > 0) {
-      const { error: attErr } = await supabase
+      const { data: savedAttendance, error: attErr } = await supabase
         .from("staff_attendance_records")
         .upsert(attPayloads, {
           onConflict: "owner_id,staff_member_id,attendance_date",
-        });
+        })
+        .select("id,staff_member_id,attendance_date");
       if (attErr) {
         logWarn("SupabaseSync", "staff_attendance_records sync skipped/failed.", attErr);
+      } else {
+        const attendanceIdBySource = new Map(
+          (savedAttendance || []).map((row) => [
+            `${row.staff_member_id}:${row.attendance_date}`,
+            row.id,
+          ])
+        );
+        state.staffAttendance.forEach((attendance) => {
+          const staffUuid = staffCodeToUuid.get(attendance.staffMemberId);
+          const attendanceUuid = staffUuid
+            ? attendanceIdBySource.get(`${staffUuid}:${attendance.attendanceDate}`)
+            : undefined;
+          if (attendanceUuid) attendance.dbId = attendanceUuid;
+        });
       }
     }
   }
@@ -2592,7 +2607,9 @@ export async function recordStaffSalaryPaymentInSupabase(params: {
 export async function recordStaffSalaryPaymentCategoryInSupabase(params: {
   salaryRecordId: string;
   paymentCategory: "Daily Rate" | "Overtime";
-  amount: number;
+  expectedAmount: number;
+  attendanceRecordId?: string;
+  overtimeRecordId?: string;
   paymentDate?: string;
   paymentMethod?: string;
   notes?: string;
@@ -2600,20 +2617,24 @@ export async function recordStaffSalaryPaymentCategoryInSupabase(params: {
 }): Promise<
   ServiceResult<{
     paymentCode: string;
-    amountPaid: number;
+    paymentAmount: number;
+    totalAmountPaid: number;
     remainingBalance: number;
     status: string;
+    duplicate: boolean;
   }>
 > {
   if (!supabase) {
     return { success: false, error: "Supabase client is not configured." };
   }
   const { data, error } = await supabase.rpc(
-    "record_staff_salary_payment_category",
+    "record_staff_component_payment",
     {
       p_salary_record_id: params.salaryRecordId,
       p_payment_category: params.paymentCategory,
-      p_amount: params.amount,
+      p_attendance_record_id: params.attendanceRecordId || null,
+      p_overtime_record_id: params.overtimeRecordId || null,
+      p_expected_amount: params.expectedAmount,
       p_payment_date: params.paymentDate || getTodayIsoDate(),
       p_payment_method: params.paymentMethod || "Cash",
       p_notes: params.notes || "",
@@ -2629,8 +2650,10 @@ export async function recordStaffSalaryPaymentCategoryInSupabase(params: {
   }
   const res = data as unknown as {
     success: boolean;
+    duplicate?: boolean;
     paymentCode?: string;
-    amountPaid?: number;
+    paymentAmount?: number;
+    totalAmountPaid?: number;
     remainingBalance?: number;
     status?: string;
     error?: string;
@@ -2640,9 +2663,11 @@ export async function recordStaffSalaryPaymentCategoryInSupabase(params: {
         success: true,
         data: {
           paymentCode: res.paymentCode,
-          amountPaid: Number(res.amountPaid) || 0,
+          paymentAmount: Number(res.paymentAmount) || 0,
+          totalAmountPaid: Number(res.totalAmountPaid) || 0,
           remainingBalance: Number(res.remainingBalance) || 0,
           status: res.status || "Partially Paid",
+          duplicate: Boolean(res.duplicate),
         },
       }
     : {
