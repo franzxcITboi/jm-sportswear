@@ -9,6 +9,7 @@ export type PageId =
   | "pos-specs"
   | "workflow"
   | "inventory"
+  | "customer-portal"
   | "payment-proofs"
   | "sales-logbook"
   | "analytics"
@@ -149,6 +150,8 @@ export interface CustomerRecord {
   dbId?: string;
   customerCode: string;
   fullName: string;
+  age?: number | null;
+  address?: string;
   contactNumber: string;
   email?: string;
   organization?: string;

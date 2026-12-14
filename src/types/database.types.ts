@@ -47,14 +47,70 @@ export type OwnerProfileRow = {
 export type CustomerRow = {
   id: string;
   owner_id: string;
+  auth_user_id?: string | null;
   customer_code: string;
   full_name: string;
   contact_number: string;
   email: string;
   organization: string;
+  address?: string;
+  avatar_url?: string | null;
+  account_type?: "walk_in" | "registered";
   notes: string;
   created_at: string;
   updated_at: string;
+};
+
+export type CustomerOrderRequestRow = {
+  id: string;
+  owner_id: string;
+  customer_id: string;
+  customer_auth_user_id: string;
+  reference_code: string;
+  customer_name: string;
+  company_name: string;
+  contact_info: string;
+  product_description: string;
+  requested_specs: string;
+  color_options: string[];
+  design_spec_options: string[];
+  dimensions_or_sizes: string;
+  size_breakdown: Json;
+  quantity: number;
+  unit_of_measurement: "pcs" | "sets" | "dozens" | "packs" | "boxes";
+  target_delivery_date: string | null;
+  additional_instructions: string;
+  attachment_url: string | null;
+  attachment_name: string | null;
+  attachment_mime_type: string | null;
+  attachment_size_bytes: number | null;
+  status:
+    | "Submitted"
+    | "Under Review"
+    | "Quotation in Progress"
+    | "Quotation Sent"
+    | "Approved"
+    | "In Production"
+    | "Completed"
+    | "Cancelled";
+  quoted_amount: number | null;
+  owner_notes: string;
+  linked_order_id: string | null;
+  status_history: Json;
+  created_at: string;
+  updated_at: string;
+};
+
+export type CustomerNotificationRow = {
+  id: string;
+  customer_auth_user_id: string;
+  customer_id: string;
+  request_id: string | null;
+  title: string;
+  message: string;
+  severity: "info" | "success" | "warning" | "urgent";
+  is_read: boolean;
+  created_at: string;
 };
 
 export type CustomOrderRow = {
@@ -310,6 +366,7 @@ export type NotificationRow = {
   target_page:
     | "overview"
     | "customers"
+    | "customer-portal"
     | "pos-specs"
     | "workflow"
     | "inventory"
@@ -510,6 +567,31 @@ export type Database = {
           id?: string;
         };
         Update: Partial<CustomerRow>;
+        Relationships: [];
+      };
+      customer_order_requests: {
+        Row: CustomerOrderRequestRow;
+        Insert: Partial<CustomerOrderRequestRow> & {
+          owner_id: string;
+          customer_id: string;
+          customer_auth_user_id: string;
+          reference_code: string;
+          customer_name: string;
+          contact_info: string;
+          product_description: string;
+        };
+        Update: Partial<CustomerOrderRequestRow>;
+        Relationships: [];
+      };
+      customer_notifications: {
+        Row: CustomerNotificationRow;
+        Insert: Partial<CustomerNotificationRow> & {
+          customer_auth_user_id: string;
+          customer_id: string;
+          title: string;
+          message: string;
+        };
+        Update: Partial<CustomerNotificationRow>;
         Relationships: [];
       };
       custom_orders: {
@@ -885,6 +967,39 @@ export type Database = {
       };
       revoke_payment_verification_link: {
         Args: { p_link_id: string };
+        Returns: Json;
+      };
+      ensure_customer_profile: {
+        Args: Record<string, never>;
+        Returns: Json;
+      };
+      submit_customer_order_request: {
+        Args: {
+          p_customer_name: string;
+          p_company_name?: string;
+          p_contact_info?: string;
+          p_product_description?: string;
+          p_requested_specs?: string;
+          p_color_options?: string[];
+          p_design_spec_options?: string[];
+          p_dimensions_or_sizes?: string;
+          p_size_breakdown?: Json;
+          p_quantity?: number;
+          p_unit_of_measurement?: string;
+          p_target_delivery_date?: string | null;
+          p_additional_instructions?: string;
+          p_attachment_url?: string | null;
+          p_attachment_name?: string | null;
+          p_attachment_mime_type?: string | null;
+          p_attachment_size_bytes?: number | null;
+        };
+        Returns: Json;
+      };
+      cancel_customer_order_request: {
+        Args: {
+          p_request_id: string;
+          p_reason?: string;
+        };
         Returns: Json;
       };
     };

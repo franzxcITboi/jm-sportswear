@@ -17,6 +17,7 @@ import {
 } from "../components/confirmModal";
 import { STORAGE_KEY, THEME_STORAGE_KEY } from "../config/constants";
 import { isSupabaseConfigured, supabase } from "../lib/supabaseClient";
+import { initCustomerPortalAdminModule } from "../modules/customerPortalAdminModule";
 import { initWorkflowModule } from "../modules/fulfillment/fulfillmentModule";
 import { initInventoryModule } from "../modules/inventoryModule";
 import type { ModuleContext, ToastTone } from "../modules/moduleTypes";
@@ -27,6 +28,7 @@ import { initPosSpecsModule } from "../modules/posSpecsModule";
 import { initAnalyticsUtilitiesModule } from "../modules/reports/salesReportsModule";
 import { initSalesLogbookModule } from "../modules/salesLogbookModule";
 import { initStaffMonitoringModule } from "../modules/staff/staffMonitoringModule";
+import { LOCAL_PORTAL_STORAGE_KEY } from "../services/localCustomerPortalService";
 import {
   clearOwnerSession,
   getOwnerSession,
@@ -76,6 +78,7 @@ const SIDEBAR_COLLAPSE_KEY = "jm_sidebar_collapsed_v1";
 const PAGE_TITLES: Record<PageId, string> = {
   overview: "Dashboard",
   inventory: "Finished Goods",
+  "customer-portal": "Customer Portal",
   "pos-specs": "Custom Orders & POS",
   workflow: "Order Fulfillment",
   "payment-proofs": "Payment Proofs",
@@ -579,11 +582,17 @@ async function initDashboard(): Promise<void> {
     currentPage = safeReturnPage;
   }
 
-  // When Supabase Auth is configured, treat the live JWT session as authoritative
-  // (never fall back to stale localStorage sessions after expiry or sign-out).
-  const session = isSupabaseConfigured()
-    ? await hydrateOwnerSessionAsync()
-    : getOwnerSession();
+  // Support local prototype owner sessions without invoking Supabase cloud auth;
+  // preserve live Supabase JWT hydration for future cloud deployment.
+  const storedSession = getOwnerSession();
+  const isLocalPrototype = storedSession?.authMode === "local_prototype";
+  const useCloudSync = !isLocalPrototype && isSupabaseConfigured();
+
+  const session = isLocalPrototype
+    ? storedSession
+    : isSupabaseConfigured()
+      ? await hydrateOwnerSessionAsync()
+      : storedSession;
 
   if (isVerifiedActionCallback) {
     try {
@@ -604,6 +613,13 @@ async function initDashboard(): Promise<void> {
     }
   }
 
+  // Strict role isolation: customer accounts must NEVER access the Owner Dashboard
+  if (session?.role === "customer") {
+    allowIntentionalNavigation();
+    window.location.replace("./customer.html");
+    return;
+  }
+
   // Require an authenticated owner session (works directly with Email + Password
   // even when Supabase Magic Link is disabled)
   if (!isSessionAuthenticated(session) || !session) {
@@ -613,9 +629,9 @@ async function initDashboard(): Promise<void> {
   }
 
   // Enforce database-backed concurrent active user limit on dashboard entry too
-  // (prevents bypassing via direct /dashboard.html navigation or browser refresh)
+  // (skipped in local prototype mode where Supabase is not active)
   let sessionInactivityMinutes = 15;
-  if (isSupabaseConfigured()) {
+  if (useCloudSync) {
     const claim = await claimActiveSessionAsync();
     if (!claim.allowed) {
       clearCachedStoreWorkspaceOwnerId();
@@ -653,7 +669,7 @@ async function initDashboard(): Promise<void> {
     window.location.replace(dest);
   };
 
-  if (isSupabaseConfigured()) {
+  if (useCloudSync) {
     stopSessionMonitor = startActiveSessionMonitor({
       initialInactivityMinutes: sessionInactivityMinutes,
       onSessionInvalidated: (notice) => {
@@ -663,7 +679,7 @@ async function initDashboard(): Promise<void> {
   }
 
   // Enforce immediate redirect if Supabase session expires or signs out elsewhere
-  if (isSupabaseConfigured() && supabase) {
+  if (useCloudSync && supabase) {
     supabase.auth.onAuthStateChange((event) => {
       if (event === "SIGNED_OUT" && !isRedirectingToLogin) {
         stopSessionMonitor?.();
@@ -676,7 +692,10 @@ async function initDashboard(): Promise<void> {
     });
   }
 
-  activeOwnerUserId = session?.userId;
+  activeOwnerUserId = useCloudSync ? session?.userId : undefined;
+  if (!useCloudSync) {
+    hasHydratedFromRemote = true;
+  }
 
   const ownerNameText = session?.ownerName || "JM Maker Owner";
   const ownerNameEl = document.getElementById("ownerDisplayName");
@@ -749,6 +768,7 @@ async function initDashboard(): Promise<void> {
     "pos-specs": initPosSpecsModule(ctx),
     workflow: initWorkflowModule(ctx),
     inventory: initInventoryModule(ctx),
+    "customer-portal": initCustomerPortalAdminModule(ctx),
     "payment-proofs": initPaymentVerificationModule(ctx),
     "sales-logbook": initSalesLogbookModule(ctx),
     analytics: initAnalyticsUtilitiesModule(ctx),
@@ -756,8 +776,8 @@ async function initDashboard(): Promise<void> {
     notifications: initNotificationsModule(ctx),
   };
 
-  // Hydrate live PostgreSQL shared store workspace if Supabase is configured
-  if (isSupabaseConfigured() && activeOwnerUserId) {
+  // Hydrate live PostgreSQL shared store workspace only when cloud sync is active
+  if (useCloudSync && activeOwnerUserId) {
     isHydratingFromRemote = true;
     const prevSelectedId = state.selectedOrderId;
     const remote = await fetchFullSystemStateFromSupabase(activeOwnerUserId);
@@ -886,7 +906,9 @@ async function initDashboard(): Promise<void> {
     }
     isRedirectingToLogin = true;
     stopSessionMonitor?.();
-    await releaseActiveSessionAsync("logout");
+    if (useCloudSync) {
+      await releaseActiveSessionAsync("logout");
+    }
     clearCachedStoreWorkspaceOwnerId();
     allowIntentionalNavigation();
     await signOutOwnerAsync();
@@ -900,9 +922,12 @@ async function initDashboard(): Promise<void> {
     }
   });
 
-  // Cross-tab synchronization
+  // Cross-tab synchronization (shared SystemState + Local Customer Portal)
   window.addEventListener("storage", (event) => {
-    if (event.key === STORAGE_KEY) {
+    if (
+      event.key === STORAGE_KEY ||
+      event.key === LOCAL_PORTAL_STORAGE_KEY
+    ) {
       const updated = loadSystemState();
       Object.assign(state, updated);
       renderTopHeaderBadges();

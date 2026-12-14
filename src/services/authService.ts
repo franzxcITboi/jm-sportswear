@@ -11,6 +11,7 @@ import {
   supabase,
 } from "../lib/supabaseClient";
 import type {
+  CustomerRegistrationValues,
   LoginFormValues,
   OtpChannel,
   OwnerAccount,
@@ -34,7 +35,28 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const REMEMBER_EMAIL_KEY = "jm_owner_remembered_email";
 const SESSION_STORAGE_KEY = "jm_owner_session";
 const OWNER_ACCOUNTS_KEY = "jm_owner_registered_accounts";
+const CUSTOMER_ACCOUNTS_KEY = "jm_customer_registered_accounts";
 const LEGACY_DEFAULT_PASSWORD_OVERRIDE_KEY = "jm_owner_default_pw_override";
+
+interface LocalCustomerAccount {
+  fullName: string;
+  companyName: string;
+  email: string;
+  mobileNumber: string;
+  password: string;
+  customerCode: string;
+  createdAt: string;
+}
+
+function getRegisteredCustomerAccounts(): LocalCustomerAccount[] {
+  try {
+    const raw = localStorage.getItem(CUSTOMER_ACCOUNTS_KEY);
+    if (!raw) return [];
+    return JSON.parse(raw) as LocalCustomerAccount[];
+  } catch {
+    return [];
+  }
+}
 
 export function getRegisteredOwnerAccounts(): OwnerAccount[] {
   try {
@@ -132,6 +154,95 @@ export function validateOwnerRegistration(
     isValid: Object.keys(errors).length === 0,
     errors,
   };
+}
+
+export function validateCustomerRegistration(
+  data: CustomerRegistrationValues
+): ValidationResult {
+  const errors: ValidationResult["errors"] = {};
+  const normalizedEmail = data.email.trim().toLowerCase();
+
+  if (!data.fullName.trim()) {
+    errors.fullName = "Please enter your full name.";
+  } else if (data.fullName.trim().length < 2) {
+    errors.fullName = "Full name must be at least 2 characters.";
+  }
+
+  if (!normalizedEmail) {
+    errors.email = "Please enter your Gmail address.";
+  } else if (!EMAIL_PATTERN.test(normalizedEmail)) {
+    errors.email = "Please enter a valid email address (e.g., name@gmail.com).";
+  } else if (!isSupabaseConfigured()) {
+    const existingCust = getRegisteredCustomerAccounts().some(
+      (acc) => acc.email.toLowerCase() === normalizedEmail
+    );
+    const existingOwner = getRegisteredOwnerAccounts().some(
+      (acc) => acc.email.toLowerCase() === normalizedEmail
+    );
+    if (existingCust || existingOwner) {
+      errors.email = "This email address is already registered.";
+    }
+  }
+
+  const mobileCheck = validatePhMobileNumber(data.mobileNumber || "", true);
+  if (!mobileCheck.valid) {
+    errors.mobileNumber = mobileCheck.error;
+  }
+
+  if (!data.password) {
+    errors.password = "Please create a password.";
+  } else if (data.password.length < 8) {
+    errors.password = "Password must be at least 8 characters long.";
+  }
+
+  if (!data.confirmPassword) {
+    errors.confirmPassword = "Please confirm your password.";
+  } else if (data.password !== data.confirmPassword) {
+    errors.confirmPassword = "Passwords do not match.";
+  }
+
+  return {
+    isValid: Object.keys(errors).length === 0,
+    errors,
+  };
+}
+
+function registerLocalCustomerAccount(
+  data: CustomerRegistrationValues
+): OwnerSession {
+  if (!isDevelopmentBuild()) {
+    throw new Error("Local customer registration is only available during development.");
+  }
+  const accounts = getRegisteredCustomerAccounts();
+  const normalizedEmail = data.email.trim().toLowerCase();
+  const phoneCheck = validatePhMobileNumber(data.mobileNumber || "", false);
+  const normalizedMobile = phoneCheck.valid ? phoneCheck.normalized : "";
+  const customerCode = `CUST-${String(accounts.length + 1).padStart(4, "0")}`;
+
+  const created: LocalCustomerAccount = {
+    fullName: data.fullName.trim(),
+    companyName: (data.companyName || "").trim(),
+    email: normalizedEmail,
+    mobileNumber: normalizedMobile,
+    password: data.password,
+    customerCode,
+    createdAt: new Date().toISOString(),
+  };
+
+  accounts.push(created);
+  localStorage.setItem(CUSTOMER_ACCOUNTS_KEY, JSON.stringify(accounts));
+
+  const session: OwnerSession = {
+    email: created.email,
+    mobileNumber: created.mobileNumber,
+    ownerName: created.fullName,
+    companyName: created.companyName,
+    customerCode: created.customerCode,
+    loggedInAt: formatLoginTimeNow(),
+    role: "customer",
+  };
+  saveOwnerSession(session);
+  return session;
 }
 
 export function registerOwnerAccount(
@@ -273,9 +384,27 @@ export function verifyOwnerCredentials(data: LoginFormValues): {
     return { authenticated: true, session };
   }
 
+  const customerMatch = getRegisteredCustomerAccounts().find(
+    (acc) =>
+      acc.email.toLowerCase() === normalizedEmail &&
+      acc.password === data.password
+  );
+  if (customerMatch) {
+    const session: OwnerSession = {
+      email: customerMatch.email,
+      mobileNumber: customerMatch.mobileNumber,
+      ownerName: customerMatch.fullName,
+      companyName: customerMatch.companyName,
+      customerCode: customerMatch.customerCode,
+      loggedInAt: formatLoginTimeNow(),
+      role: "customer",
+    };
+    return { authenticated: true, session };
+  }
+
   return {
     authenticated: false,
-    error: "Incorrect owner email or password. Only authorized owners may sign in.",
+    error: "Incorrect email or password. Please check your credentials and try again.",
   };
 }
 
@@ -294,7 +423,7 @@ export function getRememberedEmail(): string {
 export function saveOwnerSession(session: OwnerSession): void {
   const normalized: OwnerSession = {
     ...session,
-    role: "owner_manager",
+    role: session.role === "customer" ? "customer" : "owner_manager",
   };
   const serialized = JSON.stringify(normalized);
   sessionStorage.setItem(SESSION_STORAGE_KEY, serialized);
@@ -307,19 +436,26 @@ export function getOwnerSession(): OwnerSession | null {
     if (!developmentBuild) {
       localStorage.removeItem(LEGACY_DEFAULT_PASSWORD_OVERRIDE_KEY);
     }
-    if (!isSupabaseConfigured() && !developmentBuild) {
-      clearOwnerSession();
-      return null;
-    }
     const raw =
       sessionStorage.getItem(SESSION_STORAGE_KEY) ||
       localStorage.getItem(SESSION_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as OwnerSession;
     if (!parsed || !parsed.email) return null;
-    return { ...parsed, role: "owner_manager" };
+    if (
+      parsed.authMode !== "local_prototype" &&
+      !isSupabaseConfigured() &&
+      !developmentBuild
+    ) {
+      clearOwnerSession();
+      return null;
+    }
+    return {
+      ...parsed,
+      role: parsed.role === "customer" ? "customer" : "owner_manager",
+    };
   } catch (err) {
-    logWarn("AuthService", "Failed to read or clear the Owner/Manager session.", err);
+    logWarn("AuthService", "Failed to read or clear the account session.", err);
     return null;
   }
 }
@@ -329,11 +465,22 @@ export function clearOwnerSession(): void {
   localStorage.removeItem(SESSION_STORAGE_KEY);
 }
 
-/** Returns true if the active session belongs to the authorized Owner. */
+/** Returns true if the active session belongs strictly to a registered Customer account. */
+export function isCustomerSession(session: OwnerSession | null): boolean {
+  return Boolean(session && session.email && session.role === "customer");
+}
+
+/** Returns true if any authenticated account (Owner or Customer) is signed in. */
+export function isAnyAccountAuthenticated(session: OwnerSession | null): boolean {
+  return Boolean(session && session.email);
+}
+
+/** Returns true if the active session belongs to the authorized Owner (never true for Customers). */
 export function isOwnerManager(session: OwnerSession | null): boolean {
   return Boolean(
     session &&
       session.email &&
+      session.role !== "customer" &&
       (session.role === "owner_manager" || session.role === "owner" || !session.role)
   );
 }
@@ -367,6 +514,141 @@ function formatLoginTimeNow(): string {
   });
 }
 
+async function resolveSupabaseUserSession(
+  user: {
+    id: string;
+    email?: string;
+    user_metadata?: Record<string, unknown>;
+  },
+  fallbackEmail = ""
+): Promise<OwnerSession> {
+  const email = (user.email || fallbackEmail || "").trim().toLowerCase();
+  if (!supabase) {
+    return {
+      userId: user.id,
+      email,
+      ownerName: "JM Maker User",
+      loggedInAt: formatLoginTimeNow(),
+      role: "owner_manager",
+    };
+  }
+
+  // 1. Check owner_profiles first (authoritative Owner/Admin role source)
+  const { data: ownerProfile } = await supabase
+    .from("owner_profiles")
+    .select("*")
+    .eq("id", user.id)
+    .maybeSingle();
+
+  if (ownerProfile) {
+    const saved2fa = getOwner2FASettings();
+    const ownerName =
+      ownerProfile.owner_name ||
+      (user.user_metadata?.owner_name as string | undefined) ||
+      "JM Maker Owner/Manager";
+    const mobileNumber =
+      ownerProfile.mobile_number ||
+      (user.user_metadata?.mobile_number as string | undefined) ||
+      saved2fa.mobileNumber ||
+      "";
+    const preferred2faMethod: OtpChannel =
+      ownerProfile.preferred_2fa_method === "mobile" ||
+      user.user_metadata?.preferred_2fa_method === "mobile"
+        ? "mobile"
+        : saved2fa.preferredMethod || "gmail";
+
+    saveOwner2FASettings({
+      gmailAddress: email || saved2fa.gmailAddress,
+      mobileNumber,
+      preferredMethod: preferred2faMethod,
+    });
+
+    return {
+      userId: user.id,
+      email,
+      mobileNumber,
+      preferred2faMethod,
+      ownerName,
+      loggedInAt: formatLoginTimeNow(),
+      role: "owner_manager",
+    };
+  }
+
+  // 2. Otherwise resolve as a Customer Portal account if metadata or customers table matches
+  const isCustomerMeta =
+    String(user.user_metadata?.role || "").toLowerCase() === "customer";
+  const { data: existingCust } = await supabase
+    .from("customers")
+    .select("id, customer_code, full_name, organization, contact_number, email, address, avatar_url")
+    .eq("auth_user_id", user.id)
+    .maybeSingle();
+
+  if (isCustomerMeta || existingCust) {
+    let custRecord = existingCust;
+    if (!custRecord) {
+      const { data: rpcData } = await supabase.rpc("ensure_customer_profile");
+      const rpcCust = (rpcData as { success?: boolean; customer?: Record<string, string> } | null)
+        ?.customer;
+      if (rpcCust) {
+        custRecord = {
+          id: rpcCust.id || "",
+          customer_code: rpcCust.customerCode || "",
+          full_name: rpcCust.fullName || "",
+          organization: rpcCust.companyName || "",
+          contact_number: rpcCust.contactNumber || "",
+          email: rpcCust.email || email,
+          address: rpcCust.address || "",
+          avatar_url: rpcCust.avatarUrl || "",
+        };
+      }
+    }
+
+    const fullName =
+      custRecord?.full_name ||
+      (user.user_metadata?.full_name as string | undefined) ||
+      (user.user_metadata?.customer_name as string | undefined) ||
+      email.split("@")[0] ||
+      "JM Customer";
+
+    return {
+      userId: user.id,
+      email: custRecord?.email || email,
+      mobileNumber:
+        custRecord?.contact_number ||
+        (user.user_metadata?.mobile_number as string | undefined) ||
+        "",
+      ownerName: fullName,
+      companyName:
+        custRecord?.organization ||
+        (user.user_metadata?.company_name as string | undefined) ||
+        "",
+      customerId: custRecord?.id || undefined,
+      customerCode: custRecord?.customer_code || undefined,
+      address: custRecord?.address || "",
+      avatarUrl: custRecord?.avatar_url || "",
+      loggedInAt: formatLoginTimeNow(),
+      role: "customer",
+    };
+  }
+
+  // 3. Fallback for legacy owner user without owner_profiles row
+  const saved2fa = getOwner2FASettings();
+  return {
+    userId: user.id,
+    email,
+    mobileNumber:
+      (user.user_metadata?.mobile_number as string | undefined) ||
+      saved2fa.mobileNumber ||
+      "",
+    preferred2faMethod: saved2fa.preferredMethod || "gmail",
+    ownerName:
+      (user.user_metadata?.owner_name as string | undefined) ||
+      "JM Maker Owner/Manager",
+    loggedInAt: formatLoginTimeNow(),
+    role: "owner_manager",
+  };
+}
+
 export async function signInOwnerAsync(data: LoginFormValues): Promise<{
   authenticated: boolean;
   session?: OwnerSession;
@@ -378,7 +660,7 @@ export async function signInOwnerAsync(data: LoginFormValues): Promise<{
       : {
           authenticated: false,
           error:
-            "Supabase is not configured. Owner sign-in is unavailable in this deployment.",
+            "Supabase is not configured. Account sign-in is unavailable in this deployment.",
         };
   }
 
@@ -392,10 +674,10 @@ export async function signInOwnerAsync(data: LoginFormValues): Promise<{
     const rawMsg = error?.message || "";
     let friendly = rawMsg || "Incorrect email or password. Please try again.";
     if (/invalid\s+login\s+credentials/i.test(rawMsg)) {
-      friendly = "Incorrect owner email or password. Please try again.";
+      friendly = "Incorrect email or password. Please try again.";
     } else if (/email\s+not\s+confirmed/i.test(rawMsg)) {
       friendly =
-        "Your email is not confirmed yet. Check your Gmail inbox (or spam folder) for the confirmation email, or disable 'Confirm email' in Supabase Auth settings.";
+        "Your email is not confirmed yet. Check your Gmail inbox (or spam folder) for the confirmation email, or contact support.";
     }
     return {
       authenticated: false,
@@ -403,46 +685,83 @@ export async function signInOwnerAsync(data: LoginFormValues): Promise<{
     };
   }
 
-  const { data: profile } = await supabase
-    .from("owner_profiles")
-    .select("*")
-    .eq("id", authData.user.id)
-    .maybeSingle();
+  const session = await resolveSupabaseUserSession(
+    authData.user,
+    normalizedEmail
+  );
+  return { authenticated: true, session };
+}
 
-  const saved2fa = getOwner2FASettings();
-  const ownerName =
-    profile?.owner_name ||
-    (authData.user.user_metadata?.owner_name as string | undefined) ||
-    "JM Maker Owner/Manager";
+export async function registerCustomerAsync(
+  data: CustomerRegistrationValues
+): Promise<{
+  success: boolean;
+  session?: OwnerSession;
+  needsEmailConfirmation?: boolean;
+  message?: string;
+  error?: string;
+}> {
+  if (!isSupabaseConfigured() || !supabase) {
+    if (!isDevelopmentBuild()) {
+      return {
+        success: false,
+        error:
+          "Supabase is not configured. Customer registration is unavailable in this deployment.",
+      };
+    }
+    return { success: true, session: registerLocalCustomerAccount(data) };
+  }
 
-  const mobileNumber =
-    profile?.mobile_number ||
-    (authData.user.user_metadata?.mobile_number as string | undefined) ||
-    saved2fa.mobileNumber ||
-    "";
+  const normalizedEmail = data.email.trim().toLowerCase();
+  const fullName = data.fullName.trim();
+  const companyName = (data.companyName || "").trim();
+  const phoneCheck = validatePhMobileNumber(data.mobileNumber || "", false);
+  const mobileNumber = phoneCheck.valid ? phoneCheck.normalized : "";
 
-  const preferred2faMethod: OtpChannel =
-    profile?.preferred_2fa_method === "mobile" ||
-    authData.user.user_metadata?.preferred_2fa_method === "mobile"
-      ? "mobile"
-      : saved2fa.preferredMethod || "gmail";
-
-  saveOwner2FASettings({
-    gmailAddress: authData.user.email || normalizedEmail,
-    mobileNumber,
-    preferredMethod: preferred2faMethod,
+  const { data: authData, error } = await supabase.auth.signUp({
+    email: normalizedEmail,
+    password: data.password,
+    options: {
+      emailRedirectTo: getAuthRedirectUrl("owner_register"),
+      data: {
+        full_name: fullName,
+        customer_name: fullName,
+        company_name: companyName,
+        mobile_number: mobileNumber,
+        role: "customer",
+      },
+    },
   });
 
-  const session: OwnerSession = {
-    userId: authData.user.id,
-    email: authData.user.email || normalizedEmail,
-    mobileNumber,
-    preferred2faMethod,
-    ownerName,
-    loggedInAt: formatLoginTimeNow(),
-    role: "owner_manager",
-  };
-  return { authenticated: true, session };
+  if (error || !authData.user) {
+    const rawMsg = error?.message || "";
+    const friendly = /already\s+registered/i.test(rawMsg)
+      ? "This email address is already registered. Please sign in instead."
+      : rawMsg || "Unable to create customer account right now.";
+    return {
+      success: false,
+      error: friendly,
+    };
+  }
+
+  // If Supabase Confirm Email is enabled, authData.session is null until confirmed
+  if (!authData.session) {
+    return {
+      success: true,
+      needsEmailConfirmation: true,
+      message:
+        "Customer account created! Please check your Gmail inbox (or spam folder) and click the confirmation link to activate your account, then sign in.",
+    };
+  }
+
+  // Ensure the customer row & welcome notification exist immediately
+  await supabase.rpc("ensure_customer_profile");
+  const session = await resolveSupabaseUserSession(
+    authData.user,
+    normalizedEmail
+  );
+  saveOwnerSession(session);
+  return { success: true, session };
 }
 
 export async function registerOwnerAsync(
@@ -595,42 +914,7 @@ export async function hydrateOwnerSessionAsync(): Promise<OwnerSession | null> {
     return null;
   }
 
-  const user = data.session.user;
-  const { data: profile } = await supabase
-    .from("owner_profiles")
-    .select("*")
-    .eq("id", user.id)
-    .maybeSingle();
-
-  const saved2fa = getOwner2FASettings();
-  const mobileNumber =
-    profile?.mobile_number ||
-    (user.user_metadata?.mobile_number as string | undefined) ||
-    saved2fa.mobileNumber ||
-    "";
-  const preferred2faMethod: OtpChannel =
-    profile?.preferred_2fa_method === "mobile"
-      ? "mobile"
-      : saved2fa.preferredMethod || "gmail";
-
-  saveOwner2FASettings({
-    gmailAddress: user.email || saved2fa.gmailAddress,
-    mobileNumber,
-    preferredMethod: preferred2faMethod,
-  });
-
-  const session: OwnerSession = {
-    userId: user.id,
-    email: user.email || "",
-    mobileNumber,
-    preferred2faMethod,
-    ownerName:
-      profile?.owner_name ||
-      (user.user_metadata?.owner_name as string | undefined) ||
-      "JM Maker Owner/Manager",
-    loggedInAt: formatLoginTimeNow(),
-    role: "owner_manager",
-  };
+  const session = await resolveSupabaseUserSession(data.session.user);
   saveOwnerSession(session);
   return session;
 }
@@ -682,7 +966,12 @@ export async function verifyOwnerPasswordAsync(
 }
 
 export async function signOutOwnerAsync(): Promise<void> {
-  if (isSupabaseConfigured() && supabase) {
+  const current = getOwnerSession();
+  if (
+    current?.authMode !== "local_prototype" &&
+    isSupabaseConfigured() &&
+    supabase
+  ) {
     await supabase.auth.signOut();
   }
   clearOwnerSession();

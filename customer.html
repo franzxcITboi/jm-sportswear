@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Customer Account | JM Maker Sportswear</title>
+    <link rel="icon" type="image/png" href="./images/logo.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Oswald:wght@500;600;700&family=Teko:wght@600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./src/styles/dashboard/tokens.css" />
+    <link rel="stylesheet" href="./src/styles/customer.css" />
+  </head>
+  <body>
+    <div id="customerAppShell" class="cp-shell">
+      <!-- TOP HEADER BAR (Left Brand | Centered CUSTOMER ACCOUNT | Right Alerts + Circular Customer Profile) -->
+      <header class="cp-topbar">
+        <div class="cp-topbar-left">
+          <button type="button" class="cp-brand cp-brand-btn" id="cpBrandHomeBtn">
+            <img
+              src="./images/logo.png"
+              alt="JM Maker Sportswear Logo"
+              class="cp-brand-logo"
+            />
+            <div class="cp-brand-text">
+              <span class="cp-brand-name">JM MAKER</span>
+              <span class="cp-brand-sub">SPORTSWEAR</span>
+            </div>
+          </button>
+        </div>
+
+        <div class="cp-topbar-center">
+          <h1 class="cp-page-heading">CUSTOMER ACCOUNT</h1>
+        </div>
+
+        <div class="cp-topbar-right">
+          <!-- Notifications Bell -->
+          <div class="cp-notif-wrap" id="cpNotifWrap">
+            <button
+              type="button"
+              id="cpNotifBtn"
+              class="cp-icon-btn"
+              aria-label="Notifications"
+              aria-expanded="false"
+            >
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+                <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+              </svg>
+              <span id="cpNotifBadge" class="cp-notif-badge" hidden>0</span>
+            </button>
+
+            <div id="cpNotifDropdown" class="cp-dropdown cp-notif-dropdown" hidden>
+              <div class="cp-dropdown-head">
+                <strong>Notifications</strong>
+                <button type="button" id="cpMarkAllReadBtn" class="cp-link-btn">
+                  Mark all read
+                </button>
+              </div>
+              <div id="cpNotifList" class="cp-notif-list">
+                <p class="cp-empty-inline">No notifications yet.</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Circular Customer Profile Button (Diagram Top-Right Circle) -->
+          <div class="cp-profile-wrap" id="cpProfileWrap">
+            <button
+              type="button"
+              id="cpProfileBtn"
+              class="cp-profile-circle-btn"
+              aria-label="Customer Profile"
+              aria-expanded="false"
+              title="Customer Profile"
+            >
+              <img
+                id="cpProfileAvatarImg"
+                class="cp-profile-avatar-img"
+                alt="Customer profile photo"
+                hidden
+              />
+              <span id="cpProfileInitials" class="cp-profile-initials">CP</span>
+            </button>
+
+            <div id="cpProfileDropdown" class="cp-dropdown cp-profile-dropdown" hidden>
+              <div class="cp-profile-dropdown-head">
+                <strong id="cpDropdownName">Customer</strong>
+                <span id="cpDropdownPhone" class="cp-muted-sm"></span>
+                <span id="cpDropdownCode" class="cp-code-pill"></span>
+              </div>
+              <div class="cp-dropdown-actions">
+                <button type="button" id="cpGoAccountBtn" class="cp-dropdown-item">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="8" r="4"></circle>
+                    <path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"></path>
+                  </svg>
+                  <span>My Account</span>
+                </button>
+                <button type="button" id="cpToggleThemeBtn" class="cp-dropdown-item">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+                  </svg>
+                  <span id="cpThemeLabel">Dark Mode</span>
+                </button>
+                <hr class="cp-dropdown-divider" />
+                <button type="button" id="cpSignOutBtn" class="cp-dropdown-item cp-dropdown-item-danger">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+                    <polyline points="16 17 21 12 16 7"></polyline>
+                    <line x1="21" y1="12" x2="9" y2="12"></line>
+                  </svg>
+                  <span>Sign Out</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <!-- TOAST NOTIFICATION -->
+      <div id="cpToast" class="cp-toast" role="status" aria-live="polite" hidden></div>
+
+      <!-- MAIN WORKSPACE (Sticky Left 7-Section Rail -> Focused Content Panels) -->
+      <div id="cpWorkspace" class="cp-workspace">
+        <!-- LEFT NAVIGATION RAIL (7 Customer Portal Sections — Finished Goods Removed) -->
+        <aside class="cp-left-rail" aria-label="Customer Account Navigation">
+          <nav class="cp-rail-nav">
+            <!-- 1. Dashboard -->
+            <div class="cp-rail-slot">
+              <button type="button" class="cp-rail-btn is-active" data-cp-section="dashboard">
+                <span class="cp-rail-btn-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M8.5 3.5L5 5.2 2.5 9.2l3 2 1.8-2.2V20.5h9.4V9l1.8 2.2 3-2L19 5.2l-3.5-1.7a3.6 3.6 0 0 1-7 0z"></path>
+                    <path d="M9.6 10.5h4.8"></path>
+                    <path d="M12 10.5v5.5"></path>
+                  </svg>
+                </span>
+                <span class="cp-rail-btn-body">
+                  <span class="cp-rail-btn-title">Dashboard</span>
+                  <span class="cp-rail-btn-sub">Overview &amp; Alerts</span>
+                </span>
+              </button>
+            </div>
+
+            <!-- 2. Product Catalog -->
+            <div class="cp-rail-slot">
+              <button type="button" class="cp-rail-btn" data-cp-section="catalog">
+                <span class="cp-rail-btn-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M8.8 3.2L5.5 4.7 3.2 8.2l2.6 1.7 1.4-1.7v7.3h9.6V8.2l1.4 1.7 2.6-1.7-2.3-3.5-3.3-1.5a3.3 3.3 0 0 1-6.4 0z"></path>
+                    <path d="M5.5 18.2h13"></path>
+                    <path d="M7 21h10"></path>
+                  </svg>
+                </span>
+                <span class="cp-rail-btn-body">
+                  <span class="cp-rail-btn-title">Product Catalog</span>
+                  <span class="cp-rail-btn-sub" id="cpNavCatalogCount">Browse Apparel</span>
+                </span>
+              </button>
+              <span class="cp-rail-connector" aria-hidden="true">
+                <svg viewBox="0 0 38 28" width="32" height="24" fill="none">
+                  <path d="M2 8 H16 Q22 8 22 14 V17 Q22 22 28 22 H34" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                  <polyline points="30 18 35 22 30 26" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </span>
+            </div>
+
+            <!-- 3. Custom Order Form -->
+            <div class="cp-rail-slot">
+              <button type="button" class="cp-rail-btn" data-cp-section="custom-order">
+                <span class="cp-rail-btn-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M9 3l-3 1.4-2 3.2 2.3 1.5 1.3-1.4v7.3h8.8V7.7l1.3 1.4 2.3-1.5-2-3.2L15 3a3 3 0 0 1-6 0z"></path>
+                    <path d="M7.8 16.5h8.4l1 4.5h-3.6l-1.6-2.4-1.6 2.4H6.8l1-4.5z"></path>
+                  </svg>
+                </span>
+                <span class="cp-rail-btn-body">
+                  <span class="cp-rail-btn-title">Custom Order Form</span>
+                  <span class="cp-rail-btn-sub">New Request</span>
+                </span>
+              </button>
+              <span class="cp-rail-connector" aria-hidden="true">
+                <svg viewBox="0 0 38 28" width="32" height="24" fill="none">
+                  <path d="M2 8 H16 Q22 8 22 14 V17 Q22 22 28 22 H34" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+                  <polyline points="30 18 35 22 30 26" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </span>
+            </div>
+
+            <!-- 4. My Orders -->
+            <div class="cp-rail-slot">
+              <button type="button" class="cp-rail-btn" data-cp-section="orders">
+                <span class="cp-rail-btn-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M9 11l3 3L22 4"></path>
+                    <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
+                  </svg>
+                </span>
+                <span class="cp-rail-btn-body">
+                  <span class="cp-rail-btn-title">My Orders</span>
+                  <span class="cp-rail-btn-sub" id="cpNavOrdersCount">0 orders</span>
+                </span>
+              </button>
+            </div>
+
+            <!-- 5. Transaction Monitoring -->
+            <div class="cp-rail-slot">
+              <button type="button" class="cp-rail-btn" data-cp-section="transactions">
+                <span class="cp-rail-btn-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="12" cy="12" r="9"></circle>
+                    <path d="M9.5 16.5V7.8h3.1a2.35 2.35 0 0 1 0 4.7H9.5"></path>
+                    <line x1="8" y1="9.6" x2="15.6" y2="9.6"></line>
+                    <line x1="8" y1="11.4" x2="15.6" y2="11.4"></line>
+                  </svg>
+                </span>
+                <span class="cp-rail-btn-body">
+                  <span class="cp-rail-btn-title">Transaction Monitoring</span>
+                  <span class="cp-rail-btn-sub">Payments &amp; Delivery</span>
+                </span>
+              </button>
+            </div>
+
+            <!-- 6. Documents -->
+            <div class="cp-rail-slot">
+              <button type="button" class="cp-rail-btn" data-cp-section="documents">
+                <span class="cp-rail-btn-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                    <polyline points="14 2 14 8 20 8"></polyline>
+                    <line x1="16" y1="13" x2="8" y2="13"></line>
+                    <line x1="16" y1="17" x2="8" y2="17"></line>
+                  </svg>
+                </span>
+                <span class="cp-rail-btn-body">
+                  <span class="cp-rail-btn-title">Documents</span>
+                  <span class="cp-rail-btn-sub" id="cpNavDocsCount">0 documents</span>
+                </span>
+              </button>
+            </div>
+
+            <!-- 7. My Account -->
+            <div class="cp-rail-slot">
+              <button type="button" class="cp-rail-btn" data-cp-section="account">
+                <span class="cp-rail-btn-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="12" cy="8" r="4"></circle>
+                    <path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"></path>
+                  </svg>
+                </span>
+                <span class="cp-rail-btn-body">
+                  <span class="cp-rail-btn-title">My Account</span>
+                  <span class="cp-rail-btn-sub">Profile Settings</span>
+                </span>
+              </button>
+            </div>
+          </nav>
+
+          <div class="cp-rail-account-card" id="cpRailAccountCard"></div>
+        </aside>
+
+        <!-- MAIN WORKSPACE VIEW CONTAINER -->
+        <main class="cp-main-column">
+          <div id="cpViewDashboard" class="cp-section-view" data-cp-view="dashboard"></div>
+          <div id="cpViewCatalog" class="cp-section-view" data-cp-view="catalog" hidden></div>
+          <div id="cpViewCustomOrder" class="cp-section-view" data-cp-view="custom-order" hidden></div>
+          <div id="cpViewOrders" class="cp-section-view" data-cp-view="orders" hidden></div>
+          <div id="cpViewTransactions" class="cp-section-view" data-cp-view="transactions" hidden></div>
+          <div id="cpViewDocuments" class="cp-section-view" data-cp-view="documents" hidden></div>
+          <div id="cpViewAccount" class="cp-section-view" data-cp-view="account" hidden></div>
+        </main>
+      </div>
+    </div>
+
+    <!-- GENERIC DETAIL MODAL (Product Details, Order 10-Stage Tracker, Document Preview) -->
+    <div
+      id="cpDetailModal"
+      class="cp-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="cpDetailModalTitle"
+      hidden
+    >
+      <div class="cp-modal-card cp-modal-lg">
+        <div class="cp-modal-header">
+          <div>
+            <h3 id="cpDetailModalTitle">Details</h3>
+            <p id="cpDetailModalSub" class="cp-muted-sm"></p>
+          </div>
+          <button
+            type="button"
+            id="cpCloseDetailModalBtn"
+            class="cp-modal-close"
+            aria-label="Close modal"
+          >
+            &times;
+          </button>
+        </div>
+        <div id="cpDetailModalBody" class="cp-modal-body"></div>
+      </div>
+    </div>
+
+    <!-- IMAGE LIGHTBOX MODAL -->
+    <div
+      id="cpLightboxModal"
+      class="cp-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Image Preview"
+      hidden
+    >
+      <div class="cp-lightbox-card">
+        <button
+          type="button"
+          id="cpCloseLightboxBtn"
+          class="cp-lightbox-close"
+          aria-label="Close image preview"
+        >
+          &times;
+        </button>
+        <img id="cpLightboxImg" class="cp-lightbox-img" alt="Preview" />
+        <p id="cpLightboxCaption" class="cp-lightbox-caption"></p>
+      </div>
+    </div>
+
+    <script type="module" src="./src/pages/customerController.ts"></script>
+  </body>
+</html>

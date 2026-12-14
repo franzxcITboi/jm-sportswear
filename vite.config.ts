@@ -10,6 +10,7 @@ export default {
       input: {
         main: resolve(process.cwd(), "index.html"),
         dashboard: resolve(process.cwd(), "dashboard.html"),
+        customer: resolve(process.cwd(), "customer.html"),
         buyer: resolve(process.cwd(), "buyer.html"),
       },
       output: {

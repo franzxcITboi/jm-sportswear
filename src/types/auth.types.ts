@@ -33,6 +33,15 @@ export interface OwnerRegistrationValues {
   confirmPassword: string;
 }
 
+export interface CustomerRegistrationValues {
+  fullName: string;
+  companyName: string;
+  email: string;
+  mobileNumber: string;
+  password: string;
+  confirmPassword: string;
+}
+
 export interface PasswordResetValues {
   email: string;
   newPassword: string;
@@ -43,6 +52,8 @@ export interface ValidationResult {
   isValid: boolean;
   errors: {
     ownerName?: string;
+    fullName?: string;
+    companyName?: string;
     email?: string;
     mobileNumber?: string;
     password?: string;
@@ -60,12 +71,21 @@ export interface OwnerAccount {
   createdAt: string;
 }
 
+export type AccountRole = "owner_manager" | "owner" | "customer";
+
 export interface OwnerSession {
   userId?: string;
   email: string;
   mobileNumber?: string;
   preferred2faMethod?: OtpChannel;
   ownerName: string;
+  companyName?: string;
+  customerId?: string;
+  customerCode?: string;
+  age?: number | null;
+  address?: string;
+  avatarUrl?: string;
   loggedInAt: string;
-  role?: "owner_manager" | "owner";
+  role?: AccountRole;
+  authMode?: "local_prototype" | "supabase";
 }

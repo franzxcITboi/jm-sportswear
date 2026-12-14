@@ -14,6 +14,7 @@ const ALLOWED_INTERNAL_PATHS = new Set<string>([
   "/",
   "/index.html",
   "/dashboard.html",
+  "/customer.html",
 ]);
 
 const ALLOWED_DASHBOARD_PAGES = new Set<PageId>([
@@ -21,6 +22,7 @@ const ALLOWED_DASHBOARD_PAGES = new Set<PageId>([
   "pos-specs",
   "workflow",
   "inventory",
+  "customer-portal",
   "payment-proofs",
   "sales-logbook",
   "analytics",
