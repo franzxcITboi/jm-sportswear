@@ -10,6 +10,7 @@
 //   - Supports partial payments until verified payments equal total order due
 // ============================================================================
 
+import { isSupabaseConfigured } from "../lib/supabaseClient";
 import { getOwnerSession } from "../services/authService";
 import { paymentAdapter } from "../services/paymentAdapter";
 import { isPaymentLinkExpired } from "../services/paymentValidation";
@@ -17,6 +18,10 @@ import {
   isPrivateProofStorageReference,
   resolveStoredImageUrl,
 } from "../services/storageService";
+import {
+  flushSupabaseStateSync,
+  scheduleSupabaseStateSync,
+} from "../services/supabaseRepository";
 import { saveSystemState } from "../store/systemStore";
 import type {
   CustomOrder,
@@ -255,6 +260,10 @@ export function initPaymentVerificationModule(ctx: ModuleContext): {
   function render(): void {
     if (syncAutoLinksForActiveOrders()) {
       saveSystemState(ctx.state);
+      const ownerId = getOwnerSession()?.userId;
+      if (isSupabaseConfigured() && ownerId) {
+        scheduleSupabaseStateSync(ownerId, ctx.state);
+      }
     }
 
     const orders = ctx.state.orders || [];
@@ -874,6 +883,10 @@ export function initPaymentVerificationModule(ctx: ModuleContext): {
       }
       highlightedLinkToken = res.link.token;
       ctx.refreshAll();
+      const genOwnerId = getOwnerSession()?.userId;
+      if (isSupabaseConfigured() && genOwnerId) {
+        await flushSupabaseStateSync(genOwnerId, ctx.state);
+      }
       ctx.showToast(
         res.reused
           ? `Active payment link ready for Order #${order.id} (${formatPeso(
@@ -899,6 +912,10 @@ export function initPaymentVerificationModule(ctx: ModuleContext): {
     const copyBtn = target.closest("[data-copy-link-token]") as HTMLElement | null;
     if (copyBtn) {
       const token = copyBtn.getAttribute("data-copy-link-token") || "";
+      const copyOwnerId = getOwnerSession()?.userId;
+      if (isSupabaseConfigured() && copyOwnerId) {
+        await flushSupabaseStateSync(copyOwnerId, ctx.state);
+      }
       const url = paymentAdapter.buildVerificationUrl(token);
       const ok = await copyToClipboard(url);
       ctx.showToast(ok ? "Payment link copied to clipboard." : "Could not copy.");
@@ -963,6 +980,10 @@ export function initPaymentVerificationModule(ctx: ModuleContext): {
       }
       highlightedLinkToken = res.link.token;
       ctx.refreshAll();
+      const regenOwnerId = getOwnerSession()?.userId;
+      if (isSupabaseConfigured() && regenOwnerId) {
+        await flushSupabaseStateSync(regenOwnerId, ctx.state);
+      }
       ctx.showToast(`Payment link generated for Order #${order.id}.`);
       return;
     }

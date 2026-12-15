@@ -746,22 +746,10 @@ async function resolveSupabaseUserSession(
     };
   }
 
-  // 3. Fallback for legacy owner user without owner_profiles row
-  const saved2fa = getOwner2FASettings();
-  return {
-    userId: user.id,
-    email,
-    mobileNumber:
-      (user.user_metadata?.mobile_number as string | undefined) ||
-      saved2fa.mobileNumber ||
-      "",
-    preferred2faMethod: saved2fa.preferredMethod || "gmail",
-    ownerName:
-      (user.user_metadata?.owner_name as string | undefined) ||
-      "JM Maker Owner/Manager",
-    loggedInAt: formatLoginTimeNow(),
-    role: "owner_manager",
-  };
+  // 4. Reject unrecognized accounts instead of silently granting owner_manager access
+  throw new Error(
+    "This account is not assigned an authorized Owner, Staff, or Customer role. Please contact the store owner."
+  );
 }
 
 export async function checkAccountLoginModeAsync(
@@ -1290,7 +1278,7 @@ export async function signOutOwnerAsync(): Promise<void> {
     isSupabaseConfigured() &&
     supabase
   ) {
-    await supabase.auth.signOut();
+    await supabase.auth.signOut({ scope: "local" });
   }
   clearOwnerSession();
   clearLogin2FAVerified();

@@ -2325,6 +2325,17 @@ export function initLoginController(
       shakeEl(loginCard);
       return;
     }
+    if (loginMode.exists && loginMode.role === "staff") {
+      setStoreSubMode("staff");
+      if (staffEmailInput) staffEmailInput.value = cleanEmail;
+      showStatusMessage(
+        "This Gmail address belongs to a Staff Account. Please sign in using the Staff tab with your password.",
+        "error"
+      );
+      staffPasswordInput?.focus();
+      shakeEl(loginCard);
+      return;
+    }
 
     setButtonLoading(
       verifyLoginOtpBtn,

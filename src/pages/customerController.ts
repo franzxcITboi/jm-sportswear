@@ -467,23 +467,27 @@ function renderActiveSection(): void {
 async function refreshAllDataAsync(): Promise<void> {
   if (!activeAuthUserId) return;
 
-  const snapshot = await fetchCustomerPortalSnapshotAsync(activeAuthUserId);
-  if (!snapshot) return;
+  try {
+    const snapshot = await fetchCustomerPortalSnapshotAsync(activeAuthUserId);
+    if (!snapshot) return;
 
-  profile = snapshot.profile;
-  syncDraftDefaults(false);
-  catalogProducts = snapshot.catalogProducts;
-  orderRequests = snapshot.requests;
-  linkedPosOrders = snapshot.linkedPosOrders;
-  transactions = snapshot.transactions;
-  payments = snapshot.payments;
-  deliveries = snapshot.deliveries;
-  documents = snapshot.documents;
-  notifications = snapshot.notifications;
-  activities = snapshot.activities;
+    profile = snapshot.profile;
+    syncDraftDefaults(false);
+    catalogProducts = snapshot.catalogProducts;
+    orderRequests = snapshot.requests;
+    linkedPosOrders = snapshot.linkedPosOrders;
+    transactions = snapshot.transactions;
+    payments = snapshot.payments;
+    deliveries = snapshot.deliveries;
+    documents = snapshot.documents;
+    notifications = snapshot.notifications;
+    activities = snapshot.activities;
 
-  renderHeaderAndRail();
-  renderActiveSection();
+    renderHeaderAndRail();
+    renderActiveSection();
+  } catch (err) {
+    console.error("[CustomerPortal] Failed to refresh portal data:", err);
+  }
 }
 
 function renderHeaderAndRail(): void {
@@ -3540,12 +3544,17 @@ async function initCustomerPortal(): Promise<void> {
   syncDraftDefaults(true);
 
   if (activeAuthUserId) {
+    unsubscribeRealtime?.();
     unsubscribeRealtime = subscribeToCustomerPortalRealtime(
       activeAuthUserId,
       () => {
         void refreshAllDataAsync();
       }
     );
+    window.addEventListener("pagehide", () => {
+      unsubscribeRealtime?.();
+      unsubscribeRealtime = null;
+    });
   }
 
   if (!profile.profileCompleted) {

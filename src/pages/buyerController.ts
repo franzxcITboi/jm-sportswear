@@ -140,139 +140,147 @@ function showConfirmationState(
 }
 
 async function renderTokenPage(): Promise<void> {
-  const params = new URLSearchParams(window.location.search);
-  activeToken = (params.get("token") || "").trim();
+  try {
+    const params = new URLSearchParams(window.location.search);
+    activeToken = (params.get("token") || "").trim();
 
-  const resolved = await paymentAdapter.resolveVerificationLinkAsync(activeToken);
+    const resolved = await paymentAdapter.resolveVerificationLinkAsync(activeToken);
 
-  if (!resolved.valid || !resolved.link) {
-    const titleMap: Record<string, string> = {
-      missing: "Direct Verification Link Required",
-      not_found: "Invalid Verification Link",
-      revoked: "Link Revoked by Owner",
-      expired: "Verification Link Expired",
-    };
-    showInvalidState(
-      titleMap[resolved.reason || "missing"] || "Verification Link Unavailable",
-      resolved.message ||
-        "Please contact JM Maker Sportswear to request a direct payment verification link."
-    );
-    return;
-  }
-
-  const { link, latestSubmission } = resolved;
-
-  // Show confirmation view if a Pending Verification or Approved proof already exists,
-  // or if the link itself was verified/settled directly by the owner.
-  if (
-    latestSubmission &&
-    (latestSubmission.status === "Pending Verification" ||
-      latestSubmission.status === "Approved")
-  ) {
-    showConfirmationState(link, latestSubmission);
-    return;
-  }
-
-  if (link.status === "Verified") {
-    showConfirmationState(link, {
-      id: link.id,
-      submissionCode: `VER-${link.orderId}`,
-      linkToken: link.token,
-      orderId: link.orderId,
-      orderLabel: link.orderLabel,
-      buyerName: link.buyerName,
-      buyerEmail: "",
-      paymentMethod: "GCash",
-      referenceNumber: "Verified by Owner",
-      amount: link.expectedAmount,
-      paymentDate: "",
-      proofImageDataUrl: "",
-      proofFileName: "",
-      proofMimeType: "",
-      proofFileSizeBytes: 0,
-      buyerNotes: "",
-      status: "Approved",
-      submittedAt: link.createdAt,
-    });
-    return;
-  }
-
-  // Show direct payment proof submission form
-  const invalidEl = document.getElementById("linkInvalidState");
-  const formState = document.getElementById("paymentFormState");
-  const confirmState = document.getElementById("submissionConfirmedState");
-  if (invalidEl) invalidEl.hidden = true;
-  if (confirmState) confirmState.hidden = true;
-  if (formState) formState.hidden = false;
-
-  const stripEl = document.getElementById("transactionContextStrip");
-  if (stripEl) {
-    const safePayLink = sanitizeHttpUrl(resolved.storePaymentLink);
-    const payLinkHtml = safePayLink
-      ? `<div style="flex-basis:100%;margin-top:8px;padding-top:8px;border-top:1px dashed #e5e7eb;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
-          <div style="min-width:0;">
-            <span style="font-size:0.74rem;color:#6b7280;display:block;">${escapeHtml(
-              resolved.storePaymentLinkLabel || "Send Payment Here"
-            )}:</span>
-            <a href="${escapeHtml(
-              safePayLink
-            )}" target="_blank" rel="noopener noreferrer" style="font-size:0.8rem;font-weight:700;color:#c62828;word-break:break-all;">${escapeHtml(
-          safePayLink
-        )}</a>
-          </div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <a href="${escapeHtml(
-              safePayLink
-            )}" target="_blank" rel="noopener noreferrer" class="btn-outline btn-sm" style="text-decoration:none;">Open Payment Link &#8599;</a>
-            <button type="button" id="buyerCopyStorePayLinkBtn" data-store-pay-link="${escapeHtml(
-              safePayLink
-            )}" class="btn-outline btn-sm">Copy Link</button>
-          </div>
-        </div>`
-      : "";
-
-    stripEl.innerHTML = `
-      <div>
-        <span>Transaction:</span><br />
-        <strong>${escapeHtml(link.orderLabel)}</strong>
-      </div>
-      <div style="text-align:right;">
-        <span>Amount Due:</span><br />
-        <span class="tx-amount">${formatPeso(link.expectedAmount, true)}</span>
-      </div>
-      ${payLinkHtml}
-    `;
-
-    const copyStoreLinkBtn = document.getElementById("buyerCopyStorePayLinkBtn");
-    copyStoreLinkBtn?.addEventListener("click", async () => {
-      const url = copyStoreLinkBtn.getAttribute("data-store-pay-link") || "";
-      if (!url) return;
-      try {
-        await navigator.clipboard.writeText(url);
-        copyStoreLinkBtn.textContent = "Copied!";
-        setTimeout(() => {
-          copyStoreLinkBtn.textContent = "Copy Link";
-        }, 2000);
-      } catch {
-        copyStoreLinkBtn.textContent = "Copy manually";
-      }
-    });
-  }
-
-  // Show owner's rejection feedback when buyer needs to re-upload proof
-  const rejectBanner = document.getElementById("rejectionNoticeBanner");
-  if (rejectBanner) {
-    if (latestSubmission && latestSubmission.status === "Rejected") {
-      rejectBanner.innerHTML = `
-        <strong>Previous submission was rejected:</strong> ${escapeHtml(
-          latestSubmission.rejectionReason ||
-            "Please upload a clearer receipt and double-check your reference number."
-        )}
-      `;
-      rejectBanner.hidden = false;
-    } else {
-      rejectBanner.hidden = true;
+    if (!resolved.valid || !resolved.link) {
+      const titleMap: Record<string, string> = {
+        missing: "Direct Verification Link Required",
+        not_found: "Invalid Verification Link",
+        revoked: "Link Revoked by Owner",
+        expired: "Verification Link Expired",
+      };
+      showInvalidState(
+        titleMap[resolved.reason || "missing"] || "Verification Link Unavailable",
+        resolved.message ||
+          "Please contact JM Maker Sportswear to request a direct payment verification link."
+      );
+      return;
     }
+
+    const { link, latestSubmission } = resolved;
+
+    // Show confirmation view if a Pending Verification or Approved proof already exists,
+    // or if the link itself was verified/settled directly by the owner.
+    if (
+      latestSubmission &&
+      (latestSubmission.status === "Pending Verification" ||
+        latestSubmission.status === "Approved")
+    ) {
+      showConfirmationState(link, latestSubmission);
+      return;
+    }
+
+    if (link.status === "Verified") {
+      showConfirmationState(link, {
+        id: link.id,
+        submissionCode: `VER-${link.orderId}`,
+        linkToken: link.token,
+        orderId: link.orderId,
+        orderLabel: link.orderLabel,
+        buyerName: link.buyerName,
+        buyerEmail: "",
+        paymentMethod: "GCash",
+        referenceNumber: "Verified by Owner",
+        amount: link.expectedAmount,
+        paymentDate: "",
+        proofImageDataUrl: "",
+        proofFileName: "",
+        proofMimeType: "",
+        proofFileSizeBytes: 0,
+        buyerNotes: "",
+        status: "Approved",
+        submittedAt: link.createdAt,
+      });
+      return;
+    }
+
+    // Show direct payment proof submission form
+    const invalidEl = document.getElementById("linkInvalidState");
+    const formState = document.getElementById("paymentFormState");
+    const confirmState = document.getElementById("submissionConfirmedState");
+    if (invalidEl) invalidEl.hidden = true;
+    if (confirmState) confirmState.hidden = true;
+    if (formState) formState.hidden = false;
+
+    const stripEl = document.getElementById("transactionContextStrip");
+    if (stripEl) {
+      const safePayLink = sanitizeHttpUrl(resolved.storePaymentLink);
+      const payLinkHtml = safePayLink
+        ? `<div style="flex-basis:100%;margin-top:8px;padding-top:8px;border-top:1px dashed #e5e7eb;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+            <div style="min-width:0;">
+              <span style="font-size:0.74rem;color:#6b7280;display:block;">${escapeHtml(
+                resolved.storePaymentLinkLabel || "Send Payment Here"
+              )}:</span>
+              <a href="${escapeHtml(
+                safePayLink
+              )}" target="_blank" rel="noopener noreferrer" style="font-size:0.8rem;font-weight:700;color:#c62828;word-break:break-all;">${escapeHtml(
+            safePayLink
+          )}</a>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <a href="${escapeHtml(
+                safePayLink
+              )}" target="_blank" rel="noopener noreferrer" class="btn-outline btn-sm" style="text-decoration:none;">Open Payment Link &#8599;</a>
+              <button type="button" id="buyerCopyStorePayLinkBtn" data-store-pay-link="${escapeHtml(
+                safePayLink
+              )}" class="btn-outline btn-sm">Copy Link</button>
+            </div>
+          </div>`
+        : "";
+
+      stripEl.innerHTML = `
+        <div>
+          <span>Transaction:</span><br />
+          <strong>${escapeHtml(link.orderLabel)}</strong>
+        </div>
+        <div style="text-align:right;">
+          <span>Amount Due:</span><br />
+          <span class="tx-amount">${formatPeso(link.expectedAmount, true)}</span>
+        </div>
+        ${payLinkHtml}
+      `;
+
+      const copyStoreLinkBtn = document.getElementById("buyerCopyStorePayLinkBtn");
+      copyStoreLinkBtn?.addEventListener("click", async () => {
+        const url = copyStoreLinkBtn.getAttribute("data-store-pay-link") || "";
+        if (!url) return;
+        try {
+          await navigator.clipboard.writeText(url);
+          copyStoreLinkBtn.textContent = "Copied!";
+          setTimeout(() => {
+            copyStoreLinkBtn.textContent = "Copy Link";
+          }, 2000);
+        } catch {
+          copyStoreLinkBtn.textContent = "Copy manually";
+        }
+      });
+    }
+
+    // Show owner's rejection feedback when buyer needs to re-upload proof
+    const rejectBanner = document.getElementById("rejectionNoticeBanner");
+    if (rejectBanner) {
+      if (latestSubmission && latestSubmission.status === "Rejected") {
+        rejectBanner.innerHTML = `
+          <strong>Previous submission was rejected:</strong> ${escapeHtml(
+            latestSubmission.rejectionReason ||
+              "Please upload a clearer receipt and double-check your reference number."
+          )}
+        `;
+        rejectBanner.hidden = false;
+      } else {
+        rejectBanner.hidden = true;
+      }
+    }
+  } catch (err) {
+    logError("BuyerVerification", "Failed to resolve payment verification link.", err);
+    showInvalidState(
+      "Unable to Load Verification Link",
+      "We could not verify this payment link right now. Please check your internet connection and refresh the page."
+    );
   }
 }
 
@@ -406,35 +414,44 @@ function initDirectVerificationPage(): void {
         submitBtn.textContent = "Submitting Payment Proof...";
       }
 
-      const result = await paymentAdapter.submitTokenizedProofAsync({
-        token: activeToken,
-        referenceNumber: refInput.value,
-        buyerNotes: notesInput.value,
-        proofImageDataUrl: stagedImageDataUrl,
-        proofFileName: stagedFileName,
-        proofMimeType: stagedMimeType,
-        proofFileSizeBytes: stagedFileSizeBytes,
-      });
+      try {
+        const result = await paymentAdapter.submitTokenizedProofAsync({
+          token: activeToken,
+          referenceNumber: refInput.value,
+          buyerNotes: notesInput.value,
+          proofImageDataUrl: stagedImageDataUrl,
+          proofFileName: stagedFileName,
+          proofMimeType: stagedMimeType,
+          proofFileSizeBytes: stagedFileSizeBytes,
+        });
 
-      if (submitBtn) {
-        submitBtn.disabled = false;
-        submitBtn.textContent = "Submit Payment Proof";
-      }
+        if (!result.success || !result.data) {
+          showFormError(result.error || "Unable to submit payment proof.");
+          return;
+        }
 
-      if (!result.success || !result.data) {
-        showFormError(result.error || "Unable to submit payment proof.");
-        return;
-      }
+        clearStagedScreenshot();
+        refInput.value = "";
+        notesInput.value = "";
 
-      clearStagedScreenshot();
-      refInput.value = "";
-      notesInput.value = "";
-
-      const resolved = await paymentAdapter.resolveVerificationLinkAsync(
-        activeToken
-      );
-      if (resolved.link) {
-        showConfirmationState(resolved.link, result.data);
+        const resolved = await paymentAdapter.resolveVerificationLinkAsync(
+          activeToken
+        );
+        if (resolved.link) {
+          showConfirmationState(resolved.link, result.data);
+        } else {
+          await renderTokenPage();
+        }
+      } catch (err) {
+        logError("BuyerVerification", "Failed to submit payment proof.", err);
+        showFormError(
+          "An unexpected network error occurred while submitting your payment proof. Please try again."
+        );
+      } finally {
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = "Submit Payment Proof";
+        }
       }
     });
 

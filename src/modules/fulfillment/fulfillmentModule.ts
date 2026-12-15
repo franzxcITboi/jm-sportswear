@@ -453,6 +453,18 @@ export function initWorkflowModule(ctx: ModuleContext): { render: () => void } {
       syncCustomOrderInventory(ctx.state, order);
       inlineErrorMsg = "";
       recordFulfillmentEdit(order, "Stage", prev, "Quality Inspection", "Production done");
+      appendAuditLog(
+        ctx.state,
+        "Fulfillment",
+        `Order #${order.id} moved to Quality Inspection.`,
+        {
+          actionType: "order_update",
+          relatedOrderId: order.id,
+          recordAffected: `Order #${order.id}`,
+          previousValue: prev,
+          updatedValue: "Quality Inspection",
+        }
+      );
       ctx.refreshAll();
       ctx.showToast(`Order #${order.id} moved to Quality Inspection.`);
       return;
@@ -477,6 +489,18 @@ export function initWorkflowModule(ctx: ModuleContext): { render: () => void } {
       syncCustomOrderInventory(ctx.state, order);
       inlineErrorMsg = "";
       recordFulfillmentEdit(order, "Stage", prev, "Ready for Release", "QC passed");
+      appendAuditLog(
+        ctx.state,
+        "Fulfillment",
+        `Order #${order.id} marked Ready for Release.`,
+        {
+          actionType: "order_update",
+          relatedOrderId: order.id,
+          recordAffected: `Order #${order.id}`,
+          previousValue: prev,
+          updatedValue: "Ready for Release",
+        }
+      );
       pushNotification(ctx.state, {
         title: `Order Ready for Release — #${order.id}`,
         message: `${order.clientName} (${order.totalQty} pcs) passed inspection.`,
@@ -492,7 +516,7 @@ export function initWorkflowModule(ctx: ModuleContext): { render: () => void } {
 
     // Step 4 -> Released
     if (target.closest("#wfConfirmReleaseBtn")) {
-      const balance = Math.max(0, order.totalAmount - order.amountPaid);
+      const balance = getOrderFinancialSummary(order).remainingBalance;
       if (balance > 0) {
         inlineErrorMsg = `Cannot release order: unpaid balance of ${formatPeso(
           balance,
@@ -514,6 +538,18 @@ export function initWorkflowModule(ctx: ModuleContext): { render: () => void } {
       syncCustomOrderInventory(ctx.state, order);
       inlineErrorMsg = "";
       recordFulfillmentEdit(order, "Stage", prev, "Released", "Released to customer");
+      appendAuditLog(
+        ctx.state,
+        "Fulfillment",
+        `Order #${order.id} released to customer.`,
+        {
+          actionType: "order_update",
+          relatedOrderId: order.id,
+          recordAffected: `Order #${order.id}`,
+          previousValue: prev,
+          updatedValue: "Released",
+        }
+      );
       ctx.refreshAll();
       ctx.showToast(`Order #${order.id} released & completed!`);
       return;
@@ -531,6 +567,18 @@ export function initWorkflowModule(ctx: ModuleContext): { render: () => void } {
       order.stage = "Order Received";
       syncCustomOrderInventory(ctx.state, order);
       recordFulfillmentEdit(order, "Stage", "Cancelled", "Order Received", "Restored");
+      appendAuditLog(
+        ctx.state,
+        "Fulfillment",
+        `Restored cancelled Order #${order.id} back to Order Received.`,
+        {
+          actionType: "order_update",
+          relatedOrderId: order.id,
+          recordAffected: `Order #${order.id}`,
+          previousValue: "Cancelled",
+          updatedValue: "Order Received",
+        }
+      );
       ctx.refreshAll();
       ctx.showToast(`Order #${order.id} restored.`);
     }
@@ -561,7 +609,7 @@ export function initWorkflowModule(ctx: ModuleContext): { render: () => void } {
       return;
     }
 
-    const balance = Math.max(0, order.totalAmount - order.amountPaid);
+    const balance = getOrderFinancialSummary(order).remainingBalance;
     if (newStage === "Released" && balance > 0) {
       ctx.showToast(
         `Cannot set stage to Released while TO PAY balance (${formatPeso(

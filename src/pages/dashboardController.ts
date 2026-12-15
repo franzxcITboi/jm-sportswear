@@ -311,7 +311,9 @@ function renderTopHeaderBadges(): void {
 // NAVIGATION & MODULE LIFECYCLE
 // ============================================================================
 
-let moduleMap: Partial<Record<PageId, { render: () => void }>> = {};
+let moduleMap: Partial<
+  Record<PageId, { render: () => void; destroy?: () => void }>
+> = {};
 
 function renderActiveModule(): void {
   moduleMap[currentPage]?.render();
@@ -651,12 +653,26 @@ async function initDashboard(): Promise<void> {
   markLogin2FAVerified(session.email);
 
   let stopSessionMonitor: (() => void) | null = null;
+  let unsubscribeRealtime: (() => void) | null = null;
+  let unsubscribeAuthListener: (() => void) | null = null;
   let isRedirectingToLogin = false;
+
+  const cleanupDashboardResources = (): void => {
+    stopSessionMonitor?.();
+    stopSessionMonitor = null;
+    unsubscribeRealtime?.();
+    unsubscribeRealtime = null;
+    unsubscribeAuthListener?.();
+    unsubscribeAuthListener = null;
+    Object.values(moduleMap).forEach((mod) => {
+      mod?.destroy?.();
+    });
+  };
 
   const redirectOutOfDashboard = async (notice?: string): Promise<void> => {
     if (isRedirectingToLogin) return;
     isRedirectingToLogin = true;
-    stopSessionMonitor?.();
+    cleanupDashboardResources();
     clearCachedStoreWorkspaceOwnerId();
     clearOwnerSession();
     clearLogin2FAVerified();
@@ -679,9 +695,10 @@ async function initDashboard(): Promise<void> {
 
   // Enforce immediate redirect if Supabase session expires or signs out elsewhere
   if (useCloudSync && supabase) {
-    supabase.auth.onAuthStateChange((event) => {
+    const { data: authListener } = supabase.auth.onAuthStateChange((event) => {
       if (event === "SIGNED_OUT" && !isRedirectingToLogin) {
-        stopSessionMonitor?.();
+        isRedirectingToLogin = true;
+        cleanupDashboardResources();
         clearCachedStoreWorkspaceOwnerId();
         clearOwnerSession();
         clearLogin2FAVerified();
@@ -689,6 +706,7 @@ async function initDashboard(): Promise<void> {
         window.location.replace("./index.html");
       }
     });
+    unsubscribeAuthListener = () => authListener.subscription.unsubscribe();
   }
 
   activeOwnerUserId = useCloudSync ? session?.userId : undefined;
@@ -777,65 +795,110 @@ async function initDashboard(): Promise<void> {
 
   // Hydrate live PostgreSQL shared store workspace only when cloud sync is active
   if (useCloudSync && activeOwnerUserId) {
+    let remote: Awaited<ReturnType<typeof fetchFullSystemStateFromSupabase>> =
+      null;
     isHydratingFromRemote = true;
-    const prevSelectedId = state.selectedOrderId;
-    const remote = await fetchFullSystemStateFromSupabase(activeOwnerUserId);
-    if (remote) {
-      hasHydratedFromRemote = true;
-      Object.assign(state, remote.state);
-      if (
-        prevSelectedId &&
-        state.orders.some((o) => o.id === prevSelectedId)
-      ) {
-        state.selectedOrderId = prevSelectedId;
+    try {
+      const prevSelectedId = state.selectedOrderId;
+      remote = await fetchFullSystemStateFromSupabase(activeOwnerUserId);
+      if (remote) {
+        hasHydratedFromRemote = true;
+        Object.assign(state, remote.state);
+        if (
+          prevSelectedId &&
+          state.orders.some((o) => o.id === prevSelectedId)
+        ) {
+          state.selectedOrderId = prevSelectedId;
+        }
+        saveSystemState(state);
+        if (remote.profile?.theme_preference) {
+          applyTheme(remote.profile.theme_preference, false);
+        }
+        if (
+          remote.profile?.mobile_number ||
+          remote.profile?.preferred_2fa_method
+        ) {
+          saveOwner2FASettings({
+            gmailAddress: remote.profile.email || session?.email || "",
+            mobileNumber: remote.profile.mobile_number || "",
+            preferredMethod: "gmail",
+          });
+        }
+        if (remote.avatarConfig) {
+          saveOwnerAvatarConfig(remote.avatarConfig);
+          if (avatarImg) avatarImg.src = getOwnerAvatar();
+        }
+      } else {
+        hasHydratedFromRemote = false;
+        showToast(
+          "Unable to retrieve latest records from Supabase. Showing cached data until connection resumes."
+        );
       }
-      saveSystemState(state);
-      if (remote.profile?.theme_preference) {
-        applyTheme(remote.profile.theme_preference, false);
-      }
-      if (remote.profile?.mobile_number || remote.profile?.preferred_2fa_method) {
-        saveOwner2FASettings({
-          gmailAddress: remote.profile.email || session?.email || "",
-          mobileNumber: remote.profile.mobile_number || "",
-          preferredMethod: "gmail",
-        });
-      }
-      if (remote.avatarConfig) {
-        saveOwnerAvatarConfig(remote.avatarConfig);
-        if (avatarImg) avatarImg.src = getOwnerAvatar();
-      }
-    } else {
+    } catch (err) {
       hasHydratedFromRemote = false;
+      console.error("[Dashboard] Initial Supabase hydration failed:", err);
       showToast(
         "Unable to retrieve latest records from Supabase. Showing cached data until connection resumes."
       );
+    } finally {
+      isHydratingFromRemote = false;
     }
-    isHydratingFromRemote = false;
 
     const storeWorkspaceId =
       remote?.storeOwnerId ||
       (await resolveStoreWorkspaceOwnerId(activeOwnerUserId));
 
-    subscribeToRealtimeStoreChanges(storeWorkspaceId, async () => {
-      if (!activeOwnerUserId) return;
-      isHydratingFromRemote = true;
-      const keepOrderId = state.selectedOrderId;
-      const latest = await fetchFullSystemStateFromSupabase(activeOwnerUserId);
-      if (latest) {
-        hasHydratedFromRemote = true;
-        Object.assign(state, latest.state);
-        if (
-          keepOrderId &&
-          state.orders.some((o) => o.id === keepOrderId)
-        ) {
-          state.selectedOrderId = keepOrderId;
-        }
-        saveSystemState(state);
-        renderTopHeaderBadges();
-        renderActiveModule();
+    let realtimeRefreshInFlight = false;
+    let realtimeRefreshQueued = false;
+
+    const runSerializedRealtimeRefresh = async (): Promise<void> => {
+      if (!activeOwnerUserId || isRedirectingToLogin) return;
+      if (realtimeRefreshInFlight) {
+        realtimeRefreshQueued = true;
+        return;
       }
-      isHydratingFromRemote = false;
-    });
+
+      realtimeRefreshInFlight = true;
+      try {
+        do {
+          realtimeRefreshQueued = false;
+          if (!activeOwnerUserId || isRedirectingToLogin) break;
+          isHydratingFromRemote = true;
+          try {
+            const keepOrderId = state.selectedOrderId;
+            const latest =
+              await fetchFullSystemStateFromSupabase(activeOwnerUserId);
+            if (latest && !isRedirectingToLogin) {
+              hasHydratedFromRemote = true;
+              Object.assign(state, latest.state);
+              if (
+                keepOrderId &&
+                state.orders.some((o) => o.id === keepOrderId)
+              ) {
+                state.selectedOrderId = keepOrderId;
+              }
+              saveSystemState(state);
+              renderTopHeaderBadges();
+              renderActiveModule();
+            }
+          } catch (err) {
+            console.error("[Dashboard] Realtime hydration refresh failed:", err);
+          } finally {
+            isHydratingFromRemote = false;
+          }
+        } while (realtimeRefreshQueued && !isRedirectingToLogin);
+      } finally {
+        realtimeRefreshInFlight = false;
+        isHydratingFromRemote = false;
+      }
+    };
+
+    unsubscribeRealtime = subscribeToRealtimeStoreChanges(
+      storeWorkspaceId,
+      () => {
+        void runSerializedRealtimeRefresh();
+      }
+    );
   }
 
   // Wire Sidebar Navigation
@@ -904,7 +967,7 @@ async function initDashboard(): Promise<void> {
       await flushSupabaseStateSync(activeOwnerUserId, state);
     }
     isRedirectingToLogin = true;
-    stopSessionMonitor?.();
+    cleanupDashboardResources();
     if (useCloudSync) {
       await releaseActiveSessionAsync("logout");
     }
@@ -914,11 +977,12 @@ async function initDashboard(): Promise<void> {
     window.location.replace("./index.html");
   });
 
-  // Flush any pending debounced Supabase sync when closing or navigating away
+  // Flush any pending debounced Supabase sync and detach listeners when closing/navigating away
   window.addEventListener("pagehide", () => {
     if (activeOwnerUserId && hasHydratedFromRemote) {
       void flushSupabaseStateSync(activeOwnerUserId, state);
     }
+    cleanupDashboardResources();
   });
 
   // Cross-tab synchronization (shared SystemState)

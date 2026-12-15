@@ -42,6 +42,7 @@ import {
 import { isUuid } from "../services/supabaseMappers";
 import {
   applyAuthorizedOrderDiscountInSupabase,
+  flushSupabaseStateSync,
   getAuthorizedDiscountPercentagesFromSupabase,
   recordOrderPaymentInSupabase,
   recordWalkInStockSaleInSupabase,
@@ -550,6 +551,9 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
 
   function renderPosSizeMatrixHtml(): string {
     const unitPrice = SUBLIMATION_PRICES[draft.sublimationType] || 800;
+    if (draft.discountPercentage > 0) {
+      draft.discountAmount = computeDraftDiscountAmount(unitPrice);
+    }
     const computed = computeOrderTotals(
       draft.sizes,
       unitPrice,
@@ -1083,7 +1087,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
       : null;
     const receiptOrderPayments = receiptOrder
       ? (ctx.state.salesLogbook || []).filter(
-          (e) => e.orderId === `#${receiptOrder.id}`
+          (e) => e.orderId === `#${receiptOrder.id}` && e.isVerified !== false
         )
       : [];
     const receiptModalHtml = receiptOrder
@@ -2281,7 +2285,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
       const ord = ctx.state.orders.find((o) => o.id === receiptModalOrderId);
       if (!ord) return;
       const pays = (ctx.state.salesLogbook || []).filter(
-        (p) => p.orderId === `#${ord.id}`
+        (p) => p.orderId === `#${ord.id}` && p.isVerified !== false
       );
       ctx.printHtml(buildOfficialReceiptHtml(ord, pays, false));
       return;
@@ -2291,7 +2295,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
       const ord = ctx.state.orders.find((o) => o.id === receiptModalOrderId);
       if (!ord) return;
       const pays = (ctx.state.salesLogbook || []).filter(
-        (p) => p.orderId === `#${ord.id}`
+        (p) => p.orderId === `#${ord.id}` && p.isVerified !== false
       );
       const htmlDoc = buildOfficialReceiptHtml(ord, pays, true);
       const blob = new Blob([htmlDoc], { type: "text/html;charset=utf-8" });
@@ -2334,6 +2338,11 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
       if (!active) return;
       const url = ensureAutoLinkForOrder(active);
       if (url) {
+        ctx.refreshAll();
+        const ownerId = getOwnerSession()?.userId;
+        if (isSupabaseConfigured() && ownerId) {
+          await flushSupabaseStateSync(ownerId, ctx.state);
+        }
         const ok = await copyToClipboard(url);
         ctx.showToast(
           ok
@@ -2350,6 +2359,10 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
       const url = ensureAutoLinkForOrder(active);
       if (url) {
         ctx.refreshAll();
+        const ownerId = getOwnerSession()?.userId;
+        if (isSupabaseConfigured() && ownerId) {
+          await flushSupabaseStateSync(ownerId, ctx.state);
+        }
         ctx.showToast(`Payment link generated for Order #${active.id}.`);
       }
       return;
@@ -2712,6 +2725,9 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
     const validPhone = phoneCheck.normalized;
 
     const unitPrice = SUBLIMATION_PRICES[draft.sublimationType] || 800;
+    if (draft.discountPercentage > 0) {
+      draft.discountAmount = computeDraftDiscountAmount(unitPrice);
+    }
     const computed = computeOrderTotals(
       draft.sizes,
       unitPrice,
@@ -2946,6 +2962,10 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
       draft = createBlankDraft();
       touchedFields.clear();
       ctx.refreshAll();
+      const ownerId = getOwnerSession()?.userId;
+      if (isSupabaseConfigured() && ownerId) {
+        await flushSupabaseStateSync(ownerId, ctx.state);
+      }
       ctx.showToast(
         `Order #${newOrder.id} placed and payment link auto-generated!`
       );

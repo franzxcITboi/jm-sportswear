@@ -45,8 +45,11 @@ import {
 } from "../utils/icons";
 import type { ModuleContext } from "./moduleTypes";
 
+let activeCustomerPortalUnsubscribe: (() => void) | null = null;
+
 export function initCustomerPortalAdminModule(ctx: ModuleContext): {
   render: () => void;
+  destroy: () => void;
 } {
   const container = document.getElementById("customerPortalPageContent");
   let expandedRequestId: string | null = null;
@@ -57,40 +60,62 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
   ];
   let isLoadingRemote = false;
   let hasLoadedOnce = false;
+  let isDestroyed = false;
 
   async function syncFromSupabaseAsync(): Promise<void> {
-    if (!isSupabaseConfigured() || isLoadingRemote) return;
+    if (!isSupabaseConfigured() || isLoadingRemote || isDestroyed) return;
     isLoadingRemote = true;
     try {
       const [data, discounts] = await Promise.all([
         ownerFetchCustomerPortalAdminDataAsync(),
         getAuthorizedDiscountPercentagesFromSupabase(),
       ]);
+      if (isDestroyed) return;
       requests = data.requests;
       registeredCustomers = data.registeredCustomers;
       authorizedDiscounts = discounts;
       hasLoadedOnce = true;
       renderMarkup();
+    } catch (err) {
+      console.error("[CustomerPortalAdmin] Failed to sync from Supabase:", err);
     } finally {
       isLoadingRemote = false;
     }
   }
 
+  function cleanupRealtimeSubscription(): void {
+    if (activeCustomerPortalUnsubscribe) {
+      activeCustomerPortalUnsubscribe();
+      activeCustomerPortalUnsubscribe = null;
+    }
+  }
+
+  cleanupRealtimeSubscription();
   if (isSupabaseConfigured()) {
-    subscribeToOwnerCustomerPortalRealtime(() => {
-      void syncFromSupabaseAsync();
-    });
+    activeCustomerPortalUnsubscribe = subscribeToOwnerCustomerPortalRealtime(
+      () => {
+        if (!isDestroyed) {
+          void syncFromSupabaseAsync();
+        }
+      }
+    );
+  }
+
+  const handlePageHide = (): void => {
+    cleanupRealtimeSubscription();
+  };
+  window.addEventListener("pagehide", handlePageHide);
+
+  function destroy(): void {
+    isDestroyed = true;
+    window.removeEventListener("pagehide", handlePageHide);
+    cleanupRealtimeSubscription();
   }
 
   function render(): void {
-    if (!container) return;
-    if (isSupabaseConfigured() && !hasLoadedOnce) {
-      renderMarkup();
-      void syncFromSupabaseAsync();
-      return;
-    }
+    if (!container || isDestroyed) return;
     renderMarkup();
-    if (isSupabaseConfigured()) {
+    if (isSupabaseConfigured() && !hasLoadedOnce) {
       void syncFromSupabaseAsync();
     }
   }
@@ -815,5 +840,5 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
       });
   }
 
-  return { render };
+  return { render, destroy };
 }

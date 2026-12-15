@@ -110,7 +110,6 @@ export async function fetchFullSystemStateFromSupabase(
 ): Promise<HydratedOwnerBundle | null> {
   if (!supabase || !personalOwnerId) return null;
 
-  fullyHydratedOwnerIds.delete(personalOwnerId);
   await syncQueue;
 
   const storeOwnerId = await resolveStoreWorkspaceOwnerId(personalOwnerId);
@@ -690,6 +689,13 @@ async function syncSystemStateToSupabaseInner(
   }
 
   // 0c. Sync staff_attendance_records (Migrations 006 & 014)
+  const attendanceKeyToUuid = new Map<string, string>();
+  (state.staffAttendance || []).forEach((att) => {
+    if (isUuid(att.dbId)) {
+      attendanceKeyToUuid.set(att.id, att.dbId);
+      attendanceKeyToUuid.set(att.dbId, att.dbId);
+    }
+  });
   if ((state.staffAttendance || []).length > 0) {
     const attPayloads = state.staffAttendance
       .map((att) => {
@@ -728,7 +734,11 @@ async function syncSystemStateToSupabaseInner(
           const attendanceUuid = staffUuid
             ? attendanceIdBySource.get(`${staffUuid}:${attendance.attendanceDate}`)
             : undefined;
-          if (attendanceUuid) attendance.dbId = attendanceUuid;
+          if (attendanceUuid) {
+            attendance.dbId = attendanceUuid;
+            attendanceKeyToUuid.set(attendance.id, attendanceUuid);
+            attendanceKeyToUuid.set(attendanceUuid, attendanceUuid);
+          }
         });
       }
     }
@@ -801,6 +811,13 @@ async function syncSystemStateToSupabaseInner(
   }
 
   // 0e. Sync staff_overtime_records (Migration 010)
+  const overtimeKeyToUuid = new Map<string, string>();
+  (state.staffOvertimeRecords || []).forEach((ot) => {
+    if (isUuid(ot.dbId)) {
+      overtimeKeyToUuid.set(ot.id, ot.dbId);
+      overtimeKeyToUuid.set(ot.dbId, ot.dbId);
+    }
+  });
   if ((state.staffOvertimeRecords || []).length > 0) {
     const otPayloads = state.staffOvertimeRecords
       .map((ot) => {
@@ -842,7 +859,11 @@ async function syncSystemStateToSupabaseInner(
         const otMap = new Map((upsertedOt || []).map((r) => [r.overtime_code, r.id]));
         state.staffOvertimeRecords.forEach((o) => {
           const uid = otMap.get(o.id);
-          if (uid) o.dbId = uid;
+          if (uid) {
+            o.dbId = uid;
+            overtimeKeyToUuid.set(o.id, uid);
+            overtimeKeyToUuid.set(uid, uid);
+          }
         });
       }
     }
@@ -854,6 +875,16 @@ async function syncSystemStateToSupabaseInner(
         const sUuid = staffCodeToUuid.get(p.staffMemberId);
         const rUuid = salaryCodeToUuid.get(p.salaryRecordId);
         if (!sUuid || !rUuid) return null;
+        const attendanceUuid = p.attendanceRecordId
+          ? isUuid(p.attendanceRecordId)
+            ? p.attendanceRecordId
+            : attendanceKeyToUuid.get(p.attendanceRecordId) || null
+          : null;
+        const overtimeUuid = p.overtimeRecordId
+          ? isUuid(p.overtimeRecordId)
+            ? p.overtimeRecordId
+            : overtimeKeyToUuid.get(p.overtimeRecordId) || null
+          : null;
         return {
           owner_id: ownerId,
           salary_record_id: rUuid,
@@ -868,6 +899,8 @@ async function syncSystemStateToSupabaseInner(
           notes: p.notes || "",
           reference_note: p.referenceNote || p.notes || "",
           payment_category: p.paymentCategory || "Salary",
+          attendance_record_id: attendanceUuid,
+          overtime_record_id: overtimeUuid,
           idempotency_key: p.idempotencyKey || null,
         };
       })
@@ -906,7 +939,9 @@ async function syncSystemStateToSupabaseInner(
       order_notes: o.orderNotes || "",
       unit_price: Math.max(1, Number(o.unitPrice) || 800),
       total_qty: Math.max(0, Number(o.totalQty) || 0),
-      order_source: o.orderSource === "online" ? "online" : "walk_in",
+      order_source: (o.orderSource === "online" ? "online" : "walk_in") as
+        | "online"
+        | "walk_in",
       order_subtotal:
         o.orderSubtotal !== undefined && Number(o.orderSubtotal) > 0
           ? Number(o.orderSubtotal)
@@ -3029,6 +3064,8 @@ export function subscribeToRealtimeStoreChanges(
   const sharedTables = [
     "customers",
     "custom_orders",
+    "order_size_items",
+    "order_fulfillment_checklists",
     "inventory_items",
     "inventory_item_sizes",
     "inventory_movements",

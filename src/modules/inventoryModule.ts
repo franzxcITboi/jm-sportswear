@@ -41,6 +41,8 @@ import {
 } from "../services/supabaseRepository";
 import {
   appendAuditLog,
+  hasDuplicatePaymentReference,
+  normalizePaymentRef,
   pushNotification,
   recordFinishedGoodsSale,
   recordInventoryMovement,
@@ -180,8 +182,13 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
     category: string,
     name: string,
     item?: InventoryItem
-  ): void {
-    if (isOneSizeProduct(category, name)) {
+  ): boolean {
+    const shouldBeOneSize = isOneSizeProduct(category, name);
+    const currentlyOneSize =
+      modalSizeList.length === 1 && modalSizeList[0] === "ONE SIZE";
+
+    if (shouldBeOneSize) {
+      if (currentlyOneSize) return false;
       const currentTotal = modalSizeList.reduce((total, size) => {
         const quantity = validateSizeQtyString(modalSizeQtyMap[size] ?? "0");
         return total + (quantity.valid ? quantity.value : 0);
@@ -199,19 +206,16 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
           : currentTotal;
       modalSizeList = ["ONE SIZE"];
       modalSizeQtyMap = { "ONE SIZE": String(oneSizeQuantity) };
-      return;
+      return true;
     }
+
+    // Already in multi-size mode: preserve custom sizes and entered quantities
+    if (!currentlyOneSize) return false;
 
     const sizes = new Set<string>(DEFAULT_RESTOCK_SIZES);
     for (const size of Object.keys(item?.sizeBreakdown || {})) {
       const clean = size.trim().toUpperCase();
-      if (clean) sizes.add(clean);
-    }
-    if (
-      modalSizeList.includes("ONE SIZE") &&
-      Number(modalSizeQtyMap["ONE SIZE"]) > 0
-    ) {
-      sizes.add("ONE SIZE");
+      if (clean && clean !== "ONE SIZE") sizes.add(clean);
     }
     modalSizeList = sortSizeCodes(Array.from(sizes));
     const updatedQtyMap: Record<string, string> = {};
@@ -220,11 +224,10 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
       updatedQtyMap[size] =
         modalMode === "edit" && existingQuantity !== undefined
           ? String(existingQuantity)
-          : size === "ONE SIZE"
-            ? modalSizeQtyMap["ONE SIZE"] || "0"
-            : "0";
+          : "0";
     }
     modalSizeQtyMap = updatedQtyMap;
+    return true;
   }
 
   function nextUniqueMovementCode(): string {
@@ -1645,8 +1648,9 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
         modalMode === "edit" || modalMode === "restock"
           ? ctx.state.inventory.find((i) => i.id === targetItemId)
           : undefined;
-      updateModalSizeMode(modalDraft.category, modalDraft.name, activeItem);
-      render();
+      if (updateModalSizeMode(modalDraft.category, modalDraft.name, activeItem)) {
+        render();
+      }
       return;
     }
 
@@ -2215,6 +2219,25 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
           : (
               document.getElementById("invSaleRefInput") as HTMLInputElement | null
             )?.value.trim() || "";
+      const normRef = method === "Cash" ? "" : normalizePaymentRef(refNum);
+      if (method === "GCash" && normRef.length < 4) {
+        ctx.showToast(
+          "Enter the GCash reference number (at least 4 characters)."
+        );
+        return;
+      }
+      if (normRef && normRef.length < 4) {
+        ctx.showToast(
+          "Payment reference number must be at least 4 characters."
+        );
+        return;
+      }
+      if (normRef && hasDuplicatePaymentReference(ctx.state, normRef)) {
+        ctx.showToast(
+          `Duplicate reference number "${normRef}" already exists in verified records.`
+        );
+        return;
+      }
       const notes =
         (
           document.getElementById("invSaleRemarksInput") as HTMLInputElement | null
@@ -2240,7 +2263,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
             clientName: buyer,
             qty: qtyVal,
             paymentMethod: method,
-            referenceNumber: refNum || null,
+            referenceNumber: normRef || null,
             sizeCode: selectedSize || null,
           });
           if (!rpcRes.success) {
@@ -2256,7 +2279,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
           clientName: buyer,
           qty: qtyVal,
           paymentMethod: method,
-          referenceNumber: refNum || undefined,
+          referenceNumber: normRef || undefined,
           remarks: notes || undefined,
           sizeCode: selectedSize || undefined,
           logNo: rpcLogNo,
@@ -2347,7 +2370,6 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
       modalMode === "edit" || modalMode === "restock"
         ? ctx.state.inventory.find((i) => i.id === targetItemId)
         : undefined;
-    updateModalSizeMode(category, name, activeExistingItem);
     const sizeSummary = computeSizeAllocationSummary(activeExistingItem);
 
     if (!name || name.length < 2) {
@@ -2520,13 +2542,29 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
         );
         if (!persisted.ok || !persisted.savedItem) return;
 
+        const prevBreakdown = existing.sizeBreakdown
+          ? { ...existing.sizeBreakdown }
+          : undefined;
         Object.assign(existing, persisted.savedItem);
+        if (prevBreakdown) {
+          existing.sizeBreakdown = prevBreakdown;
+        }
 
         if (!isLegacyUntrackedEdit) {
           if (isSupabaseConfigured() && isUuid(existing.dbId)) {
+            const setSizeQuantities: Record<string, number> = {
+              ...sizeSummary.cleanQuantities,
+            };
+            for (const prevSize of Object.keys(prevBreakdown || {})) {
+              const cleanPrevSize = prevSize.trim().toUpperCase();
+              if (cleanPrevSize && !(cleanPrevSize in setSizeQuantities)) {
+                setSizeQuantities[cleanPrevSize] = 0;
+              }
+            }
+
             const sizeRpc = await restockInventoryItemBySizeInSupabase({
               inventoryItemId: existing.dbId,
-              sizeQuantities: sizeSummary.cleanQuantities,
+              sizeQuantities: setSizeQuantities,
               mode: "set",
               unitPrice: price,
               lowStockThreshold: threshold,

@@ -534,24 +534,28 @@ function renderSidebarMeta(): void {
 }
 
 async function refreshAllStaffDataAsync(): Promise<void> {
-  const snap = await fetchStaffPortalSnapshotAsync();
-  if (!snap) return;
-  onlineRequests = snap.onlineRequests;
-  customOrders = snap.customOrders;
-  customers = snap.customers;
-  inventoryItems = snap.inventoryItems;
-  salesTransactions = snap.salesTransactions;
-  authorizedDiscounts = snap.authorizedDiscounts;
+  try {
+    const snap = await fetchStaffPortalSnapshotAsync();
+    if (!snap) return;
+    onlineRequests = snap.onlineRequests;
+    customOrders = snap.customOrders;
+    customers = snap.customers;
+    inventoryItems = snap.inventoryItems;
+    salesTransactions = snap.salesTransactions;
+    authorizedDiscounts = snap.authorizedDiscounts;
 
-  if (!authorizedDiscounts.includes(walkInDraft.discountPercentage)) {
-    walkInDraft.discountPercentage = 0;
-  }
-  if (!authorizedDiscounts.includes(posDiscountPct)) {
-    posDiscountPct = 0;
-  }
+    if (!authorizedDiscounts.includes(walkInDraft.discountPercentage)) {
+      walkInDraft.discountPercentage = 0;
+    }
+    if (!authorizedDiscounts.includes(posDiscountPct)) {
+      posDiscountPct = 0;
+    }
 
-  renderSidebarMeta();
-  renderActiveTab();
+    renderSidebarMeta();
+    renderActiveTab();
+  } catch (err) {
+    console.error("[StaffPortal] Failed to refresh staff workspace:", err);
+  }
 }
 
 // ============================================================================
@@ -3274,8 +3278,13 @@ async function initStaffPortal(): Promise<void> {
 
   initShell();
   await refreshAllStaffDataAsync();
+  unsubscribeRealtime?.();
   unsubscribeRealtime = subscribeToStaffPortalRealtime(() => {
     void refreshAllStaffDataAsync();
+  });
+  window.addEventListener("pagehide", () => {
+    unsubscribeRealtime?.();
+    unsubscribeRealtime = null;
   });
   navigateToTab("overview");
 }
