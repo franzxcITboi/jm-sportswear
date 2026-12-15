@@ -50,12 +50,15 @@ export type CustomerRow = {
   auth_user_id?: string | null;
   customer_code: string;
   full_name: string;
+  age?: number | null;
   contact_number: string;
   email: string;
   organization: string;
   address?: string;
   avatar_url?: string | null;
   account_type?: "walk_in" | "registered";
+  is_verified?: boolean;
+  verified_at?: string | null;
   notes: string;
   created_at: string;
   updated_at: string;
@@ -91,14 +94,31 @@ export type CustomerOrderRequestRow = {
     | "Quotation Sent"
     | "Approved"
     | "In Production"
+    | "Ready for Delivery"
+    | "Dispatched"
+    | "Delivered"
     | "Completed"
     | "Cancelled";
   quoted_amount: number | null;
-  owner_notes: string;
+  owner_response_notes: string;
   linked_order_id: string | null;
+  delivery_reference: string | null;
+  dispatch_date: string | null;
+  expected_delivery_date: string | null;
+  actual_delivery_date: string | null;
   status_history: Json;
   created_at: string;
   updated_at: string;
+};
+
+export type CustomerActivityRow = {
+  id: string;
+  customer_auth_user_id: string;
+  customer_id: string;
+  category: "Account" | "Order" | "Document" | "Catalog";
+  action: string;
+  detail: string;
+  created_at: string;
 };
 
 export type CustomerNotificationRow = {
@@ -594,6 +614,16 @@ export type Database = {
         Update: Partial<CustomerNotificationRow>;
         Relationships: [];
       };
+      customer_activities: {
+        Row: CustomerActivityRow;
+        Insert: Partial<CustomerActivityRow> & {
+          customer_auth_user_id: string;
+          customer_id: string;
+          action: string;
+        };
+        Update: Partial<CustomerActivityRow>;
+        Relationships: [];
+      };
       custom_orders: {
         Row: CustomOrderRow;
         Insert: Omit<CustomOrderRow, "id" | "created_at" | "updated_at"> & {
@@ -999,6 +1029,31 @@ export type Database = {
         Args: {
           p_request_id: string;
           p_reason?: string;
+        };
+        Returns: Json;
+      };
+      check_account_login_mode: {
+        Args: {
+          p_email: string;
+        };
+        Returns: Json;
+      };
+      owner_update_customer_order_request: {
+        Args: {
+          p_request_id: string;
+          p_status: string;
+          p_quoted_amount?: number | null;
+          p_owner_notes?: string;
+          p_dispatch_date?: string | null;
+          p_expected_delivery_date?: string | null;
+          p_actual_delivery_date?: string | null;
+        };
+        Returns: Json;
+      };
+      owner_link_customer_request_to_order: {
+        Args: {
+          p_request_id: string;
+          p_order_code: string;
         };
         Returns: Json;
       };

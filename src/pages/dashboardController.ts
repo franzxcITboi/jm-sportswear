@@ -28,7 +28,6 @@ import { initPosSpecsModule } from "../modules/posSpecsModule";
 import { initAnalyticsUtilitiesModule } from "../modules/reports/salesReportsModule";
 import { initSalesLogbookModule } from "../modules/salesLogbookModule";
 import { initStaffMonitoringModule } from "../modules/staff/staffMonitoringModule";
-import { LOCAL_PORTAL_STORAGE_KEY } from "../services/localCustomerPortalService";
 import {
   clearOwnerSession,
   getOwnerSession,
@@ -582,17 +581,11 @@ async function initDashboard(): Promise<void> {
     currentPage = safeReturnPage;
   }
 
-  // Support local prototype owner sessions without invoking Supabase cloud auth;
-  // preserve live Supabase JWT hydration for future cloud deployment.
-  const storedSession = getOwnerSession();
-  const isLocalPrototype = storedSession?.authMode === "local_prototype";
-  const useCloudSync = !isLocalPrototype && isSupabaseConfigured();
-
-  const session = isLocalPrototype
-    ? storedSession
-    : isSupabaseConfigured()
-      ? await hydrateOwnerSessionAsync()
-      : storedSession;
+  // Hydrate authoritative Supabase Auth session (falls back to dev session only when Supabase is unconfigured)
+  const useCloudSync = isSupabaseConfigured();
+  const session = useCloudSync
+    ? await hydrateOwnerSessionAsync()
+    : getOwnerSession();
 
   if (isVerifiedActionCallback) {
     try {
@@ -922,12 +915,9 @@ async function initDashboard(): Promise<void> {
     }
   });
 
-  // Cross-tab synchronization (shared SystemState + Local Customer Portal)
+  // Cross-tab synchronization (shared SystemState)
   window.addEventListener("storage", (event) => {
-    if (
-      event.key === STORAGE_KEY ||
-      event.key === LOCAL_PORTAL_STORAGE_KEY
-    ) {
+    if (event.key === STORAGE_KEY) {
       const updated = loadSystemState();
       Object.assign(state, updated);
       renderTopHeaderBadges();

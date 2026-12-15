@@ -1,31 +1,52 @@
 // ============================================================================
 // JM MAKER SPORTSWEAR — CUSTOMER ACCOUNT PORTAL DATA & STORAGE SERVICE
-// Connects the Customer Account Portal directly to live Supabase PostgreSQL
-// tables, strict per-customer RLS policies, atomic RPCs, and the private
-// `jm-store-customer-files` Storage bucket. Zero hardcoded or mock data.
+// Connects the 7-Section Customer Account Portal and Owner Dashboard Customer
+// Portal Admin Module directly to live Supabase PostgreSQL tables, strict
+// per-customer RLS policies, atomic RPCs, Realtime channels, and the private
+// `jm-store-customer-files` Storage bucket. Zero fabricated or mock records.
 // ============================================================================
 
-import { sortSizeCodes } from "../config/constants";
+import {
+  DEFAULT_LOW_STOCK_THRESHOLD,
+  ORDER_PACKAGE_OPTIONS,
+  sortSizeCodes,
+  STANDARD_SIZES,
+} from "../config/constants";
 import { isSupabaseConfigured, supabase } from "../lib/supabaseClient";
 import type {
+  CustomerActivityEntry,
   CustomerCatalogProduct,
   CustomerCatalogSizeStock,
+  CustomerDeliveryMonitorRow,
+  CustomerDocumentRecord,
   CustomerNotification,
   CustomerOrderRequest,
   CustomerOrderRequestInput,
   CustomerOrderRequestStatus,
   CustomerOrderStatusHistoryEntry,
+  CustomerPaymentMonitorRow,
   CustomerProfile,
+  CustomerTransactionRow,
   OrderUnitOfMeasurement,
 } from "../types/customer.types";
 import type {
+  CustomerActivityRow,
   CustomerNotificationRow,
   CustomerOrderRequestRow,
+  CustomerRow,
+  CustomOrderRow,
   InventoryItemRow,
   InventoryItemSizeRow,
+  SalesLogbookRow,
 } from "../types/database.types";
+import type { CustomOrder } from "../types/system.types";
+import {
+  computeOrderPaymentStatus,
+  computeRemainingBalance,
+} from "../utils/calculations";
 import { compressImageFile } from "../utils/imageCompressor";
 import { logWarn } from "../utils/logger";
+import { validatePhMobileNumber } from "../utils/phoneValidation";
 
 export const CUSTOMER_FILES_BUCKET_ID = "jm-store-customer-files";
 const CUSTOMER_FILE_REF_PREFIX = `supabase-storage://${CUSTOMER_FILES_BUCKET_ID}/`;
@@ -203,6 +224,9 @@ export async function uploadCustomerAttachmentAsync(
     }
 
     const storageRef = `${CUSTOMER_FILE_REF_PREFIX}${objectPath}`;
+    if (!previewUrl) {
+      previewUrl = (await resolveCustomerFileSignedUrlAsync(storageRef)) || storageRef;
+    }
     return {
       success: true,
       storageRef,
@@ -261,9 +285,15 @@ export async function uploadCustomerAvatarAsync(
       };
     }
 
+    const storageRef = `${CUSTOMER_FILE_REF_PREFIX}${objectPath}`;
+    signedUrlCache.set(storageRef, {
+      url: compressedDataUrl,
+      expiresAt: Date.now() + 50 * 60 * 1000,
+    });
+
     return {
       success: true,
-      storageRef: `${CUSTOMER_FILE_REF_PREFIX}${objectPath}`,
+      storageRef,
       previewUrl: compressedDataUrl,
     };
   } catch (err) {
@@ -319,8 +349,30 @@ export async function removeCustomerFileFromStorageAsync(
 }
 
 // ============================================================================
-// CUSTOMER PROFILE CRUD (Strictly scoped to current authenticated customer)
+// CUSTOMER PROFILE & ACTIVITIES CRUD
 // ============================================================================
+
+export async function recordCustomerActivityAsync(params: {
+  authUserId: string;
+  customerId: string;
+  category: CustomerActivityEntry["category"];
+  action: string;
+  detail: string;
+}): Promise<void> {
+  if (!isSupabaseConfigured() || !supabase) return;
+  if (!params.authUserId || !params.customerId) return;
+  try {
+    await supabase.from("customer_activities").insert({
+      customer_auth_user_id: params.authUserId,
+      customer_id: params.customerId,
+      category: params.category,
+      action: params.action,
+      detail: params.detail,
+    });
+  } catch (err) {
+    logWarn("CustomerPortalService", "Failed to log customer activity.", err);
+  }
+}
 
 export async function fetchCustomerProfileAsync(
   authUserId: string
@@ -339,32 +391,49 @@ export async function fetchCustomerProfileAsync(
       id?: string;
       customerCode?: string;
       fullName?: string;
-      companyName?: string;
-      contactNumber?: string;
-      email?: string;
+      age?: number | null;
+      completeAddress?: string;
       address?: string;
+      phoneNumber?: string;
+      contactNumber?: string;
+      companyName?: string;
+      email?: string;
       avatarUrl?: string;
+      isVerified?: boolean;
       createdAt?: string;
     };
   } | null;
 
   if (!parsed?.success || !parsed.customer) return null;
+  const c = parsed.customer;
+  const rawAvatar = c.avatarUrl || "";
+  const resolvedAvatar = isCustomerStorageReference(rawAvatar)
+    ? (await resolveCustomerFileSignedUrlAsync(rawAvatar)) || ""
+    : rawAvatar;
+
+  const parsedAge =
+    typeof c.age === "number" && Number.isFinite(c.age) ? c.age : null;
+  const addr = c.completeAddress || c.address || "";
+  const phone = c.phoneNumber || c.contactNumber || "";
 
   return {
-    id: parsed.customer.id || "",
+    id: c.id || "",
     authUserId,
-    customerCode: parsed.customer.customerCode || "",
-    fullName: parsed.customer.fullName || "JM Customer",
-    age: null,
-    completeAddress: parsed.customer.address || "",
-    phoneNumber: parsed.customer.contactNumber || "",
-    companyName: parsed.customer.companyName || "",
-    contactNumber: parsed.customer.contactNumber || "",
-    email: parsed.customer.email || "",
-    address: parsed.customer.address || "",
-    avatarUrl: parsed.customer.avatarUrl || "",
-    profileCompleted: Boolean(parsed.customer.fullName),
-    createdAt: parsed.customer.createdAt || new Date().toISOString(),
+    customerCode: c.customerCode || "",
+    fullName: c.fullName || "JM Customer",
+    age: parsedAge,
+    completeAddress: addr,
+    address: addr,
+    phoneNumber: phone,
+    contactNumber: phone,
+    companyName: c.companyName || "",
+    email: c.email || "",
+    avatarUrl: resolvedAvatar,
+    isVerified: Boolean(c.isVerified),
+    profileCompleted: Boolean(
+      c.fullName && parsedAge && addr.trim().length >= 3 && phone.trim().length >= 7
+    ),
+    createdAt: c.createdAt || new Date().toISOString(),
   };
 }
 
@@ -372,38 +441,80 @@ export async function updateCustomerProfileAsync(
   authUserId: string,
   updates: {
     fullName: string;
-    companyName: string;
-    contactNumber: string;
-    address: string;
-    avatarUrl?: string;
+    age: string | number;
+    completeAddress: string;
+    phoneNumber: string;
+    companyName?: string;
+    avatarStorageRef?: string;
   }
-): Promise<{ success: boolean; profile?: CustomerProfile; error?: string }> {
+): Promise<{
+  success: boolean;
+  profile?: CustomerProfile;
+  errors?: {
+    fullName?: string;
+    age?: string;
+    completeAddress?: string;
+    phoneNumber?: string;
+  };
+  error?: string;
+}> {
   if (!isSupabaseConfigured() || !supabase) {
     return { success: false, error: "Supabase is not configured." };
   }
 
+  const fieldErrors: {
+    fullName?: string;
+    age?: string;
+    completeAddress?: string;
+    phoneNumber?: string;
+  } = {};
+
   const cleanName = updates.fullName.trim();
   if (cleanName.length < 2) {
-    return { success: false, error: "Full name must be at least 2 characters." };
+    fieldErrors.fullName = "Full name must be at least 2 characters.";
   }
 
-  const payload: {
-    full_name: string;
-    organization: string;
-    contact_number: string;
-    address: string;
-    avatar_url?: string;
-    updated_at: string;
-  } = {
+  const rawAge = String(updates.age ?? "").trim();
+  const parsedAge = Number.parseInt(rawAge, 10);
+  if (!rawAge || !/^\d+$/.test(rawAge) || !Number.isFinite(parsedAge)) {
+    fieldErrors.age = "Please enter your age.";
+  } else if (parsedAge < 13 || parsedAge > 120) {
+    fieldErrors.age = "Age must be between 13 and 120.";
+  }
+
+  const cleanAddr = updates.completeAddress.trim();
+  if (cleanAddr.length < 5) {
+    fieldErrors.completeAddress =
+      "Please enter your complete address (at least 5 characters).";
+  }
+
+  const phoneCheck = validatePhMobileNumber(updates.phoneNumber || "", true);
+  if (!phoneCheck.valid) {
+    fieldErrors.phoneNumber = phoneCheck.error || "Enter a valid phone number.";
+  }
+
+  if (Object.keys(fieldErrors).length > 0) {
+    return {
+      success: false,
+      errors: fieldErrors,
+      error: "Please fix the highlighted profile fields.",
+    };
+  }
+
+  const normalizedPhone = phoneCheck.normalized || updates.phoneNumber.trim();
+  const cleanCompany = (updates.companyName || "").trim();
+
+  const payload: Partial<CustomerRow> = {
     full_name: cleanName,
-    organization: updates.companyName.trim(),
-    contact_number: updates.contactNumber.trim(),
-    address: updates.address.trim(),
+    age: parsedAge,
+    address: cleanAddr,
+    contact_number: normalizedPhone,
+    organization: cleanCompany,
     updated_at: new Date().toISOString(),
   };
 
-  if (updates.avatarUrl !== undefined) {
-    payload.avatar_url = updates.avatarUrl;
+  if (updates.avatarStorageRef !== undefined) {
+    payload.avatar_url = updates.avatarStorageRef;
   }
 
   const { data, error } = await supabase
@@ -411,7 +522,7 @@ export async function updateCustomerProfileAsync(
     .update(payload)
     .eq("auth_user_id", authUserId)
     .select(
-      "id, auth_user_id, customer_code, full_name, organization, contact_number, email, address, avatar_url, created_at"
+      "id, auth_user_id, customer_code, full_name, age, organization, contact_number, email, address, avatar_url, is_verified, created_at"
     )
     .single();
 
@@ -422,14 +533,29 @@ export async function updateCustomerProfileAsync(
     };
   }
 
-  // Keep Supabase Auth metadata aligned in best-effort manner
   await supabase.auth.updateUser({
     data: {
       full_name: cleanName,
-      company_name: updates.companyName.trim(),
-      mobile_number: updates.contactNumber.trim(),
+      age: parsedAge,
+      complete_address: cleanAddr,
+      address: cleanAddr,
+      company_name: cleanCompany,
+      mobile_number: normalizedPhone,
     },
   });
+
+  await recordCustomerActivityAsync({
+    authUserId,
+    customerId: data.id,
+    category: "Account",
+    action: "Profile Updated",
+    detail: `Updated account details (${cleanName}, Age ${parsedAge}).`,
+  });
+
+  const rawAvatar = data.avatar_url || "";
+  const resolvedAvatar = isCustomerStorageReference(rawAvatar)
+    ? (await resolveCustomerFileSignedUrlAsync(rawAvatar)) || ""
+    : rawAvatar;
 
   return {
     success: true,
@@ -438,18 +564,49 @@ export async function updateCustomerProfileAsync(
       authUserId: data.auth_user_id || authUserId,
       customerCode: data.customer_code,
       fullName: data.full_name,
-      age: null,
-      completeAddress: data.address || "",
-      phoneNumber: data.contact_number || "",
+      age: data.age ?? parsedAge,
+      completeAddress: data.address || cleanAddr,
+      address: data.address || cleanAddr,
+      phoneNumber: data.contact_number || normalizedPhone,
+      contactNumber: data.contact_number || normalizedPhone,
       companyName: data.organization || "",
-      contactNumber: data.contact_number || "",
       email: data.email || "",
-      address: data.address || "",
-      avatarUrl: data.avatar_url || "",
-      profileCompleted: Boolean(data.full_name),
+      avatarUrl: resolvedAvatar,
+      isVerified: Boolean(data.is_verified),
+      profileCompleted: true,
       createdAt: data.created_at,
     },
   };
+}
+
+export async function updateCustomerAvatarInDatabaseAsync(
+  authUserId: string,
+  customerId: string,
+  storageRef: string
+): Promise<{ success: boolean; error?: string }> {
+  if (!isSupabaseConfigured() || !supabase) {
+    return { success: false, error: "Supabase is not configured." };
+  }
+  const { error } = await supabase
+    .from("customers")
+    .update({
+      avatar_url: storageRef,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("auth_user_id", authUserId);
+
+  if (error) {
+    return { success: false, error: error.message };
+  }
+
+  await recordCustomerActivityAsync({
+    authUserId,
+    customerId,
+    category: "Account",
+    action: "Profile Photo Updated",
+    detail: "Uploaded a new customer profile photo.",
+  });
+  return { success: true };
 }
 
 export async function updateCustomerPasswordAsync(
@@ -480,13 +637,59 @@ export async function updateCustomerPasswordAsync(
 }
 
 // ============================================================================
-// FINISHED GOODS INVENTORY CATALOG (Live read-only from Supabase)
+// PRODUCT CATALOG (Live Supabase Stock Apparel + Standard JM Maker Packages)
 // ============================================================================
 
-export async function fetchFinishedGoodsCatalogAsync(): Promise<
+const BUILTIN_PACKAGE_CATALOG: CustomerCatalogProduct[] =
+  ORDER_PACKAGE_OPTIONS.map((pkg, idx) => {
+    const specsByIdx = [
+      "Breathable drifit athletic mesh, full sublimation print, anti-fade ink, reinforced athletic stitching.",
+      "Quick-dry sports fabric upper jersey supporting V-Neck or Round Neck collar, chest crest, and back print.",
+      "Structured Polo Collar sublimation shirt tailored for organizations, coaching staff, and team events.",
+      "Lightweight athletic cut sleeveless jersey built for basketball leagues and high-intensity court play.",
+    ];
+    const colorsByIdx = [
+      "Red / Black / White",
+      "Black / Gold / Navy Blue",
+      "White / Red / Black",
+      "Maroon / Yellow / Royal Blue",
+    ];
+    const typesByIdx = [
+      "Full Sublimation Uniform",
+      "Upper Jersey",
+      "Team Polo Shirt",
+      "Sleeveless Jersey",
+    ];
+    return {
+      id: `JM-PKG-00${idx + 1}`,
+      skuCode: `JM-PKG-00${idx + 1}`,
+      name: pkg.label,
+      productType: typesByIdx[idx] || "Custom Apparel",
+      description: specsByIdx[idx] || "Custom JM Maker Sportswear package.",
+      colorway: colorsByIdx[idx] || "Red / Black / White",
+      specifications: specsByIdx[idx] || "",
+      sizeSummary: STANDARD_SIZES.join(", "),
+      unitPrice: pkg.price,
+      stockQty: 0,
+      unitOfMeasurement: idx === 0 ? "sets" : "pcs",
+      lowStockThreshold: DEFAULT_LOW_STOCK_THRESHOLD,
+      availabilityStatus: "Made to Order",
+      source: "custom_package",
+      sizes: STANDARD_SIZES.map((s, sIdx) => ({
+        sizeLabel: s,
+        stockQty: 0,
+        sortOrder: sIdx,
+      })),
+      updatedAt: new Date().toISOString(),
+    };
+  });
+
+export async function fetchCustomerProductCatalogAsync(): Promise<
   CustomerCatalogProduct[]
 > {
-  if (!isSupabaseConfigured() || !supabase) return [];
+  if (!isSupabaseConfigured() || !supabase) {
+    return [...BUILTIN_PACKAGE_CATALOG];
+  }
 
   const { data: items, error: itemsErr } = await supabase
     .from("inventory_items")
@@ -497,8 +700,8 @@ export async function fetchFinishedGoodsCatalogAsync(): Promise<
     .order("item_name", { ascending: true });
 
   if (itemsErr || !items) {
-    logWarn("CustomerPortalService", "Failed to load Finished Goods catalog.", itemsErr);
-    return [];
+    logWarn("CustomerPortalService", "Failed to load Product Catalog.", itemsErr);
+    return [...BUILTIN_PACKAGE_CATALOG];
   }
 
   const itemRows = items as InventoryItemRow[];
@@ -522,7 +725,7 @@ export async function fetchFinishedGoodsCatalogAsync(): Promise<
     }
   }
 
-  return itemRows.map((row) => {
+  const stockProducts: CustomerCatalogProduct[] = itemRows.map((row) => {
     const rawSizes = sizesByItem.get(row.id) || [];
     const sortedCodes = sortSizeCodes(rawSizes.map((s) => s.sizeLabel));
     const sortedSizes: CustomerCatalogSizeStock[] = sortedCodes.map(
@@ -539,7 +742,10 @@ export async function fetchFinishedGoodsCatalogAsync(): Promise<
     );
 
     const qty = Math.max(0, Math.floor(Number(row.qty) || 0));
-    const threshold = Math.max(0, Math.floor(Number(row.low_stock_threshold) || 10));
+    const threshold = Math.max(
+      0,
+      Math.floor(Number(row.low_stock_threshold) || DEFAULT_LOW_STOCK_THRESHOLD)
+    );
     const availabilityStatus: CustomerCatalogProduct["availabilityStatus"] =
       qty <= 0 ? "Out of Stock" : qty <= threshold ? "Low Stock" : "In Stock";
 
@@ -548,30 +754,38 @@ export async function fetchFinishedGoodsCatalogAsync(): Promise<
       skuCode: row.sku_code || "SKU",
       name: row.item_name || "Sportswear Item",
       productType: row.product_subcategory || "Stock Apparel",
-      description: row.product_description || "",
-      colorway: row.color_info || "",
-      specifications: row.product_description || "",
+      description:
+        row.product_description || "Ready-to-order JM Maker sportswear item.",
+      colorway: row.color_info || "Standard Colorway",
+      specifications: row.product_description || "Athletic sports fabric",
       sizeSummary:
         sortedSizes.length > 0
           ? sortedSizes.map((s) => s.sizeLabel).join(", ")
-          : row.size_info || "Standard Sizes",
+          : row.size_info || STANDARD_SIZES.join(", "),
       unitPrice: Number(row.unit_price) || 0,
       stockQty: qty,
       unitOfMeasurement: "pcs",
       lowStockThreshold: threshold,
       availabilityStatus,
+      source: "finished_goods",
       imageUrl: row.image_url || undefined,
       sizes: sortedSizes,
       updatedAt: row.updated_at,
     };
   });
+
+  return [...stockProducts, ...BUILTIN_PACKAGE_CATALOG];
 }
 
 // ============================================================================
-// CUSTOMER CUSTOM ORDER REQUESTS & 8-STAGE STATUS TRACKING
+// CUSTOM ORDER REQUESTS & 10-STAGE STATUS MAPPING
 // ============================================================================
 
-function mapOrderRequestRow(row: CustomerOrderRequestRow): CustomerOrderRequest {
+async function mapOrderRequestRowAsync(
+  row: CustomerOrderRequestRow,
+  orderCodeByUuid?: Map<string, string>,
+  customerCodeByUuid?: Map<string, string>
+): Promise<CustomerOrderRequest> {
   const rawBreakdown =
     row.size_breakdown && typeof row.size_breakdown === "object"
       ? (row.size_breakdown as Record<string, unknown>)
@@ -595,10 +809,21 @@ function mapOrderRequestRow(row: CustomerOrderRequestRow): CustomerOrderRequest 
     }
   }
 
+  const rawAttachment = row.attachment_url || null;
+  const resolvedAttachment = rawAttachment
+    ? await resolveCustomerFileSignedUrlAsync(rawAttachment)
+    : null;
+
+  const rawStatus =
+    row.status === "Quotation in Progress"
+      ? "Under Review"
+      : row.status || "Submitted";
+
   return {
     id: row.id,
     referenceCode: row.reference_code,
     customerId: row.customer_id,
+    customerCode: customerCodeByUuid?.get(row.customer_id) || "",
     customerName: row.customer_name,
     companyName: row.company_name || "",
     contactInfo: row.contact_info,
@@ -614,41 +839,27 @@ function mapOrderRequestRow(row: CustomerOrderRequestRow): CustomerOrderRequest 
     unitOfMeasurement: (row.unit_of_measurement || "pcs") as OrderUnitOfMeasurement,
     targetDeliveryDate: row.target_delivery_date || null,
     additionalInstructions: row.additional_instructions || "",
-    attachmentUrl: row.attachment_url || null,
+    attachmentUrl: resolvedAttachment || rawAttachment,
+    rawAttachmentRef: rawAttachment,
     attachmentName: row.attachment_name || null,
     attachmentMimeType: row.attachment_mime_type || null,
     attachmentSizeBytes: row.attachment_size_bytes ?? null,
-    status: (row.status || "Submitted") as CustomerOrderRequestStatus,
+    status: rawStatus as CustomerOrderRequestStatus,
     quotedAmount: row.quoted_amount !== null ? Number(row.quoted_amount) : null,
-    ownerNotes: row.owner_notes || "",
-    customerCode: "",
+    ownerNotes: row.owner_response_notes || "",
     linkedOrderId: row.linked_order_id || null,
-    deliveryReference: null,
-    dispatchDate: null,
-    expectedDeliveryDate: row.target_delivery_date || null,
-    actualDeliveryDate: null,
+    linkedOrderCode: row.linked_order_id
+      ? orderCodeByUuid?.get(row.linked_order_id) || null
+      : null,
+    deliveryReference: row.delivery_reference || null,
+    dispatchDate: row.dispatch_date || null,
+    expectedDeliveryDate:
+      row.expected_delivery_date || row.target_delivery_date || null,
+    actualDeliveryDate: row.actual_delivery_date || null,
     statusHistory,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
-}
-
-export async function fetchCustomerOrderRequestsAsync(): Promise<
-  CustomerOrderRequest[]
-> {
-  if (!isSupabaseConfigured() || !supabase) return [];
-
-  const { data, error } = await supabase
-    .from("customer_order_requests")
-    .select("*")
-    .order("created_at", { ascending: false });
-
-  if (error || !data) {
-    logWarn("CustomerPortalService", "Failed to fetch customer order requests.", error);
-    return [];
-  }
-
-  return (data as CustomerOrderRequestRow[]).map(mapOrderRequestRow);
 }
 
 export async function submitCustomerOrderRequestAsync(
@@ -706,7 +917,7 @@ export async function submitCustomerOrderRequestAsync(
     };
   }
 
-  const mapped = mapOrderRequestRow(parsed.request);
+  const mapped = await mapOrderRequestRowAsync(parsed.request);
   return {
     success: true,
     request: mapped,
@@ -716,6 +927,9 @@ export async function submitCustomerOrderRequestAsync(
 
 export async function cancelCustomerOrderRequestAsync(
   requestId: string,
+  authUserId?: string,
+  customerId?: string,
+  referenceCode?: string,
   reason = "Cancelled by customer via Customer Portal"
 ): Promise<{ success: boolean; referenceCode?: string; error?: string }> {
   if (!isSupabaseConfigured() || !supabase) {
@@ -744,30 +958,338 @@ export async function cancelCustomerOrderRequestAsync(
     };
   }
 
+  if (authUserId && customerId) {
+    await recordCustomerActivityAsync({
+      authUserId,
+      customerId,
+      category: "Order",
+      action: `Cancelled ${parsed.referenceCode || referenceCode || "Order"}`,
+      detail: reason,
+    });
+  }
+
   return { success: true, referenceCode: parsed.referenceCode };
 }
 
 // ============================================================================
-// CUSTOMER NOTIFICATIONS
+// FULL CUSTOMER PORTAL LIVE SNAPSHOT (Strictly RLS-Scoped — Zero Fabricated Data)
 // ============================================================================
 
-export async function fetchCustomerNotificationsAsync(): Promise<
-  CustomerNotification[]
-> {
-  if (!isSupabaseConfigured() || !supabase) return [];
+function mapCustomOrderRowForCustomer(row: CustomOrderRow): CustomOrder {
+  const totalAmount = Number(row.total_amount) || 0;
+  const amountPaid = Number(row.amount_paid) || 0;
+  return {
+    id: row.order_code,
+    customerId: row.customer_id || undefined,
+    clientName: row.client_name,
+    teamName: row.team_name || undefined,
+    clientContact: row.client_contact,
+    sublimationType: row.sublimation_type,
+    designDetails: row.design_details,
+    colorway: row.colorway,
+    printingOption: row.printing_option,
+    orderNotes: row.order_notes,
+    unitPrice: Number(row.unit_price) || 0,
+    sizes: { XS: 0, S: 0, M: 0, L: 0, XL: 0, XXL: 0 },
+    totalQty: Math.max(1, Number(row.total_qty) || 1),
+    discountAmount: Number(row.discount_amount) || 0,
+    totalAmount,
+    amountPaid,
+    remainingBalance:
+      row.remaining_balance !== undefined
+        ? Number(row.remaining_balance)
+        : computeRemainingBalance(totalAmount, amountPaid),
+    paymentStatus:
+      row.payment_status || computeOrderPaymentStatus(totalAmount, amountPaid),
+    stage: row.stage,
+    specsVerified: Boolean(row.specs_verified),
+    createdAt: row.order_date || row.created_at,
+    fulfilledAt: row.fulfilled_at || undefined,
+    jerseyTemplateImage: row.jersey_template_url || undefined,
+    jerseyTemplateName: row.jersey_template_name || undefined,
+  };
+}
 
-  const { data, error } = await supabase
-    .from("customer_notifications")
-    .select("*")
-    .order("created_at", { ascending: false })
-    .limit(40);
+export interface CustomerPortalSnapshot {
+  profile: CustomerProfile;
+  catalogProducts: CustomerCatalogProduct[];
+  requests: CustomerOrderRequest[];
+  linkedPosOrders: CustomOrder[];
+  transactions: CustomerTransactionRow[];
+  payments: CustomerPaymentMonitorRow[];
+  deliveries: CustomerDeliveryMonitorRow[];
+  documents: CustomerDocumentRecord[];
+  notifications: CustomerNotification[];
+  activities: CustomerActivityEntry[];
+}
 
-  if (error || !data) {
-    logWarn("CustomerPortalService", "Failed to load customer notifications.", error);
-    return [];
+export async function fetchCustomerPortalSnapshotAsync(
+  authUserId: string
+): Promise<CustomerPortalSnapshot | null> {
+  if (!isSupabaseConfigured() || !supabase) return null;
+
+  const loadedProfile = await fetchCustomerProfileAsync(authUserId);
+  if (!loadedProfile) return null;
+
+  const [
+    catalogProducts,
+    requestsRes,
+    ordersRes,
+    salesRes,
+    notifsRes,
+    actsRes,
+  ] = await Promise.all([
+    fetchCustomerProductCatalogAsync(),
+    supabase
+      .from("customer_order_requests")
+      .select("*")
+      .order("created_at", { ascending: false }),
+    supabase
+      .from("custom_orders")
+      .select("*")
+      .order("created_at", { ascending: false }),
+    supabase
+      .from("sales_transactions")
+      .select("*")
+      .order("recorded_at", { ascending: false }),
+    supabase
+      .from("customer_notifications")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(40),
+    supabase
+      .from("customer_activities")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(40),
+  ]);
+
+  const rawOrders = (ordersRes.data || []) as CustomOrderRow[];
+  const orderCodeByUuid = new Map<string, string>();
+  for (const ord of rawOrders) {
+    orderCodeByUuid.set(ord.id, ord.order_code);
+  }
+  const customerCodeByUuid = new Map<string, string>([
+    [loadedProfile.id, loadedProfile.customerCode],
+  ]);
+
+  const rawRequests = (requestsRes.data || []) as CustomerOrderRequestRow[];
+  const requests = await Promise.all(
+    rawRequests.map((row) =>
+      mapOrderRequestRowAsync(row, orderCodeByUuid, customerCodeByUuid)
+    )
+  );
+
+  const linkedPosOrders = rawOrders.map(mapCustomOrderRowForCustomer);
+
+  // A. Transaction History (strictly from real public.sales_transactions rows)
+  const rawSales = (salesRes.data || []) as SalesLogbookRow[];
+  const transactions: CustomerTransactionRow[] = rawSales.map((row) => ({
+    transactionRef: row.log_no,
+    orderNumber:
+      row.order_reference ||
+      (row.order_id ? orderCodeByUuid.get(row.order_id) : "") ||
+      "—",
+    transactionDate: row.transaction_date || row.recorded_at,
+    productDescription: row.particulars,
+    quantity: Math.max(1, Number(row.qty) || 1),
+    transactionValue: Number(row.amount_paid) || 0,
+    paymentMethod: row.payment_method || "Cash",
+    paymentType: row.payment_type,
+    isVerified: row.is_verified !== false,
+  }));
+
+  // B. Payment Monitoring (strictly from customer's own public.custom_orders)
+  const payments: CustomerPaymentMonitorRow[] = rawOrders.map((ord) => {
+    const firstSale = rawSales.find(
+      (s) => s.order_id === ord.id || s.order_reference === ord.order_code
+    );
+    const matchingReq = requests.find((r) => r.linkedOrderId === ord.id);
+    const totalAmt = Number(ord.total_amount) || 0;
+    const paidAmt = Number(ord.amount_paid) || 0;
+    const balance = computeRemainingBalance(totalAmt, paidAmt);
+    const payStatus: CustomerPaymentMonitorRow["paymentStatus"] =
+      balance <= 0 ? "Paid" : paidAmt > 0 ? "Partially Paid" : "Unpaid";
+
+    return {
+      invoiceNumber:
+        firstSale?.or_number || `INV-${ord.order_code.replace(/^#/, "")}`,
+      orderNumber: ord.order_code,
+      invoiceDate: ord.order_date || ord.created_at,
+      productDescription: ord.sublimation_type,
+      invoiceAmount: totalAmt,
+      amountPaid: paidAmt,
+      outstandingBalance: balance,
+      paymentDueDate: matchingReq?.targetDeliveryDate || "Upon Release",
+      paymentStatus: payStatus,
+    };
+  });
+
+  // C. Delivery Monitoring (strictly from real requests & production orders)
+  const deliveries: CustomerDeliveryMonitorRow[] = [];
+  for (const r of requests) {
+    if (
+      r.deliveryReference ||
+      r.dispatchDate ||
+      r.actualDeliveryDate ||
+      [
+        "In Production",
+        "Ready for Delivery",
+        "Dispatched",
+        "Delivered",
+        "Completed",
+      ].includes(r.status)
+    ) {
+      deliveries.push({
+        deliveryRef:
+          r.deliveryReference || `DLV-${r.referenceCode.replace(/^REQ-/, "")}`,
+        orderNumber: r.linkedOrderCode || r.referenceCode,
+        productDescription: r.productDescription,
+        dispatchDate: r.dispatchDate || "Pending Dispatch",
+        expectedDeliveryDate:
+          r.expectedDeliveryDate || r.targetDeliveryDate || "To Be Scheduled",
+        actualDeliveryDate: r.actualDeliveryDate || "Pending Delivery",
+        deliveryStatus: r.status,
+      });
+    }
+  }
+  for (const ord of linkedPosOrders) {
+    const alreadyCovered = deliveries.some((d) => d.orderNumber === ord.id);
+    if (!alreadyCovered) {
+      deliveries.push({
+        deliveryRef: `DLV-${ord.id.replace(/^#/, "")}`,
+        orderNumber: ord.id,
+        productDescription: ord.sublimationType,
+        dispatchDate:
+          ord.stage === "Released"
+            ? ord.fulfilledAt || "Dispatched"
+            : "Pending Dispatch",
+        expectedDeliveryDate: "Scheduled by JM Maker",
+        actualDeliveryDate:
+          ord.stage === "Released"
+            ? ord.fulfilledAt || "Delivered"
+            : "Pending Delivery",
+        deliveryStatus: ord.stage === "Released" ? "Delivered" : ord.stage,
+      });
+    }
   }
 
-  return (data as CustomerNotificationRow[]).map((row) => ({
+  // D. Authorized Customer Documents (derived strictly from real database rows)
+  const documents: CustomerDocumentRecord[] = [];
+  for (const r of requests) {
+    documents.push({
+      id: `DOC-SO-${r.id}`,
+      docNumber: `SO-${r.referenceCode.replace(/^REQ-/, "")}`,
+      docType: "Sales Order",
+      title: `Custom Order Request — ${r.productDescription}`,
+      relatedOrderRef: r.linkedOrderCode || r.referenceCode,
+      dateIssued: r.createdAt,
+      statusLabel: r.status,
+      amount: r.quotedAmount,
+      summaryLines: [
+        `Customer: ${r.customerName}${r.companyName ? ` (${r.companyName})` : ""}`,
+        `Contact: ${r.contactInfo}`,
+        `Product: ${r.productDescription}`,
+        `Quantity: ${r.quantity} ${r.unitOfMeasurement}`,
+        r.colorOptions.length ? `Colors: ${r.colorOptions.join(" / ")}` : "",
+        r.designSpecOptions.length
+          ? `Design Specs: ${r.designSpecOptions.join(", ")}`
+          : "",
+        r.requestedSpecs ? `Notes: ${r.requestedSpecs}` : "",
+      ].filter(Boolean),
+    });
+
+    if (r.quotedAmount !== null || r.status === "Quotation Sent") {
+      documents.push({
+        id: `DOC-QT-${r.id}`,
+        docNumber: `QT-${r.referenceCode.replace(/^REQ-/, "")}`,
+        docType: "Quotation",
+        title: `Official Quotation — ${r.productDescription}`,
+        relatedOrderRef: r.referenceCode,
+        dateIssued: r.updatedAt,
+        statusLabel: r.status,
+        amount: r.quotedAmount,
+        summaryLines: [
+          `Quotation For: ${r.customerName}`,
+          `Item: ${r.productDescription} (${r.quantity} ${r.unitOfMeasurement})`,
+          `Quoted Total: ${
+            r.quotedAmount !== null ? `₱${r.quotedAmount.toFixed(2)}` : "Pending"
+          }`,
+          r.ownerNotes ? `JM Maker Note: ${r.ownerNotes}` : "",
+        ].filter(Boolean),
+      });
+    }
+
+    if (
+      ["Ready for Delivery", "Dispatched", "Delivered", "Completed"].includes(
+        r.status
+      )
+    ) {
+      documents.push({
+        id: `DOC-DR-${r.id}`,
+        docNumber:
+          r.deliveryReference || `DR-${r.referenceCode.replace(/^REQ-/, "")}`,
+        docType: "Delivery Receipt",
+        title: `Delivery Receipt — ${r.productDescription}`,
+        relatedOrderRef: r.linkedOrderCode || r.referenceCode,
+        dateIssued: r.actualDeliveryDate || r.dispatchDate || r.updatedAt,
+        statusLabel: r.status,
+        amount: r.quotedAmount,
+        summaryLines: [
+          `Recipient: ${r.customerName}`,
+          `Delivery Address: ${loadedProfile.completeAddress || "On file"}`,
+          `Items: ${r.productDescription} (${r.quantity} ${r.unitOfMeasurement})`,
+          `Dispatch Date: ${r.dispatchDate || "Pending"}`,
+          `Delivery Status: ${r.status}`,
+        ],
+      });
+    }
+
+    if (r.attachmentUrl && r.attachmentName) {
+      documents.push({
+        id: `DOC-ATT-${r.id}`,
+        docNumber: `SPEC-${r.referenceCode.replace(/^REQ-/, "")}`,
+        docType: "Product Document",
+        title: r.attachmentName,
+        relatedOrderRef: r.referenceCode,
+        dateIssued: r.createdAt,
+        statusLabel: "Attached File",
+        amount: null,
+        summaryLines: [
+          `Attached to: ${r.referenceCode} — ${r.productDescription}`,
+          `File Name: ${r.attachmentName}`,
+        ],
+        attachmentDataUrl: r.attachmentUrl,
+        attachmentFileName: r.attachmentName,
+        attachmentMimeType: r.attachmentMimeType,
+      });
+    }
+  }
+
+  for (const p of payments) {
+    documents.push({
+      id: `DOC-INV-${p.invoiceNumber}-${p.orderNumber}`,
+      docNumber: p.invoiceNumber,
+      docType: "Invoice",
+      title: `Billing Invoice — ${p.productDescription}`,
+      relatedOrderRef: p.orderNumber,
+      dateIssued: p.invoiceDate,
+      statusLabel: p.paymentStatus,
+      amount: p.invoiceAmount,
+      summaryLines: [
+        `Billed To: ${loadedProfile.fullName}`,
+        `Order Reference: ${p.orderNumber}`,
+        `Invoice Total: ₱${p.invoiceAmount.toFixed(2)}`,
+        `Amount Paid: ₱${p.amountPaid.toFixed(2)}`,
+        `Outstanding Balance: ₱${p.outstandingBalance.toFixed(2)}`,
+        `Payment Status: ${p.paymentStatus}`,
+      ],
+    });
+  }
+
+  const notifications: CustomerNotification[] = (
+    (notifsRes.data || []) as CustomerNotificationRow[]
+  ).map((row) => ({
     id: row.id,
     customerId: row.customer_id,
     requestId: row.request_id || null,
@@ -777,6 +1299,30 @@ export async function fetchCustomerNotificationsAsync(): Promise<
     isRead: Boolean(row.is_read),
     createdAt: row.created_at,
   }));
+
+  const activities: CustomerActivityEntry[] = (
+    (actsRes.data || []) as CustomerActivityRow[]
+  ).map((row) => ({
+    id: row.id,
+    customerId: row.customer_id,
+    category: row.category || "Account",
+    action: row.action,
+    detail: row.detail || "",
+    timestamp: row.created_at,
+  }));
+
+  return {
+    profile: loadedProfile,
+    catalogProducts,
+    requests,
+    linkedPosOrders,
+    transactions,
+    payments,
+    deliveries,
+    documents,
+    notifications,
+    activities,
+  };
 }
 
 export async function markCustomerNotificationsReadAsync(
@@ -795,7 +1341,161 @@ export async function markCustomerNotificationsReadAsync(
 }
 
 // ============================================================================
-// LIVE REALTIME SUBSCRIPTION (Inventory, Own Requests & Notifications)
+// OWNER DASHBOARD ADMIN MODULE HELPERS (Live Supabase)
+// ============================================================================
+
+export async function ownerFetchCustomerPortalAdminDataAsync(): Promise<{
+  requests: CustomerOrderRequest[];
+  registeredCustomers: CustomerProfile[];
+}> {
+  if (!isSupabaseConfigured() || !supabase) {
+    return { requests: [], registeredCustomers: [] };
+  }
+
+  const [reqsRes, custsRes, ordersRes] = await Promise.all([
+    supabase
+      .from("customer_order_requests")
+      .select("*")
+      .order("created_at", { ascending: false }),
+    supabase
+      .from("customers")
+      .select(
+        "id, auth_user_id, customer_code, full_name, age, address, contact_number, email, organization, avatar_url, account_type, is_verified, created_at, updated_at"
+      )
+      .order("created_at", { ascending: false }),
+    supabase.from("custom_orders").select("id, order_code"),
+  ]);
+
+  const orderCodeByUuid = new Map<string, string>();
+  for (const ord of (ordersRes.data || []) as Array<{
+    id: string;
+    order_code: string;
+  }>) {
+    orderCodeByUuid.set(ord.id, ord.order_code);
+  }
+
+  const rawCustomers = (custsRes.data || []) as CustomerRow[];
+  const customerCodeByUuid = new Map<string, string>();
+  for (const c of rawCustomers) {
+    customerCodeByUuid.set(c.id, c.customer_code);
+  }
+
+  const registeredCustomers: CustomerProfile[] = rawCustomers
+    .filter((c) => c.account_type === "registered" || Boolean(c.auth_user_id))
+    .map((c) => ({
+      id: c.id,
+      authUserId: c.auth_user_id || "",
+      customerCode: c.customer_code,
+      fullName: c.full_name,
+      age: c.age ?? null,
+      completeAddress: c.address || "",
+      address: c.address || "",
+      phoneNumber: c.contact_number || "",
+      contactNumber: c.contact_number || "",
+      companyName: c.organization || "",
+      email: c.email || "",
+      avatarUrl: c.avatar_url || "",
+      isVerified: Boolean(c.is_verified),
+      profileCompleted: Boolean(c.full_name),
+      createdAt: c.created_at,
+      updatedAt: c.updated_at,
+    }));
+
+  const rawRequests = (reqsRes.data || []) as CustomerOrderRequestRow[];
+  const requests = await Promise.all(
+    rawRequests.map((r) =>
+      mapOrderRequestRowAsync(r, orderCodeByUuid, customerCodeByUuid)
+    )
+  );
+
+  return { requests, registeredCustomers };
+}
+
+export async function ownerUpdateOrderRequestInSupabaseAsync(
+  requestId: string,
+  updates: {
+    status: CustomerOrderRequestStatus;
+    quotedAmount: number | null;
+    ownerNotes: string;
+    dispatchDate?: string | null;
+    expectedDeliveryDate?: string | null;
+    actualDeliveryDate?: string | null;
+  }
+): Promise<{
+  success: boolean;
+  request?: CustomerOrderRequest;
+  error?: string;
+}> {
+  if (!isSupabaseConfigured() || !supabase) {
+    return { success: false, error: "Supabase is not configured." };
+  }
+
+  const { data, error } = await supabase.rpc(
+    "owner_update_customer_order_request",
+    {
+      p_request_id: requestId,
+      p_status: updates.status,
+      p_quoted_amount: updates.quotedAmount,
+      p_owner_notes: updates.ownerNotes.trim(),
+      p_dispatch_date: updates.dispatchDate || null,
+      p_expected_delivery_date: updates.expectedDeliveryDate || null,
+      p_actual_delivery_date: updates.actualDeliveryDate || null,
+    }
+  );
+
+  if (error) {
+    return { success: false, error: error.message };
+  }
+
+  const parsed = data as {
+    success?: boolean;
+    error?: string;
+    request?: CustomerOrderRequestRow;
+  } | null;
+
+  if (!parsed?.success || !parsed.request) {
+    return {
+      success: false,
+      error: parsed?.error || "Unable to update customer order request.",
+    };
+  }
+
+  const mapped = await mapOrderRequestRowAsync(parsed.request);
+  return { success: true, request: mapped };
+}
+
+export async function ownerLinkRequestToOrderInSupabaseAsync(
+  requestId: string,
+  orderCode: string
+): Promise<{ success: boolean; error?: string }> {
+  if (!isSupabaseConfigured() || !supabase) {
+    return { success: false, error: "Supabase is not configured." };
+  }
+
+  const { data, error } = await supabase.rpc(
+    "owner_link_customer_request_to_order",
+    {
+      p_request_id: requestId,
+      p_order_code: orderCode,
+    }
+  );
+
+  if (error) {
+    return { success: false, error: error.message };
+  }
+
+  const parsed = data as { success?: boolean; error?: string } | null;
+  if (!parsed?.success) {
+    return {
+      success: false,
+      error: parsed?.error || "Unable to link request to POS order.",
+    };
+  }
+  return { success: true };
+}
+
+// ============================================================================
+// LIVE REALTIME SUBSCRIPTIONS (Customer Portal & Owner Admin)
 // ============================================================================
 
 export function subscribeToCustomerPortalRealtime(
@@ -840,6 +1540,57 @@ export function subscribeToCustomerPortalRealtime(
         table: "customer_notifications",
         filter: `customer_auth_user_id=eq.${authUserId}`,
       },
+      trigger
+    )
+    .on(
+      "postgres_changes",
+      {
+        event: "*",
+        schema: "public",
+        table: "customer_activities",
+        filter: `customer_auth_user_id=eq.${authUserId}`,
+      },
+      trigger
+    )
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "custom_orders" },
+      trigger
+    )
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "sales_transactions" },
+      trigger
+    )
+    .subscribe();
+
+  return () => {
+    if (debounceTimer) window.clearTimeout(debounceTimer);
+    void supabase?.removeChannel(channel);
+  };
+}
+
+export function subscribeToOwnerCustomerPortalRealtime(
+  onChange: () => void
+): () => void {
+  if (!isSupabaseConfigured() || !supabase) return () => {};
+
+  let debounceTimer: number | undefined;
+  const trigger = (): void => {
+    if (debounceTimer) window.clearTimeout(debounceTimer);
+    debounceTimer = window.setTimeout(() => onChange(), 400);
+  };
+
+  const channel = supabase
+    .channel("owner-customer-portal-admin")
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "customer_order_requests" },
+      trigger
+    )
+    .on(
+      "postgres_changes",
+      { event: "*", schema: "public", table: "customers" },
       trigger
     )
     .subscribe();

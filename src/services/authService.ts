@@ -40,12 +40,21 @@ const LEGACY_DEFAULT_PASSWORD_OVERRIDE_KEY = "jm_owner_default_pw_override";
 
 interface LocalCustomerAccount {
   fullName: string;
+  age: number;
+  completeAddress: string;
   companyName: string;
   email: string;
   mobileNumber: string;
   password: string;
   customerCode: string;
   createdAt: string;
+}
+
+export interface AccountLoginModeResult {
+  exists: boolean;
+  role?: "owner_manager" | "customer";
+  isVerified?: boolean;
+  requiresOtp?: boolean;
 }
 
 function getRegisteredCustomerAccounts(): LocalCustomerAccount[] {
@@ -161,11 +170,26 @@ export function validateCustomerRegistration(
 ): ValidationResult {
   const errors: ValidationResult["errors"] = {};
   const normalizedEmail = data.email.trim().toLowerCase();
+  const rawAge = String(data.age ?? "").trim();
+  const parsedAge = Number.parseInt(rawAge, 10);
 
   if (!data.fullName.trim()) {
     errors.fullName = "Please enter your full name.";
   } else if (data.fullName.trim().length < 2) {
     errors.fullName = "Full name must be at least 2 characters.";
+  }
+
+  if (!rawAge || !/^\d+$/.test(rawAge) || !Number.isFinite(parsedAge)) {
+    errors.age = "Please enter your age.";
+  } else if (parsedAge < 13 || parsedAge > 120) {
+    errors.age = "Age must be between 13 and 120.";
+  }
+
+  if (!data.completeAddress || !data.completeAddress.trim()) {
+    errors.completeAddress = "Please enter your complete address.";
+  } else if (data.completeAddress.trim().length < 5) {
+    errors.completeAddress =
+      "Please enter a more complete address (at least 5 characters).";
   }
 
   if (!normalizedEmail) {
@@ -195,12 +219,6 @@ export function validateCustomerRegistration(
     errors.password = "Password must be at least 8 characters long.";
   }
 
-  if (!data.confirmPassword) {
-    errors.confirmPassword = "Please confirm your password.";
-  } else if (data.password !== data.confirmPassword) {
-    errors.confirmPassword = "Passwords do not match.";
-  }
-
   return {
     isValid: Object.keys(errors).length === 0,
     errors,
@@ -216,12 +234,20 @@ function registerLocalCustomerAccount(
   const accounts = getRegisteredCustomerAccounts();
   const normalizedEmail = data.email.trim().toLowerCase();
   const phoneCheck = validatePhMobileNumber(data.mobileNumber || "", false);
-  const normalizedMobile = phoneCheck.valid ? phoneCheck.normalized : "";
+  const normalizedMobile = phoneCheck.valid
+    ? phoneCheck.normalized
+    : data.mobileNumber.trim();
+  const parsedAge = Number.parseInt(String(data.age ?? "").trim(), 10);
+  const safeAge = Number.isFinite(parsedAge)
+    ? Math.min(120, Math.max(13, parsedAge))
+    : 18;
   const customerCode = `CUST-${String(accounts.length + 1).padStart(4, "0")}`;
 
   const created: LocalCustomerAccount = {
     fullName: data.fullName.trim(),
-    companyName: (data.companyName || "").trim(),
+    age: safeAge,
+    completeAddress: data.completeAddress.trim(),
+    companyName: "",
     email: normalizedEmail,
     mobileNumber: normalizedMobile,
     password: data.password,
@@ -236,6 +262,8 @@ function registerLocalCustomerAccount(
     email: created.email,
     mobileNumber: created.mobileNumber,
     ownerName: created.fullName,
+    age: created.age,
+    address: created.completeAddress,
     companyName: created.companyName,
     customerCode: created.customerCode,
     loggedInAt: formatLoginTimeNow(),
@@ -579,7 +607,9 @@ async function resolveSupabaseUserSession(
     String(user.user_metadata?.role || "").toLowerCase() === "customer";
   const { data: existingCust } = await supabase
     .from("customers")
-    .select("id, customer_code, full_name, organization, contact_number, email, address, avatar_url")
+    .select(
+      "id, customer_code, full_name, age, organization, contact_number, email, address, avatar_url, is_verified"
+    )
     .eq("auth_user_id", user.id)
     .maybeSingle();
 
@@ -587,18 +617,29 @@ async function resolveSupabaseUserSession(
     let custRecord = existingCust;
     if (!custRecord) {
       const { data: rpcData } = await supabase.rpc("ensure_customer_profile");
-      const rpcCust = (rpcData as { success?: boolean; customer?: Record<string, string> } | null)
-        ?.customer;
+      const rpcCust = (
+        rpcData as {
+          success?: boolean;
+          customer?: Record<string, unknown>;
+        } | null
+      )?.customer;
       if (rpcCust) {
         custRecord = {
-          id: rpcCust.id || "",
-          customer_code: rpcCust.customerCode || "",
-          full_name: rpcCust.fullName || "",
-          organization: rpcCust.companyName || "",
-          contact_number: rpcCust.contactNumber || "",
-          email: rpcCust.email || email,
-          address: rpcCust.address || "",
-          avatar_url: rpcCust.avatarUrl || "",
+          id: String(rpcCust.id || ""),
+          customer_code: String(rpcCust.customerCode || ""),
+          full_name: String(rpcCust.fullName || ""),
+          age:
+            typeof rpcCust.age === "number"
+              ? rpcCust.age
+              : rpcCust.age
+              ? Number(rpcCust.age)
+              : null,
+          organization: String(rpcCust.companyName || ""),
+          contact_number: String(rpcCust.contactNumber || ""),
+          email: String(rpcCust.email || email),
+          address: String(rpcCust.address || ""),
+          avatar_url: String(rpcCust.avatarUrl || ""),
+          is_verified: Boolean(rpcCust.isVerified),
         };
       }
     }
@@ -624,10 +665,15 @@ async function resolveSupabaseUserSession(
         "",
       customerId: custRecord?.id || undefined,
       customerCode: custRecord?.customer_code || undefined,
-      address: custRecord?.address || "",
+      age: custRecord?.age ?? null,
+      address:
+        custRecord?.address ||
+        (user.user_metadata?.complete_address as string | undefined) ||
+        "",
       avatarUrl: custRecord?.avatar_url || "",
       loggedInAt: formatLoginTimeNow(),
       role: "customer",
+      authMode: "supabase",
     };
   }
 
@@ -649,9 +695,65 @@ async function resolveSupabaseUserSession(
   };
 }
 
+export async function checkAccountLoginModeAsync(
+  email: string
+): Promise<AccountLoginModeResult> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail || !EMAIL_PATTERN.test(cleanEmail)) {
+    return { exists: false };
+  }
+
+  if (!isSupabaseConfigured() || !supabase) {
+    const ownerMatch = getRegisteredOwnerAccounts().some(
+      (acc) => acc.email.toLowerCase() === cleanEmail
+    );
+    if (ownerMatch) {
+      return {
+        exists: true,
+        role: "owner_manager",
+        isVerified: true,
+        requiresOtp: true,
+      };
+    }
+    const custMatch = getRegisteredCustomerAccounts().some(
+      (acc) => acc.email.toLowerCase() === cleanEmail
+    );
+    if (custMatch) {
+      return {
+        exists: true,
+        role: "customer",
+        isVerified: true,
+        requiresOtp: false,
+      };
+    }
+    return { exists: false };
+  }
+
+  const { data, error } = await supabase.rpc("check_account_login_mode", {
+    p_email: cleanEmail,
+  });
+
+  if (error || !data || typeof data !== "object" || Array.isArray(data)) {
+    return { exists: false };
+  }
+
+  const rec = data as Record<string, unknown>;
+  if (!rec.exists) {
+    return { exists: false };
+  }
+
+  return {
+    exists: true,
+    role: rec.role === "owner_manager" ? "owner_manager" : "customer",
+    isVerified: Boolean(rec.isVerified),
+    requiresOtp: Boolean(rec.requiresOtp),
+  };
+}
+
 export async function signInOwnerAsync(data: LoginFormValues): Promise<{
   authenticated: boolean;
   session?: OwnerSession;
+  requiresOneTimeOtp?: boolean;
   error?: string;
 }> {
   if (!isSupabaseConfigured() || !supabase) {
@@ -676,8 +778,12 @@ export async function signInOwnerAsync(data: LoginFormValues): Promise<{
     if (/invalid\s+login\s+credentials/i.test(rawMsg)) {
       friendly = "Incorrect email or password. Please try again.";
     } else if (/email\s+not\s+confirmed/i.test(rawMsg)) {
-      friendly =
-        "Your email is not confirmed yet. Check your Gmail inbox (or spam folder) for the confirmation email, or contact support.";
+      return {
+        authenticated: false,
+        requiresOneTimeOtp: true,
+        error:
+          "Please complete your one-time 6-digit Gmail verification code to activate your account.",
+      };
     }
     return {
       authenticated: false,
@@ -697,7 +803,9 @@ export async function registerCustomerAsync(
 ): Promise<{
   success: boolean;
   session?: OwnerSession;
+  requiresOneTimeOtp?: boolean;
   needsEmailConfirmation?: boolean;
+  email?: string;
   message?: string;
   error?: string;
 }> {
@@ -714,9 +822,27 @@ export async function registerCustomerAsync(
 
   const normalizedEmail = data.email.trim().toLowerCase();
   const fullName = data.fullName.trim();
-  const companyName = (data.companyName || "").trim();
+  const parsedAge = Number.parseInt(String(data.age ?? "").trim(), 10);
+  const safeAge = Number.isFinite(parsedAge)
+    ? Math.min(120, Math.max(13, parsedAge))
+    : 18;
+  const completeAddress = data.completeAddress.trim();
   const phoneCheck = validatePhMobileNumber(data.mobileNumber || "", false);
-  const mobileNumber = phoneCheck.valid ? phoneCheck.normalized : "";
+  const mobileNumber = phoneCheck.valid
+    ? phoneCheck.normalized
+    : data.mobileNumber.trim();
+
+  // Reject duplicate registrations cleanly before calling signUp
+  const preCheck = await checkAccountLoginModeAsync(normalizedEmail);
+  if (preCheck.exists) {
+    return {
+      success: false,
+      error:
+        preCheck.role === "owner_manager"
+          ? "This Gmail address is registered to an Owner account."
+          : "This Gmail address is already registered. Please sign in instead.",
+    };
+  }
 
   const { data: authData, error } = await supabase.auth.signUp({
     email: normalizedEmail,
@@ -726,8 +852,11 @@ export async function registerCustomerAsync(
       data: {
         full_name: fullName,
         customer_name: fullName,
-        company_name: companyName,
+        age: safeAge,
+        complete_address: completeAddress,
+        address: completeAddress,
         mobile_number: mobileNumber,
+        phone_number: mobileNumber,
         role: "customer",
       },
     },
@@ -736,7 +865,7 @@ export async function registerCustomerAsync(
   if (error || !authData.user) {
     const rawMsg = error?.message || "";
     const friendly = /already\s+registered/i.test(rawMsg)
-      ? "This email address is already registered. Please sign in instead."
+      ? "This Gmail address is already registered. Please sign in instead."
       : rawMsg || "Unable to create customer account right now.";
     return {
       success: false,
@@ -744,24 +873,31 @@ export async function registerCustomerAsync(
     };
   }
 
-  // If Supabase Confirm Email is enabled, authData.session is null until confirmed
-  if (!authData.session) {
+  if (
+    Array.isArray(authData.user.identities) &&
+    authData.user.identities.length === 0
+  ) {
     return {
-      success: true,
-      needsEmailConfirmation: true,
-      message:
-        "Customer account created! Please check your Gmail inbox (or spam folder) and click the confirmation link to activate your account, then sign in.",
+      success: false,
+      error: "This Gmail address is already registered. Please sign in instead.",
     };
   }
 
-  // Ensure the customer row & welcome notification exist immediately
-  await supabase.rpc("ensure_customer_profile");
-  const session = await resolveSupabaseUserSession(
-    authData.user,
-    normalizedEmail
-  );
-  saveOwnerSession(session);
-  return { success: true, session };
+  // If Supabase auto-created a session, ensure profile row exists, then clear local session
+  // so the customer completes their ONE-TIME 6-digit Gmail verification before entering.
+  if (authData.session) {
+    await supabase.rpc("ensure_customer_profile");
+    await supabase.auth.signOut({ scope: "local" });
+    clearOwnerSession();
+  }
+
+  return {
+    success: true,
+    requiresOneTimeOtp: true,
+    email: normalizedEmail,
+    message:
+      "Customer account created! Enter the one-time 6-digit verification code sent to your Gmail to activate your account.",
+  };
 }
 
 export async function registerOwnerAsync(
@@ -915,6 +1051,19 @@ export async function hydrateOwnerSessionAsync(): Promise<OwnerSession | null> {
   }
 
   const session = await resolveSupabaseUserSession(data.session.user);
+  if (session.role === "customer") {
+    const { data: verifyRow } = await supabase
+      .from("customers")
+      .select("is_verified")
+      .eq("auth_user_id", data.session.user.id)
+      .maybeSingle();
+    if (verifyRow && verifyRow.is_verified === false) {
+      await supabase.auth.signOut({ scope: "local" });
+      clearOwnerSession();
+      return null;
+    }
+  }
+
   saveOwnerSession(session);
   return session;
 }

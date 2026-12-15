@@ -187,7 +187,7 @@ function buildOtpEmailContent(params: {
 }): { subject: string; text: string; html: string } {
   const greeting = params.recipientName
     ? `Hello ${params.recipientName},`
-    : "Hello JM Maker Owner,";
+    : "Hello,";
 
   const purposeMeta =
     params.purpose === "password_reset_otp"
@@ -195,7 +195,7 @@ function buildOtpEmailContent(params: {
           subject: "JM Maker – Your Six-Digit Password Reset Code",
           headline: "Password Reset Verification Code",
           intro:
-            "Use the six-digit verification code below on the JM Maker website to verify your identity and reset your owner password.",
+            "Use the six-digit verification code below on the JM Maker website to verify your identity and reset your account password.",
         }
       : params.purpose === "method_verify_otp"
       ? {
@@ -206,15 +206,15 @@ function buildOtpEmailContent(params: {
         }
       : {
           subject: "JM Maker – Your Six-Digit Verification Code",
-          headline: "Owner Sign-In Verification Code",
+          headline: "Account Verification Code",
           intro:
-            "Use the six-digit verification code below on the JM Maker Owner Portal to complete your sign-in securely.",
+            "Use the six-digit verification code below on the JM Maker Sportswear portal to verify your email and complete sign-in securely.",
         };
 
   const spacedOtp = `${params.otp.slice(0, 3)} ${params.otp.slice(3)}`;
 
   const text = [
-    "JM MAKER SPORTSWEAR — OWNER PORTAL",
+    "JM MAKER SPORTSWEAR — ACCOUNT VERIFICATION",
     "Philippians 1:6 | To God Be All The Glory",
     "",
     greeting,
@@ -245,7 +245,7 @@ function buildOtpEmailContent(params: {
           JM MAKER SPORTSWEAR
         </div>
         <div style="font-size:11px;letter-spacing:1px;color:#fdecec;margin-top:4px;text-transform:uppercase;">
-          Philippians 1:6 &bull; Owner Portal Security
+          Philippians 1:6 &bull; Account Security
         </div>
       </td>
     </tr>
@@ -523,7 +523,7 @@ Deno.serve(async (req: Request) => {
         {
           success: false,
           error:
-            "This Gmail address is not registered as an authorized JM Maker owner account.",
+            "This Gmail address is not registered yet. Please check your email or create a customer account first.",
         },
         400
       );

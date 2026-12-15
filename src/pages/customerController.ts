@@ -1,15 +1,16 @@
 // ============================================================================
-// JM MAKER SPORTSWEAR — LOCAL 7-SECTION CUSTOMER ACCOUNT PORTAL CONTROLLER
-// Sections (Finished Goods Inventory completely removed from customer portal):
+// JM MAKER SPORTSWEAR — LIVE SUPABASE 7-SECTION CUSTOMER ACCOUNT PORTAL
+// Sections (Finished Goods Inventory excluded from customer portal):
 //   1. Dashboard
 //   2. Product Catalog
 //   3. Custom Order Form
 //   4. My Orders (10-stage lifecycle)
 //   5. Transaction Monitoring (Transaction History, Payments, Delivery)
 //   6. Documents (Quotations, Sales Orders, Invoices, Delivery Receipts, Files)
-//   7. My Account (Profile & Registration Management)
+//   7. My Account (Profile, Avatar & Password Management)
 //
-// 100% local persistence (zero Supabase / zero Vercel cloud dependencies).
+// Connected directly to Supabase Auth, PostgreSQL RLS, Realtime, and private
+// `jm-store-customer-files` Storage.
 // ============================================================================
 
 import {
@@ -26,27 +27,30 @@ import {
   normalizeCustomSizeCode,
   sortSizeCodes,
   STANDARD_SIZES,
-  STORAGE_KEY,
   THEME_STORAGE_KEY,
 } from "../config/constants";
+import { isSupabaseConfigured, supabase } from "../lib/supabaseClient";
 import {
+  clearOwnerSession,
   getOwnerSession,
+  hydrateOwnerSessionAsync,
   isCustomerSession,
   saveOwnerSession,
   signOutOwnerAsync,
 } from "../services/authService";
 import {
-  cancelLocalCustomerOrderRequest,
-  getCustomerMonitoringData,
-  getCustomerProductCatalog,
-  getLocalCustomerProfile,
-  LOCAL_PORTAL_STORAGE_KEY,
-  markLocalCustomerNotificationsRead,
-  processLocalCustomerAttachment,
-  processLocalCustomerAvatar,
-  submitLocalCustomerOrderRequest,
-  updateLocalCustomerProfile,
-} from "../services/localCustomerPortalService";
+  cancelCustomerOrderRequestAsync,
+  fetchCustomerPortalSnapshotAsync,
+  markCustomerNotificationsReadAsync,
+  removeCustomerFileFromStorageAsync,
+  subscribeToCustomerPortalRealtime,
+  submitCustomerOrderRequestAsync,
+  updateCustomerAvatarInDatabaseAsync,
+  updateCustomerPasswordAsync,
+  updateCustomerProfileAsync,
+  uploadCustomerAttachmentAsync,
+  uploadCustomerAvatarAsync,
+} from "../services/customerPortalService";
 import {
   CUSTOMER_ORDER_STATUSES,
   ORDER_UNITS_OF_MEASUREMENT,
@@ -99,6 +103,10 @@ const ACTIVE_ORDER_STAGES: readonly CustomerOrderRequestStatus[] = [
 ];
 
 let activeSection: PortalTabId = "dashboard";
+let activeAuthUserId = "";
+let unsubscribeRealtime: (() => void) | null = null;
+let isSigningOut = false;
+
 let profile: CustomerProfile | null = null;
 let catalogProducts: CustomerCatalogProduct[] = [];
 let orderRequests: CustomerOrderRequest[] = [];
@@ -120,6 +128,8 @@ let ordersSearch = "";
 let ordersStatusFilter: "ALL" | CustomerOrderRequestStatus = "ALL";
 let docsCategoryFilter: "ALL" | CustomerDocumentType = "ALL";
 let lastSubmittedRequest: CustomerOrderRequest | null = null;
+let isUploadingAttachment = false;
+let isSubmittingOrder = false;
 let toastTimer: number | undefined;
 
 interface OrderFormDraft {
@@ -137,7 +147,8 @@ interface OrderFormDraft {
   unitOfMeasurement: OrderUnitOfMeasurement;
   targetDeliveryDate: string;
   additionalInstructions: string;
-  attachmentUrl: string | null;
+  attachmentStorageRef: string | null;
+  attachmentPreviewUrl: string | null;
   attachmentName: string | null;
   attachmentMimeType: string | null;
   attachmentSizeBytes: number | null;
@@ -158,7 +169,8 @@ const draft: OrderFormDraft = {
   unitOfMeasurement: "pcs",
   targetDeliveryDate: "",
   additionalInstructions: "",
-  attachmentUrl: null,
+  attachmentStorageRef: null,
+  attachmentPreviewUrl: null,
   attachmentName: null,
   attachmentMimeType: null,
   attachmentSizeBytes: null,
@@ -230,6 +242,16 @@ function sumDraftSizes(): number {
   );
 }
 
+function getTotalCombinedOrderCount(): number {
+  const standaloneCount = linkedPosOrders.filter(
+    (o) =>
+      !orderRequests.some(
+        (r) => r.linkedOrderCode === o.id || r.linkedOrderId === o.id
+      )
+  ).length;
+  return orderRequests.length + standaloneCount;
+}
+
 function showToast(
   message: string,
   tone: "success" | "error" | "info" = "info"
@@ -268,7 +290,11 @@ function closeLightbox(): void {
   if (modal) modal.hidden = true;
 }
 
-function openDetailModal(title: string, subtitle: string, bodyHtml: string): HTMLElement | null {
+function openDetailModal(
+  title: string,
+  subtitle: string,
+  bodyHtml: string
+): HTMLElement | null {
   const modal = document.getElementById("cpDetailModal");
   const titleEl = document.getElementById("cpDetailModalTitle");
   const subEl = document.getElementById("cpDetailModalSub");
@@ -315,7 +341,10 @@ function syncDraftDefaults(force = false): void {
   if (force || !draft.contactInfo) draft.contactInfo = profile.phoneNumber;
 }
 
-function resetDraft(): void {
+function resetDraft(cleanupUnsubmittedStorage = false): void {
+  if (cleanupUnsubmittedStorage && draft.attachmentStorageRef) {
+    void removeCustomerFileFromStorageAsync(draft.attachmentStorageRef);
+  }
   draft.productDescription = "";
   draft.requestedSpecs = "";
   draft.colorOptions = [];
@@ -327,7 +356,8 @@ function resetDraft(): void {
   draft.unitOfMeasurement = "pcs";
   draft.targetDeliveryDate = "";
   draft.additionalInstructions = "";
-  draft.attachmentUrl = null;
+  draft.attachmentStorageRef = null;
+  draft.attachmentPreviewUrl = null;
   draft.attachmentName = null;
   draft.attachmentMimeType = null;
   draft.attachmentSizeBytes = null;
@@ -383,32 +413,26 @@ function renderActiveSection(): void {
 }
 
 // ============================================================================
-// HEADER, RAIL & DATA REFRESH
+// HEADER, RAIL & LIVE SUPABASE DATA REFRESH
 // ============================================================================
 
-function refreshAllData(): void {
-  const session = getOwnerSession();
-  if (!session || !isCustomerSession(session)) return;
+async function refreshAllDataAsync(): Promise<void> {
+  if (!activeAuthUserId) return;
 
-  const loaded = getLocalCustomerProfile(
-    session.customerId || session.customerCode || ""
-  );
-  if (loaded) {
-    profile = loaded;
-    syncDraftDefaults(false);
-  }
-  if (!profile) return;
+  const snapshot = await fetchCustomerPortalSnapshotAsync(activeAuthUserId);
+  if (!snapshot) return;
 
-  catalogProducts = getCustomerProductCatalog();
-  const monitored = getCustomerMonitoringData(profile);
-  orderRequests = monitored.requests;
-  linkedPosOrders = monitored.linkedPosOrders;
-  transactions = monitored.transactions;
-  payments = monitored.payments;
-  deliveries = monitored.deliveries;
-  documents = monitored.documents;
-  notifications = monitored.notifications;
-  activities = monitored.activities;
+  profile = snapshot.profile;
+  syncDraftDefaults(false);
+  catalogProducts = snapshot.catalogProducts;
+  orderRequests = snapshot.requests;
+  linkedPosOrders = snapshot.linkedPosOrders;
+  transactions = snapshot.transactions;
+  payments = snapshot.payments;
+  deliveries = snapshot.deliveries;
+  documents = snapshot.documents;
+  notifications = snapshot.notifications;
+  activities = snapshot.activities;
 
   renderHeaderAndRail();
   renderActiveSection();
@@ -437,14 +461,10 @@ function renderHeaderAndRail(): void {
   const ddPhone = document.getElementById("cpDropdownPhone");
   const ddCode = document.getElementById("cpDropdownCode");
   if (ddName) ddName.textContent = profile.fullName;
-  if (ddPhone) ddPhone.textContent = profile.phoneNumber;
+  if (ddPhone) ddPhone.textContent = profile.phoneNumber || profile.email;
   if (ddCode) ddCode.textContent = profile.customerCode;
 
-  const totalOrders =
-    orderRequests.length +
-    linkedPosOrders.filter(
-      (o) => !orderRequests.some((r) => r.linkedOrderId === o.id)
-    ).length;
+  const totalOrders = getTotalCombinedOrderCount();
 
   const navCat = document.getElementById("cpNavCatalogCount");
   const navOrd = document.getElementById("cpNavOrdersCount");
@@ -464,7 +484,7 @@ function renderHeaderAndRail(): void {
       <span class="cp-rail-account-name">${escapeHtml(profile.fullName)}</span>
       <span class="cp-code-pill">${escapeHtml(profile.customerCode)}</span>
       <div class="cp-rail-account-meta">
-        <div>${escapeHtml(profile.phoneNumber)}</div>
+        <div>${escapeHtml(profile.phoneNumber || profile.email)}</div>
         ${
           profile.completeAddress
             ? `<div style="margin-top:0.2rem;">${escapeHtml(profile.completeAddress)}</div>`
@@ -474,7 +494,6 @@ function renderHeaderAndRail(): void {
     `;
   }
 
-  // Notifications Bell Badge & List
   const unread = notifications.filter((n) => !n.isRead).length;
   const badge = document.getElementById("cpNotifBadge");
   if (badge) {
@@ -509,16 +528,16 @@ function renderHeaderAndRail(): void {
           item.addEventListener("click", () => {
             const nid = item.getAttribute("data-notif-id") || undefined;
             const rid = item.getAttribute("data-req-id");
-            if (profile) {
-              markLocalCustomerNotificationsRead(profile.id, nid);
-            }
             const dd = document.getElementById("cpNotifDropdown");
             if (dd) dd.hidden = true;
-            refreshAllData();
-            if (rid) {
-              const targetReq = orderRequests.find((r) => r.id === rid);
-              if (targetReq) openOrderRequestDetailModal(targetReq);
-            }
+            void (async () => {
+              await markCustomerNotificationsReadAsync(nid ? [nid] : undefined);
+              await refreshAllDataAsync();
+              if (rid) {
+                const targetReq = orderRequests.find((r) => r.id === rid);
+                if (targetReq) openOrderRequestDetailModal(targetReq);
+              }
+            })();
           });
         });
     }
@@ -533,11 +552,7 @@ function renderDashboardView(): void {
   const root = document.getElementById("cpViewDashboard");
   if (!root || !profile) return;
 
-  const totalOrders =
-    orderRequests.length +
-    linkedPosOrders.filter(
-      (o) => !orderRequests.some((r) => r.linkedOrderId === o.id)
-    ).length;
+  const totalOrders = getTotalCombinedOrderCount();
   const unreadNotifs = notifications.filter((n) => !n.isRead).length;
 
   root.innerHTML = `
@@ -546,9 +561,9 @@ function renderDashboardView(): void {
         <div>
           <h2 class="cp-welcome-title">Welcome back, ${escapeHtml(profile.fullName)}</h2>
           <p class="cp-welcome-meta">
-            ${escapeHtml(profile.customerCode)} &bull; ${escapeHtml(
-    profile.phoneNumber
-  )}${profile.completeAddress ? ` &bull; ${escapeHtml(profile.completeAddress)}` : ""}
+            ${escapeHtml(profile.customerCode)}${
+    profile.phoneNumber ? ` &bull; ${escapeHtml(profile.phoneNumber)}` : ""
+  }${profile.completeAddress ? ` &bull; ${escapeHtml(profile.completeAddress)}` : ""}
           </p>
         </div>
         <div class="cp-quick-actions">
@@ -607,7 +622,7 @@ function renderDashboardView(): void {
           <div class="cp-profile-summary-rows">
             <div class="cp-kv-row"><span>Full Name</span><strong>${escapeHtml(profile.fullName)}</strong></div>
             <div class="cp-kv-row"><span>Age</span><strong>${profile.age ?? "—"}</strong></div>
-            <div class="cp-kv-row"><span>Phone Number</span><strong>${escapeHtml(profile.phoneNumber)}</strong></div>
+            <div class="cp-kv-row"><span>Phone Number</span><strong>${escapeHtml(profile.phoneNumber || "—")}</strong></div>
             <div class="cp-kv-row"><span>Address</span><strong>${escapeHtml(profile.completeAddress || "—")}</strong></div>
           </div>
         </div>
@@ -691,11 +706,11 @@ function renderDashboardView(): void {
   });
 
   root.querySelector("#cpDashMarkReadBtn")?.addEventListener("click", () => {
-    if (profile) {
-      markLocalCustomerNotificationsRead(profile.id);
-      refreshAllData();
+    void (async () => {
+      await markCustomerNotificationsReadAsync();
+      await refreshAllDataAsync();
       showToast("All notifications marked as read.", "success");
-    }
+    })();
   });
 
   root.querySelectorAll<HTMLElement>("[data-dash-notif-req]").forEach((row) => {
@@ -823,7 +838,9 @@ function openProductDetailModal(p: CustomerCatalogProduct): void {
   `;
 
   const body = openDetailModal(p.name, `${p.skuCode} • ${p.productType}`, html);
-  body?.querySelector("#cpProdModalCloseBtn")?.addEventListener("click", closeDetailModal);
+  body
+    ?.querySelector("#cpProdModalCloseBtn")
+    ?.addEventListener("click", closeDetailModal);
   body?.querySelector("#cpProdModalOrderBtn")?.addEventListener("click", () => {
     closeDetailModal();
     prefillOrderFromCatalog(p);
@@ -850,7 +867,7 @@ function renderCatalogView(): void {
           <div>
             <h2 class="cp-panel-title">Product Catalog</h2>
             <p class="cp-panel-subtitle">
-              Browse JM Maker sportswear apparel, variations, specifications, and availability
+              Browse JM Maker sportswear apparel, variations, specifications, and live availability
             </p>
           </div>
         </div>
@@ -1037,7 +1054,9 @@ function renderCatalogView(): void {
   searchEl?.addEventListener("input", () => {
     catalogSearch = searchEl.value;
     renderCatalogView();
-    const refocused = document.getElementById("cpCatalogSearch") as HTMLInputElement | null;
+    const refocused = document.getElementById(
+      "cpCatalogSearch"
+    ) as HTMLInputElement | null;
     if (refocused) {
       refocused.focus();
       refocused.setSelectionRange(refocused.value.length, refocused.value.length);
@@ -1052,7 +1071,8 @@ function renderCatalogView(): void {
 
   root.querySelectorAll<HTMLButtonElement>("[data-cat-avail]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      catalogAvail = (btn.getAttribute("data-cat-avail") || "ALL") as typeof catalogAvail;
+      catalogAvail = (btn.getAttribute("data-cat-avail") ||
+        "ALL") as typeof catalogAvail;
       renderCatalogView();
     });
   });
@@ -1157,7 +1177,7 @@ function renderCustomOrderView(): void {
             <label for="coContact">Contact Number <span class="cp-req">*</span></label>
             <input type="text" id="coContact" class="cp-input ${
               draft.contactInfo.trim().length >= 4 ? "is-valid" : ""
-            }" value="${escapeHtml(draft.contactInfo)}" placeholder="09171234567" />
+            }" value="${escapeHtml(draft.contactInfo)}" placeholder="Enter text" />
             <span class="cp-field-error" id="coContactErr"></span>
           </div>
         </div>
@@ -1218,7 +1238,10 @@ function renderCustomOrderView(): void {
             ${draft.sizeKeys
               .map((sz) => {
                 const isStd = (STANDARD_SIZES as readonly string[]).includes(sz);
-                const val = Math.max(0, Math.floor(Number(draft.sizeBreakdown[sz]) || 0));
+                const val = Math.max(
+                  0,
+                  Math.floor(Number(draft.sizeBreakdown[sz]) || 0)
+                );
                 return `
                   <div class="cp-size-cell">
                     <span class="cp-size-cell-label">${escapeHtml(sz)}</span>
@@ -1283,13 +1306,13 @@ function renderCustomOrderView(): void {
         <div class="cp-upload-box">
           <input type="file" id="coFileInput" accept=".jpg,.jpeg,.png,.webp,.pdf,image/jpeg,image/png,image/webp,application/pdf" hidden />
           ${
-            draft.attachmentUrl
+            draft.attachmentStorageRef
               ? `<div class="cp-upload-preview">
                   ${
                     isPdf
                       ? `<span class="cp-upload-pdf-badge">PDF</span>`
                       : `<img src="${escapeHtml(
-                          draft.attachmentUrl
+                          draft.attachmentPreviewUrl || ""
                         )}" alt="Reference preview" class="cp-upload-thumb" id="coAttachThumb" />`
                   }
                   <div style="min-width:0;">
@@ -1302,14 +1325,24 @@ function renderCustomOrderView(): void {
                   </div>
                 </div>
                 <div style="display:flex;gap:0.45rem;">
-                  <button type="button" class="cp-btn cp-btn-outline cp-btn-sm" id="coReplaceFileBtn">Replace</button>
-                  <button type="button" class="cp-btn cp-btn-danger-outline cp-btn-sm" id="coRemoveFileBtn">Remove</button>
+                  <button type="button" class="cp-btn cp-btn-outline cp-btn-sm" id="coReplaceFileBtn" ${
+                    isUploadingAttachment ? "disabled" : ""
+                  }>Replace</button>
+                  <button type="button" class="cp-btn cp-btn-danger-outline cp-btn-sm" id="coRemoveFileBtn" ${
+                    isUploadingAttachment ? "disabled" : ""
+                  }>Remove</button>
                 </div>`
               : `<div class="cp-upload-trigger" id="coUploadArea">
-                  <button type="button" id="coUploadPlusBtn" class="cp-upload-plus-btn" aria-label="Attach file">+</button>
+                  <button type="button" id="coUploadPlusBtn" class="cp-upload-plus-btn" aria-label="Attach file" ${
+                    isUploadingAttachment ? "disabled" : ""
+                  }>+</button>
                   <div>
-                    <div style="font-size:0.86rem;font-weight:700;">Attach Drawings, Mockups, or Reference Images</div>
-                    <div class="cp-muted-sm">JPG, PNG, WEBP, or PDF (max 4 MB)</div>
+                    <div style="font-size:0.86rem;font-weight:700;">${
+                      isUploadingAttachment
+                        ? "Uploading file to secure Supabase Storage..."
+                        : "Attach Drawings, Mockups, or Reference Images"
+                    }</div>
+                    <div class="cp-muted-sm">JPG, PNG, WEBP, or PDF (max 10 MB)</div>
                   </div>
                 </div>`
           }
@@ -1323,8 +1356,14 @@ function renderCustomOrderView(): void {
         </div>
 
         <div class="cp-form-footer">
-          <button type="button" class="cp-btn cp-btn-outline" id="coClearBtn">Clear Form</button>
-          <button type="submit" class="cp-btn cp-btn-primary">Submit Custom Order Request</button>
+          <button type="button" class="cp-btn cp-btn-outline" id="coClearBtn" ${
+            isSubmittingOrder ? "disabled" : ""
+          }>Clear Form</button>
+          <button type="submit" class="cp-btn cp-btn-primary" id="coSubmitOrderBtn" ${
+            isSubmittingOrder || isUploadingAttachment ? "disabled" : ""
+          }>${
+    isSubmittingOrder ? "Submitting Order Request..." : "Submit Custom Order Request"
+  }</button>
         </div>
       </form>
     </section>
@@ -1342,10 +1381,12 @@ function bindCustomOrderEvents(root: HTMLElement): void {
     navigateToSection("orders");
     if (req) openOrderRequestDetailModal(req);
   });
-  root.querySelector("#cpCoDismissBannerBtn")?.addEventListener("click", () => {
-    lastSubmittedRequest = null;
-    renderCustomOrderView();
-  });
+  root
+    .querySelector("#cpCoDismissBannerBtn")
+    ?.addEventListener("click", () => {
+      lastSubmittedRequest = null;
+      renderCustomOrderView();
+    });
 
   const nameIn = root.querySelector<HTMLInputElement>("#coName");
   const compIn = root.querySelector<HTMLInputElement>("#coCompany");
@@ -1402,8 +1443,14 @@ function bindCustomOrderEvents(root: HTMLElement): void {
     btn.addEventListener("click", () => {
       const key = btn.getAttribute("data-ms-toggle");
       const val = btn.getAttribute("data-ms-value") || "";
-      if (key === "co-colors") draft.colorOptions = toggleMultiValue(draft.colorOptions, val);
-      else if (key === "co-specs") draft.designSpecOptions = toggleMultiValue(draft.designSpecOptions, val);
+      if (key === "co-colors") {
+        draft.colorOptions = toggleMultiValue(draft.colorOptions, val);
+      } else if (key === "co-specs") {
+        draft.designSpecOptions = toggleMultiValue(
+          draft.designSpecOptions,
+          val
+        );
+      }
       renderCustomOrderView();
     });
   });
@@ -1411,19 +1458,33 @@ function bindCustomOrderEvents(root: HTMLElement): void {
     btn.addEventListener("click", () => {
       const key = btn.getAttribute("data-ms-remove");
       const val = btn.getAttribute("data-ms-value") || "";
-      if (key === "co-colors") draft.colorOptions = removeMultiValue(draft.colorOptions, val);
-      else if (key === "co-specs") draft.designSpecOptions = removeMultiValue(draft.designSpecOptions, val);
+      if (key === "co-colors") {
+        draft.colorOptions = removeMultiValue(draft.colorOptions, val);
+      } else if (key === "co-specs") {
+        draft.designSpecOptions = removeMultiValue(
+          draft.designSpecOptions,
+          val
+        );
+      }
       renderCustomOrderView();
     });
   });
   root.querySelectorAll<HTMLButtonElement>("[data-ms-add]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const key = btn.getAttribute("data-ms-add");
-      const input = root.querySelector<HTMLInputElement>(`[data-ms-custom-input="${key}"]`);
+      const input = root.querySelector<HTMLInputElement>(
+        `[data-ms-custom-input="${key}"]`
+      );
       const raw = input?.value.trim() || "";
       if (!raw) return;
-      if (key === "co-colors") draft.colorOptions = addCustomMultiValues(draft.colorOptions, raw).next;
-      else if (key === "co-specs") draft.designSpecOptions = addCustomMultiValues(draft.designSpecOptions, raw).next;
+      if (key === "co-colors") {
+        draft.colorOptions = addCustomMultiValues(draft.colorOptions, raw).next;
+      } else if (key === "co-specs") {
+        draft.designSpecOptions = addCustomMultiValues(
+          draft.designSpecOptions,
+          raw
+        ).next;
+      }
       renderCustomOrderView();
     });
   });
@@ -1463,9 +1524,11 @@ function bindCustomOrderEvents(root: HTMLElement): void {
     });
   });
 
-  // Local Attachment Upload
+  // Live Supabase Storage Attachment Upload (`jm-store-customer-files`)
   const fileIn = root.querySelector<HTMLInputElement>("#coFileInput");
-  const openPicker = (): void => fileIn?.click();
+  const openPicker = (): void => {
+    if (!isUploadingAttachment) fileIn?.click();
+  };
   root.querySelector("#coUploadPlusBtn")?.addEventListener("click", (e) => {
     e.stopPropagation();
     openPicker();
@@ -1473,79 +1536,115 @@ function bindCustomOrderEvents(root: HTMLElement): void {
   root.querySelector("#coUploadArea")?.addEventListener("click", openPicker);
   root.querySelector("#coReplaceFileBtn")?.addEventListener("click", openPicker);
   root.querySelector("#coRemoveFileBtn")?.addEventListener("click", () => {
-    draft.attachmentUrl = null;
+    const prevRef = draft.attachmentStorageRef;
+    draft.attachmentStorageRef = null;
+    draft.attachmentPreviewUrl = null;
     draft.attachmentName = null;
     draft.attachmentMimeType = null;
     draft.attachmentSizeBytes = null;
     renderCustomOrderView();
+    if (prevRef) void removeCustomerFileFromStorageAsync(prevRef);
   });
   root.querySelector("#coAttachThumb")?.addEventListener("click", () => {
-    if (draft.attachmentUrl) openLightbox(draft.attachmentUrl, draft.attachmentName || "Reference");
+    if (draft.attachmentPreviewUrl) {
+      openLightbox(
+        draft.attachmentPreviewUrl,
+        draft.attachmentName || "Reference"
+      );
+    }
   });
 
   fileIn?.addEventListener("change", async () => {
     const file = fileIn.files?.[0];
     fileIn.value = "";
-    if (!file) return;
-    const processed = await processLocalCustomerAttachment(file);
-    if (!processed.success || !processed.dataUrl) {
-      showToast(processed.error || "Unable to attach file.", "error");
+    if (!file || !activeAuthUserId) return;
+
+    const prevRef = draft.attachmentStorageRef;
+    isUploadingAttachment = true;
+    renderCustomOrderView();
+
+    const uploaded = await uploadCustomerAttachmentAsync(file, activeAuthUserId);
+    isUploadingAttachment = false;
+
+    if (!uploaded.success || !uploaded.storageRef) {
+      renderCustomOrderView();
+      showToast(uploaded.error || "Unable to upload file.", "error");
       return;
     }
-    draft.attachmentUrl = processed.dataUrl;
-    draft.attachmentName = processed.fileName || file.name;
-    draft.attachmentMimeType = processed.mimeType || file.type;
-    draft.attachmentSizeBytes = processed.sizeBytes || file.size;
+
+    if (prevRef) {
+      void removeCustomerFileFromStorageAsync(prevRef);
+    }
+
+    draft.attachmentStorageRef = uploaded.storageRef;
+    draft.attachmentPreviewUrl = uploaded.previewUrl || null;
+    draft.attachmentName = uploaded.fileName || file.name;
+    draft.attachmentMimeType = uploaded.mimeType || file.type;
+    draft.attachmentSizeBytes = uploaded.sizeBytes || file.size;
     renderCustomOrderView();
-    showToast(`Attached "${draft.attachmentName}".`, "success");
+    showToast(`Uploaded "${draft.attachmentName}" to secure storage.`, "success");
   });
 
   root.querySelector("#coClearBtn")?.addEventListener("click", () => {
-    resetDraft();
+    resetDraft(true);
     renderCustomOrderView();
     showToast("Form cleared.", "info");
   });
 
-  root.querySelector<HTMLFormElement>("#cpCustomOrderForm")?.addEventListener("submit", (e) => {
-    e.preventDefault();
-    if (!profile) return;
+  root
+    .querySelector<HTMLFormElement>("#cpCustomOrderForm")
+    ?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!profile || isSubmittingOrder || isUploadingAttachment) return;
 
-    const cleanSizes: Record<string, number> = {};
-    for (const k of draft.sizeKeys) {
-      const n = Math.max(0, Math.floor(Number(draft.sizeBreakdown[k]) || 0));
-      if (n > 0) cleanSizes[k] = n;
-    }
+      const cleanSizes: Record<string, number> = {};
+      for (const k of draft.sizeKeys) {
+        const n = Math.max(0, Math.floor(Number(draft.sizeBreakdown[k]) || 0));
+        if (n > 0) cleanSizes[k] = n;
+      }
 
-    const res = submitLocalCustomerOrderRequest(profile.id, {
-      customerName: draft.customerName,
-      companyName: draft.companyName,
-      contactInfo: draft.contactInfo,
-      productDescription: draft.productDescription,
-      requestedSpecs: draft.requestedSpecs,
-      colorOptions: draft.colorOptions,
-      designSpecOptions: draft.designSpecOptions,
-      dimensionsOrSizes: draft.dimensionsOrSizes,
-      sizeBreakdown: cleanSizes,
-      quantity: Math.max(1, draft.quantity),
-      unitOfMeasurement: draft.unitOfMeasurement,
-      targetDeliveryDate: draft.targetDeliveryDate || null,
-      additionalInstructions: draft.additionalInstructions,
-      attachmentUrl: draft.attachmentUrl,
-      attachmentName: draft.attachmentName,
-      attachmentMimeType: draft.attachmentMimeType,
-      attachmentSizeBytes: draft.attachmentSizeBytes,
+      isSubmittingOrder = true;
+      renderCustomOrderView();
+
+      const res = await submitCustomerOrderRequestAsync({
+        customerName: draft.customerName,
+        companyName: draft.companyName,
+        contactInfo: draft.contactInfo,
+        productDescription: draft.productDescription,
+        requestedSpecs: draft.requestedSpecs,
+        colorOptions: draft.colorOptions,
+        designSpecOptions: draft.designSpecOptions,
+        dimensionsOrSizes: draft.dimensionsOrSizes,
+        sizeBreakdown: cleanSizes,
+        quantity: Math.max(1, draft.quantity),
+        unitOfMeasurement: draft.unitOfMeasurement,
+        targetDeliveryDate: draft.targetDeliveryDate || null,
+        additionalInstructions: draft.additionalInstructions,
+        attachmentUrl: draft.attachmentStorageRef,
+        attachmentName: draft.attachmentName,
+        attachmentMimeType: draft.attachmentMimeType,
+        attachmentSizeBytes: draft.attachmentSizeBytes,
+      });
+
+      isSubmittingOrder = false;
+
+      if (!res.success || !res.request) {
+        renderCustomOrderView();
+        showToast(
+          res.error || "Please complete all required order fields.",
+          "error"
+        );
+        return;
+      }
+
+      lastSubmittedRequest = res.request;
+      resetDraft(false);
+      await refreshAllDataAsync();
+      showToast(
+        `Order request ${res.request.referenceCode} submitted!`,
+        "success"
+      );
     });
-
-    if (!res.success || !res.request) {
-      showToast(res.error || "Please complete all required order fields.", "error");
-      return;
-    }
-
-    lastSubmittedRequest = res.request;
-    resetDraft();
-    refreshAllData();
-    showToast(`Order request ${res.request.referenceCode} submitted!`, "success");
-  });
 }
 
 // ============================================================================
@@ -1555,15 +1654,20 @@ function bindCustomOrderEvents(root: HTMLElement): void {
 function openOrderRequestDetailModal(req: CustomerOrderRequest): void {
   const isCancelled = req.status === "Cancelled";
   const curIdx = ACTIVE_ORDER_STAGES.indexOf(req.status);
-  const canCancel = req.status === "Submitted" || req.status === "Under Review";
-  const sizeEntries = Object.entries(req.sizeBreakdown).filter(([, q]) => q > 0);
+  const canCancel =
+    req.status === "Submitted" || req.status === "Under Review";
+  const sizeEntries = Object.entries(req.sizeBreakdown).filter(
+    ([, q]) => q > 0
+  );
   const isPdf = Boolean(req.attachmentMimeType?.includes("pdf"));
 
   const html = `
     <div>
       <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.5rem;">
         <strong>Order Progress</strong>
-        <span class="cp-status-pill ${getStatusPillClass(req.status)}">${escapeHtml(req.status)}</span>
+        <span class="cp-status-pill ${getStatusPillClass(req.status)}">${escapeHtml(
+          req.status
+        )}</span>
       </div>
       ${
         isCancelled
@@ -1589,34 +1693,49 @@ function openOrderRequestDetailModal(req: CustomerOrderRequest): void {
     <div class="cp-detail-grid">
       <div class="cp-detail-item">
         <div class="cp-detail-item-label">Order Reference</div>
-        <div class="cp-detail-item-val">${escapeHtml(req.referenceCode)}</div>
+        <div class="cp-detail-item-val">${escapeHtml(req.referenceCode)}${
+    req.linkedOrderCode
+      ? ` <span class="cp-code-pill">POS ${escapeHtml(req.linkedOrderCode)}</span>`
+      : ""
+  }</div>
       </div>
       <div class="cp-detail-item">
         <div class="cp-detail-item-label">Order Value / Quotation</div>
         <div class="cp-detail-item-val">${
-          req.quotedAmount !== null ? formatPeso(req.quotedAmount) : "Pending Quotation"
+          req.quotedAmount !== null
+            ? formatPeso(req.quotedAmount)
+            : "Pending Quotation"
         }</div>
       </div>
       <div class="cp-detail-item">
         <div class="cp-detail-item-label">Quantity</div>
-        <div class="cp-detail-item-val">${req.quantity} ${escapeHtml(req.unitOfMeasurement)}</div>
+        <div class="cp-detail-item-val">${req.quantity} ${escapeHtml(
+          req.unitOfMeasurement
+        )}</div>
       </div>
       <div class="cp-detail-item">
         <div class="cp-detail-item-label">Target Delivery</div>
         <div class="cp-detail-item-val">${escapeHtml(
-          req.targetDeliveryDate ? formatDateReadable(req.targetDeliveryDate) : "Flexible"
+          req.targetDeliveryDate
+            ? formatDateReadable(req.targetDeliveryDate)
+            : "Flexible"
         )}</div>
       </div>
       <div class="cp-detail-item cp-col-span-2">
         <div class="cp-detail-item-label">Product Description</div>
-        <div class="cp-detail-item-val">${escapeHtml(req.productDescription)}</div>
+        <div class="cp-detail-item-val">${escapeHtml(
+          req.productDescription
+        )}</div>
       </div>
       ${
         sizeEntries.length > 0
           ? `<div class="cp-detail-item cp-col-span-2">
               <div class="cp-detail-item-label">Size Breakdown</div>
               <div class="cp-size-pills">${sizeEntries
-                .map(([s, q]) => `<span class="cp-size-pill">${escapeHtml(s)}: ${q}</span>`)
+                .map(
+                  ([s, q]) =>
+                    `<span class="cp-size-pill">${escapeHtml(s)}: ${q}</span>`
+                )
                 .join("")}</div>
             </div>`
           : ""
@@ -1625,7 +1744,9 @@ function openOrderRequestDetailModal(req: CustomerOrderRequest): void {
         req.requestedSpecs
           ? `<div class="cp-detail-item cp-col-span-2">
               <div class="cp-detail-item-label">Specifications</div>
-              <div class="cp-detail-item-val">${escapeHtml(req.requestedSpecs)}</div>
+              <div class="cp-detail-item-val">${escapeHtml(
+                req.requestedSpecs
+              )}</div>
             </div>`
           : ""
       }
@@ -1648,15 +1769,19 @@ function openOrderRequestDetailModal(req: CustomerOrderRequest): void {
                 ${
                   isPdf
                     ? `<span class="cp-upload-pdf-badge">PDF</span>`
-                    : `<img src="${escapeHtml(req.attachmentUrl)}" alt="Attachment" class="cp-upload-thumb" id="cpOrderAttachImg" />`
+                    : `<img src="${escapeHtml(
+                        req.attachmentUrl
+                      )}" alt="Attachment" class="cp-upload-thumb" id="cpOrderAttachImg" />`
                 }
                 <span style="font-size:0.84rem;font-weight:700;">${escapeHtml(
                   req.attachmentName || "Reference File"
                 )}</span>
               </div>
-              <a href="${escapeHtml(req.attachmentUrl)}" download="${escapeHtml(
+              <a href="${escapeHtml(
+                req.attachmentUrl
+              )}" target="_blank" rel="noopener noreferrer" download="${escapeHtml(
             req.attachmentName || "reference"
-          )}" class="cp-btn cp-btn-outline cp-btn-sm cp-link-as-btn">Download</a>
+          )}" class="cp-btn cp-btn-outline cp-btn-sm cp-link-as-btn">Open / Download</a>
             </div>
           </div>`
         : ""
@@ -1696,21 +1821,32 @@ function openOrderRequestDetailModal(req: CustomerOrderRequest): void {
     `Submitted ${formatDateReadable(req.createdAt)} • Status: ${req.status}`,
     html
   );
-  body?.querySelector("#cpOrderCloseBtn")?.addEventListener("click", closeDetailModal);
+  body
+    ?.querySelector("#cpOrderCloseBtn")
+    ?.addEventListener("click", closeDetailModal);
   body?.querySelector("#cpOrderAttachImg")?.addEventListener("click", () => {
-    if (req.attachmentUrl) openLightbox(req.attachmentUrl, req.attachmentName || req.referenceCode);
+    if (req.attachmentUrl) {
+      openLightbox(req.attachmentUrl, req.attachmentName || req.referenceCode);
+    }
   });
   body?.querySelector("#cpOrderCancelBtn")?.addEventListener("click", () => {
     if (!profile) return;
     if (!window.confirm(`Cancel order ${req.referenceCode}?`)) return;
-    const res = cancelLocalCustomerOrderRequest(profile.id, req.id);
-    if (!res.success) {
-      showToast(res.error || "Unable to cancel order.", "error");
-      return;
-    }
-    showToast(`Order ${req.referenceCode} cancelled.`, "info");
-    closeDetailModal();
-    refreshAllData();
+    void (async () => {
+      const res = await cancelCustomerOrderRequestAsync(
+        req.id,
+        activeAuthUserId,
+        profile?.id,
+        req.referenceCode
+      );
+      if (!res.success) {
+        showToast(res.error || "Unable to cancel order.", "error");
+        return;
+      }
+      showToast(`Order ${req.referenceCode} cancelled.`, "info");
+      closeDetailModal();
+      await refreshAllDataAsync();
+    })();
   });
 }
 
@@ -1720,17 +1856,27 @@ function renderOrdersView(): void {
 
   const q = ordersSearch.trim().toLowerCase();
   const filteredReqs = orderRequests.filter((r) => {
-    if (ordersStatusFilter !== "ALL" && r.status !== ordersStatusFilter) return false;
+    if (ordersStatusFilter !== "ALL" && r.status !== ordersStatusFilter) {
+      return false;
+    }
     if (!q) return true;
-    return [r.referenceCode, r.productDescription, r.status, r.requestedSpecs]
+    return [
+      r.referenceCode,
+      r.linkedOrderCode || "",
+      r.productDescription,
+      r.status,
+      r.requestedSpecs,
+    ]
       .join(" ")
       .toLowerCase()
       .includes(q);
   });
 
-  // Also show any standalone POS orders linked directly to this customer
   const standalonePos = linkedPosOrders.filter(
-    (o) => !orderRequests.some((r) => r.linkedOrderId === o.id)
+    (o) =>
+      !orderRequests.some(
+        (r) => r.linkedOrderCode === o.id || r.linkedOrderId === o.id
+      )
   );
 
   root.innerHTML = `
@@ -1803,8 +1949,10 @@ function renderOrdersView(): void {
                           r.referenceCode
                         )}</strong>
                         ${
-                          r.linkedOrderId
-                            ? `<div class="cp-muted-sm">POS ${escapeHtml(r.linkedOrderId)}</div>`
+                          r.linkedOrderCode
+                            ? `<div class="cp-muted-sm">POS ${escapeHtml(
+                                r.linkedOrderCode
+                              )}</div>`
                             : ""
                         }
                       </td>
@@ -1832,7 +1980,7 @@ function renderOrdersView(): void {
                       (o) => `
                     <tr>
                       <td><strong>${escapeHtml(o.id)}</strong></td>
-                      <td>${escapeHtml(o.createdAt)}</td>
+                      <td>${escapeHtml(formatDateReadable(o.createdAt))}</td>
                       <td><strong>${escapeHtml(o.sublimationType)}</strong></td>
                       <td>${o.totalQty} pcs</td>
                       <td><strong>${formatPeso(o.totalAmount)}</strong></td>
@@ -1861,31 +2009,38 @@ function renderOrdersView(): void {
   searchIn?.addEventListener("input", () => {
     ordersSearch = searchIn.value;
     renderOrdersView();
-    const refocused = document.getElementById("cpOrdersSearch") as HTMLInputElement | null;
+    const refocused = document.getElementById(
+      "cpOrdersSearch"
+    ) as HTMLInputElement | null;
     if (refocused) {
       refocused.focus();
       refocused.setSelectionRange(refocused.value.length, refocused.value.length);
     }
   });
 
-  root.querySelectorAll<HTMLButtonElement>("[data-ord-status]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      ordersStatusFilter = (btn.getAttribute("data-ord-status") || "ALL") as typeof ordersStatusFilter;
-      renderOrdersView();
+  root
+    .querySelectorAll<HTMLButtonElement>("[data-ord-status]")
+    .forEach((btn) => {
+      btn.addEventListener("click", () => {
+        ordersStatusFilter = (btn.getAttribute("data-ord-status") ||
+          "ALL") as typeof ordersStatusFilter;
+        renderOrdersView();
+      });
     });
-  });
 
-  root.querySelectorAll<HTMLButtonElement>("[data-track-req]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const id = btn.getAttribute("data-track-req");
-      const req = orderRequests.find((r) => r.id === id);
-      if (req) openOrderRequestDetailModal(req);
+  root
+    .querySelectorAll<HTMLButtonElement>("[data-track-req]")
+    .forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.getAttribute("data-track-req");
+        const req = orderRequests.find((r) => r.id === id);
+        if (req) openOrderRequestDetailModal(req);
+      });
     });
-  });
 }
 
 // ============================================================================
-// 5. TRANSACTION MONITORING VIEW (History, Payments, Delivery — Real Data Only)
+// 5. TRANSACTION MONITORING VIEW (Live Supabase — Zero Fabricated Data)
 // ============================================================================
 
 function renderTransactionsView(): void {
@@ -1900,7 +2055,7 @@ function renderTransactionsView(): void {
           <div>
             <h2 class="cp-panel-title">Transaction Monitoring</h2>
             <p class="cp-panel-subtitle">
-              Real-time transaction history, payment balances, and delivery milestones strictly from authorized system records
+              Real-time transaction history, payment balances, and delivery milestones strictly from authorized Supabase records
             </p>
           </div>
         </div>
@@ -1935,7 +2090,7 @@ function renderTransactionsView(): void {
                         <tr>
                           <td><strong>${escapeHtml(t.transactionRef)}</strong></td>
                           <td>${escapeHtml(t.orderNumber)}</td>
-                          <td>${escapeHtml(t.transactionDate)}</td>
+                          <td>${escapeHtml(formatDateReadable(t.transactionDate))}</td>
                           <td>${escapeHtml(t.productDescription)}</td>
                           <td>${t.quantity}</td>
                           <td style="font-weight:700;color:var(--green-text);">${formatPeso(
@@ -1954,7 +2109,9 @@ function renderTransactionsView(): void {
         <div class="cp-subpanel">
           <div class="cp-subpanel-head">
             <h3 class="cp-subpanel-title">Payment Monitoring</h3>
-            <span class="cp-muted-sm">${payments.length} invoice${payments.length === 1 ? "" : "s"}</span>
+            <span class="cp-muted-sm">${payments.length} invoice${
+    payments.length === 1 ? "" : "s"
+  }</span>
           </div>
           <div class="cp-table-wrap">
             <table class="cp-table">
@@ -1980,7 +2137,7 @@ function renderTransactionsView(): void {
                           <td><strong>${escapeHtml(p.invoiceNumber)}</strong><div class="cp-muted-sm">${escapeHtml(
                             p.orderNumber
                           )}</div></td>
-                          <td>${escapeHtml(p.invoiceDate)}</td>
+                          <td>${escapeHtml(formatDateReadable(p.invoiceDate))}</td>
                           <td>${formatPeso(p.invoiceAmount)}</td>
                           <td style="color:var(--green-text);font-weight:700;">${formatPeso(
                             p.amountPaid
@@ -2068,7 +2225,9 @@ function openDocumentPreviewModal(doc: CustomerDocumentRecord): void {
           <div style="font-family:Consolas,monospace;font-weight:800;color:var(--brand-red);">${escapeHtml(
             doc.docNumber
           )}</div>
-          <div class="cp-muted-sm">Issued: ${escapeHtml(formatDateReadable(doc.dateIssued))}</div>
+          <div class="cp-muted-sm">Issued: ${escapeHtml(
+            formatDateReadable(doc.dateIssued)
+          )}</div>
         </div>
       </div>
 
@@ -2089,9 +2248,11 @@ function openDocumentPreviewModal(doc: CustomerDocumentRecord): void {
     <div class="cp-form-footer">
       ${
         doc.attachmentDataUrl
-          ? `<a href="${escapeHtml(doc.attachmentDataUrl)}" download="${escapeHtml(
+          ? `<a href="${escapeHtml(
+              doc.attachmentDataUrl
+            )}" target="_blank" rel="noopener noreferrer" download="${escapeHtml(
               doc.attachmentFileName || doc.docNumber
-            )}" class="cp-btn cp-btn-outline cp-link-as-btn">Download File</a>`
+            )}" class="cp-btn cp-btn-outline cp-link-as-btn">Open / Download File</a>`
           : ""
       }
       <button type="button" class="cp-btn cp-btn-primary" id="cpDocPrintBtn">Print Document</button>
@@ -2099,8 +2260,14 @@ function openDocumentPreviewModal(doc: CustomerDocumentRecord): void {
     </div>
   `;
 
-  const body = openDetailModal(doc.docNumber, `${doc.docType} • ${doc.relatedOrderRef}`, html);
-  body?.querySelector("#cpDocCloseBtn")?.addEventListener("click", closeDetailModal);
+  const body = openDetailModal(
+    doc.docNumber,
+    `${doc.docType} • ${doc.relatedOrderRef}`,
+    html
+  );
+  body
+    ?.querySelector("#cpDocCloseBtn")
+    ?.addEventListener("click", closeDetailModal);
   body?.querySelector("#cpDocPrintBtn")?.addEventListener("click", () => {
     window.print();
   });
@@ -2173,7 +2340,9 @@ function renderDocumentsView(): void {
                       <td><strong style="font-family:Consolas,monospace;color:var(--brand-red);">${escapeHtml(
                         d.docNumber
                       )}</strong></td>
-                      <td><span class="cp-doc-type-badge">${escapeHtml(d.docType)}</span></td>
+                      <td><span class="cp-doc-type-badge">${escapeHtml(
+                        d.docType
+                      )}</span></td>
                       <td><strong>${escapeHtml(d.title)}</strong><div class="cp-muted-sm">Order: ${escapeHtml(
                         d.relatedOrderRef
                       )}</div></td>
@@ -2198,7 +2367,8 @@ function renderDocumentsView(): void {
 
   root.querySelectorAll<HTMLButtonElement>("[data-doc-type]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      docsCategoryFilter = (btn.getAttribute("data-doc-type") || "ALL") as typeof docsCategoryFilter;
+      docsCategoryFilter = (btn.getAttribute("data-doc-type") ||
+        "ALL") as typeof docsCategoryFilter;
       renderDocumentsView();
     });
   });
@@ -2213,7 +2383,7 @@ function renderDocumentsView(): void {
 }
 
 // ============================================================================
-// 7. MY ACCOUNT VIEW (Profile Information Update + Photo + Sign Out)
+// 7. MY ACCOUNT VIEW (Live Supabase Profile + Avatar + Change Password)
 // ============================================================================
 
 function renderAccountView(): void {
@@ -2227,7 +2397,7 @@ function renderAccountView(): void {
           ${renderStaffProfileIcon("red", "md")}
           <div>
             <h2 class="cp-panel-title">My Account</h2>
-            <p class="cp-panel-subtitle">View and update your saved customer profile details</p>
+            <p class="cp-panel-subtitle">View and update your customer profile details and password</p>
           </div>
         </div>
         <button type="button" class="cp-btn cp-btn-danger-outline cp-btn-sm" id="cpAccSignOutBtn">
@@ -2246,7 +2416,7 @@ function renderAccountView(): void {
         <div style="flex:1;min-width:0;">
           <div style="font-weight:700;">${escapeHtml(profile.fullName)}</div>
           <div class="cp-muted-sm">${escapeHtml(profile.customerCode)} &bull; ${escapeHtml(
-    profile.phoneNumber
+    profile.email || profile.phoneNumber
   )}</div>
         </div>
         <input type="file" id="cpAccAvatarInput" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" hidden />
@@ -2256,33 +2426,36 @@ function renderAccountView(): void {
       </div>
 
       <form id="cpAccProfileForm" novalidate class="cp-form-stack">
+        <div class="cp-form-section-title">Personal &amp; Contact Information</div>
         <div class="cp-form-grid">
           <div class="cp-field">
             <label for="accFullName">Full Name <span class="cp-req">*</span></label>
-            <input type="text" id="accFullName" class="cp-input is-valid" value="${escapeHtml(
-              profile.fullName
-            )}" />
+            <input type="text" id="accFullName" class="cp-input ${
+              profile.fullName.trim().length >= 2 ? "is-valid" : ""
+            }" value="${escapeHtml(profile.fullName)}" placeholder="Enter your full name" />
             <span class="cp-field-error" id="accFullNameErr"></span>
           </div>
           <div class="cp-field">
             <label for="accAge">Age <span class="cp-req">*</span></label>
             <input type="number" id="accAge" min="13" max="120" class="cp-input ${
               profile.age ? "is-valid" : ""
-            }" value="${profile.age ?? ""}" />
+            }" value="${profile.age ?? ""}" placeholder="Enter text" />
             <span class="cp-field-error" id="accAgeErr"></span>
           </div>
           <div class="cp-field cp-col-span-2">
             <label for="accAddress">Complete Address <span class="cp-req">*</span></label>
             <input type="text" id="accAddress" class="cp-input ${
-              profile.completeAddress.length >= 6 ? "is-valid" : ""
-            }" value="${escapeHtml(profile.completeAddress)}" />
+              profile.completeAddress.length >= 5 ? "is-valid" : ""
+            }" value="${escapeHtml(
+              profile.completeAddress
+            )}" placeholder="House No., Street, Barangay, City, Province" />
             <span class="cp-field-error" id="accAddressErr"></span>
           </div>
           <div class="cp-field">
             <label for="accPhone">Phone Number <span class="cp-req">*</span></label>
-            <input type="tel" id="accPhone" maxlength="13" class="cp-input is-valid" value="${escapeHtml(
-              profile.phoneNumber
-            )}" />
+            <input type="tel" id="accPhone" maxlength="13" class="cp-input ${
+              profile.phoneNumber.length >= 7 ? "is-valid" : ""
+            }" value="${escapeHtml(profile.phoneNumber)}" placeholder="Enter text" />
             <span class="cp-field-error" id="accPhoneErr"></span>
           </div>
           <div class="cp-field">
@@ -2294,37 +2467,73 @@ function renderAccountView(): void {
         </div>
 
         <div class="cp-form-footer">
-          <button type="submit" class="cp-btn cp-btn-primary">Save Profile Changes</button>
+          <button type="submit" class="cp-btn cp-btn-primary" id="cpSaveProfileBtn">
+            Save Profile Changes
+          </button>
+        </div>
+      </form>
+
+      <form id="cpAccPasswordForm" novalidate class="cp-form-stack" style="margin-top:1.4rem;padding-top:1.25rem;border-top:1px solid var(--border-color);">
+        <div class="cp-form-section-title">Account Password</div>
+        <div class="cp-form-grid">
+          <div class="cp-field">
+            <label for="accNewPwd">New Password</label>
+            <input type="password" id="accNewPwd" class="cp-input" placeholder="Minimum 8 characters" autocomplete="new-password" />
+          </div>
+          <div class="cp-field">
+            <label for="accConfirmPwd">Confirm New Password</label>
+            <input type="password" id="accConfirmPwd" class="cp-input" placeholder="Re-enter new password" autocomplete="new-password" />
+          </div>
+        </div>
+        <div class="cp-form-footer">
+          <button type="submit" class="cp-btn cp-btn-outline" id="cpUpdatePwdBtn">
+            Update Password
+          </button>
         </div>
       </form>
     </section>
   `;
 
   const avInput = root.querySelector<HTMLInputElement>("#cpAccAvatarInput");
-  root.querySelector("#cpAccUploadAvatarBtn")?.addEventListener("click", () => {
+  const uploadBtn = root.querySelector<HTMLButtonElement>("#cpAccUploadAvatarBtn");
+  uploadBtn?.addEventListener("click", () => {
     avInput?.click();
   });
   avInput?.addEventListener("change", async () => {
     const file = avInput.files?.[0];
     avInput.value = "";
-    if (!file || !profile) return;
-    const processed = await processLocalCustomerAvatar(file);
-    if (!processed.success || !processed.dataUrl) {
-      showToast(processed.error || "Unable to upload photo.", "error");
+    if (!file || !profile || !activeAuthUserId) return;
+
+    if (uploadBtn) {
+      uploadBtn.disabled = true;
+      uploadBtn.textContent = "Uploading...";
+    }
+    const uploaded = await uploadCustomerAvatarAsync(file, activeAuthUserId);
+    if (!uploaded.success || !uploaded.storageRef) {
+      if (uploadBtn) {
+        uploadBtn.disabled = false;
+        uploadBtn.textContent = "+ Upload Photo";
+      }
+      showToast(uploaded.error || "Unable to upload photo.", "error");
       return;
     }
-    const res = updateLocalCustomerProfile(profile.id, {
-      fullName: profile.fullName,
-      age: profile.age ?? 18,
-      completeAddress: profile.completeAddress || "On file",
-      phoneNumber: profile.phoneNumber,
-      avatarUrl: processed.dataUrl,
-    });
-    if (res.success && res.profile) {
-      profile = res.profile;
-      refreshAllData();
-      showToast("Profile photo updated!", "success");
+
+    const dbRes = await updateCustomerAvatarInDatabaseAsync(
+      activeAuthUserId,
+      profile.id,
+      uploaded.storageRef
+    );
+    if (uploadBtn) {
+      uploadBtn.disabled = false;
+      uploadBtn.textContent = "+ Upload Photo";
     }
+    if (!dbRes.success) {
+      showToast(dbRes.error || "Unable to save profile photo.", "error");
+      return;
+    }
+
+    await refreshAllDataAsync();
+    showToast("Profile photo updated!", "success");
   });
 
   root.querySelector("#cpAccSignOutBtn")?.addEventListener("click", () => {
@@ -2333,10 +2542,11 @@ function renderAccountView(): void {
 
   root
     .querySelector<HTMLFormElement>("#cpAccProfileForm")
-    ?.addEventListener("submit", (e) => {
+    ?.addEventListener("submit", async (e) => {
       e.preventDefault();
-      if (!profile) return;
+      if (!profile || !activeAuthUserId) return;
 
+      const saveBtn = root.querySelector<HTMLButtonElement>("#cpSaveProfileBtn");
       const fullName =
         root.querySelector<HTMLInputElement>("#accFullName")?.value || "";
       const age = root.querySelector<HTMLInputElement>("#accAge")?.value || "";
@@ -2354,13 +2564,23 @@ function renderAccountView(): void {
         }
       );
 
-      const res = updateLocalCustomerProfile(profile.id, {
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.textContent = "Saving...";
+      }
+
+      const res = await updateCustomerProfileAsync(activeAuthUserId, {
         fullName,
         age,
         completeAddress,
         phoneNumber,
         companyName,
       });
+
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = "Save Profile Changes";
+      }
 
       if (!res.success || !res.profile) {
         if (res.errors?.fullName) {
@@ -2393,11 +2613,42 @@ function renderAccountView(): void {
           age: profile.age,
           address: profile.completeAddress,
           companyName: profile.companyName,
+          avatarUrl: profile.avatarUrl,
         });
       }
       syncDraftDefaults(true);
-      refreshAllData();
-      showToast("Customer profile updated!", "success");
+      await refreshAllDataAsync();
+      showToast("Customer profile updated in Supabase!", "success");
+    });
+
+  root
+    .querySelector<HTMLFormElement>("#cpAccPasswordForm")
+    ?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const newPwdIn = root.querySelector<HTMLInputElement>("#accNewPwd");
+      const confirmIn = root.querySelector<HTMLInputElement>("#accConfirmPwd");
+      const btn = root.querySelector<HTMLButtonElement>("#cpUpdatePwdBtn");
+      if (!newPwdIn || !confirmIn) return;
+
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = "Updating...";
+      }
+      const res = await updateCustomerPasswordAsync(
+        newPwdIn.value,
+        confirmIn.value
+      );
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Update Password";
+      }
+      if (!res.success) {
+        showToast(res.error || "Unable to update password.", "error");
+        return;
+      }
+      newPwdIn.value = "";
+      confirmIn.value = "";
+      showToast("Your account password has been updated!", "success");
     });
 }
 
@@ -2407,6 +2658,8 @@ function renderAccountView(): void {
 
 async function handleSignOut(): Promise<void> {
   if (!window.confirm("Sign out of your Customer Account?")) return;
+  isSigningOut = true;
+  unsubscribeRealtime?.();
   await signOutOwnerAsync();
   window.location.replace("./index.html");
 }
@@ -2456,11 +2709,11 @@ function initShell(): void {
   });
 
   document.getElementById("cpMarkAllReadBtn")?.addEventListener("click", () => {
-    if (profile) {
-      markLocalCustomerNotificationsRead(profile.id);
-      refreshAllData();
+    void (async () => {
+      await markCustomerNotificationsReadAsync();
+      await refreshAllDataAsync();
       showToast("All notifications marked as read.", "success");
-    }
+    })();
   });
 
   document.getElementById("cpGoAccountBtn")?.addEventListener("click", () => {
@@ -2468,11 +2721,16 @@ function initShell(): void {
     navigateToSection("account");
   });
 
-  document.getElementById("cpToggleThemeBtn")?.addEventListener("click", () => {
-    const cur = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
-    applyTheme(cur === "dark" ? "light" : "dark", true);
-    closeMenus();
-  });
+  document
+    .getElementById("cpToggleThemeBtn")
+    ?.addEventListener("click", () => {
+      const cur =
+        document.documentElement.getAttribute("data-theme") === "dark"
+          ? "dark"
+          : "light";
+      applyTheme(cur === "dark" ? "light" : "dark", true);
+      closeMenus();
+    });
 
   document.getElementById("cpSignOutBtn")?.addEventListener("click", () => {
     closeMenus();
@@ -2513,21 +2771,15 @@ function initShell(): void {
       closeLightbox();
     }
   });
-
-  // Live cross-tab updates when Owner updates stock, quotes, or payments locally
-  window.addEventListener("storage", (event) => {
-    if (
-      event.key === STORAGE_KEY ||
-      event.key === LOCAL_PORTAL_STORAGE_KEY
-    ) {
-      refreshAllData();
-    }
-  });
 }
 
-function initCustomerPortal(): void {
+async function initCustomerPortal(): Promise<void> {
   initTheme();
-  const session = getOwnerSession();
+
+  const session = isSupabaseConfigured()
+    ? await hydrateOwnerSessionAsync()
+    : getOwnerSession();
+
   if (!session) {
     window.location.replace("./index.html");
     return;
@@ -2537,23 +2789,46 @@ function initCustomerPortal(): void {
     return;
   }
 
-  const found = getLocalCustomerProfile(
-    session.customerId || session.customerCode || ""
-  );
-  if (!found) {
+  activeAuthUserId = session.userId || "";
+  if (!activeAuthUserId && isSupabaseConfigured()) {
+    clearOwnerSession();
     window.location.replace("./index.html");
     return;
   }
 
-  profile = found;
-  syncDraftDefaults(true);
+  if (isSupabaseConfigured() && supabase) {
+    supabase.auth.onAuthStateChange((event) => {
+      if (event === "SIGNED_OUT" && !isSigningOut) {
+        unsubscribeRealtime?.();
+        clearOwnerSession();
+        window.location.replace("./index.html");
+      }
+    });
+  }
+
   initShell();
-  refreshAllData();
+  await refreshAllDataAsync();
+
+  if (!profile) {
+    window.location.replace("./index.html");
+    return;
+  }
+
+  syncDraftDefaults(true);
+
+  if (activeAuthUserId) {
+    unsubscribeRealtime = subscribeToCustomerPortalRealtime(
+      activeAuthUserId,
+      () => {
+        void refreshAllDataAsync();
+      }
+    );
+  }
 
   if (!profile.profileCompleted) {
     navigateToSection("account");
     showToast(
-      "Please complete your Full Name, Age, Complete Address, and Phone Number to finish setting up your profile.",
+      "Please review and complete your Full Name, Age, Complete Address, and Phone Number.",
       "info"
     );
   } else {
@@ -2561,4 +2836,4 @@ function initCustomerPortal(): void {
   }
 }
 
-initCustomerPortal();
+void initCustomerPortal();

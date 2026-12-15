@@ -35,11 +35,11 @@ export interface OwnerRegistrationValues {
 
 export interface CustomerRegistrationValues {
   fullName: string;
-  companyName: string;
-  email: string;
+  age: number | string;
+  completeAddress: string;
   mobileNumber: string;
+  email: string;
   password: string;
-  confirmPassword: string;
 }
 
 export interface PasswordResetValues {
@@ -53,6 +53,8 @@ export interface ValidationResult {
   errors: {
     ownerName?: string;
     fullName?: string;
+    age?: string;
+    completeAddress?: string;
     companyName?: string;
     email?: string;
     mobileNumber?: string;

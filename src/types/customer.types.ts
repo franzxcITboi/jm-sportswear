@@ -46,6 +46,7 @@ export interface CustomerProfile {
   companyName: string;
   email: string;
   avatarUrl: string;
+  isVerified?: boolean;
   profileCompleted: boolean;
   createdAt: string;
   updatedAt?: string;
@@ -109,6 +110,8 @@ export interface CustomerOrderRequest {
   quotedAmount: number | null;
   ownerNotes: string;
   linkedOrderId: string | null;
+  linkedOrderCode?: string | null;
+  rawAttachmentRef?: string | null;
   deliveryReference: string | null;
   dispatchDate: string | null;
   expectedDeliveryDate: string | null;

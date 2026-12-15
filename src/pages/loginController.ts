@@ -1,17 +1,20 @@
 // ============================================================================
-// JM MAKER SPORTSWEAR — OWNER PORTAL AUTHENTICATION CONTROLLER
+// JM MAKER SPORTSWEAR — UNIFIED PORTAL AUTHENTICATION CONTROLLER
 //
 // Features:
-//   - Primary Sign-In: Six-Digit Gmail OTP delivered via backend SMTP (`auth-otp`),
-//     5-minute single-use code, genuine Supabase Auth session on originating PC,
-//     seamless PC-to-mobile Gmail workflow (zero token transfer).
-//   - Secondary Sign-In: Direct Owner Email + Password via Supabase Auth.
-//   - Password Recovery: Six-Digit Gmail Reset OTP -> Set New Owner Password.
-//   - Server-Enforced Security Controls (strictly separate):
-//       * 30-minute (1800s) verification resend cooldown (persists across refresh,
-//         never triggered on failed SMTP delivery, never blocks valid code entry).
-//       * Progressive temporary lockout (1m -> 5m -> 10m -> 15m -> 30m cap) on
-//         repeated failed OTP or password attempts; resets to 0 on success.
+//   1. Customer Login Tab:
+//      - Direct Customer Gmail + Password Sign-In via Supabase Auth (once verified).
+//      - Create Customer Account Modal (Full Name, Age, Phone Number, Complete
+//        Address, Gmail, Password) stored in Supabase Auth + public.customers.
+//      - ONE-TIME-ONLY Customer Account Verification via 6-digit Gmail SMTP OTP
+//        (`auth-otp` Edge Function + `trg_mark_customer_verified_on_otp`).
+//        Returning verified customers sign in directly without OTP.
+//   2. Owner Login Tab (Strictly Separated — No Public Registration):
+//      - Two-Step Owner Authentication: Step 1 6-Digit Gmail SMTP OTP Gatekeeper
+//        (progressive 3m/5m/8m expiry, 5-request / 10-min cooldown) -> Step 2
+//        Owner Password + atomic 3-slot concurrent session guard.
+//   3. Shared Forgot Password Recovery Modal:
+//      - 6-Digit Gmail SMTP Reset OTP -> Set New Password.
 // ============================================================================
 
 import { isSupabaseConfigured, supabase } from "../lib/supabaseClient";
@@ -22,6 +25,7 @@ import {
   recordAuthAttemptOutcome,
 } from "../services/authRateLimitService";
 import {
+  checkAccountLoginModeAsync,
   clearOwnerSession,
   completePasswordRecoveryAsync,
   evaluatePasswordStrength,
@@ -30,16 +34,13 @@ import {
   isAnyAccountAuthenticated,
   isCustomerSession,
   registerCustomerAsync,
-  registerOwnerAsync,
   saveOwnerSession,
   saveRememberedEmail,
   signInOwnerAsync,
   signOutOwnerAsync,
   validateCustomerRegistration,
   validateLoginForm,
-  validateOwnerRegistration,
 } from "../services/authService";
-import { claimActiveSessionAsync } from "../services/sessionLimitService";
 import {
   sendLoginEmailOtp,
   sendRecoveryEmailOtp,
@@ -51,6 +52,7 @@ import {
   markLogin2FAVerified,
   saveOwner2FASettings,
 } from "../services/otpService";
+import { claimActiveSessionAsync } from "../services/sessionLimitService";
 import {
   appendAuditLog,
   loadSystemState,
@@ -59,7 +61,6 @@ import {
 import type {
   CustomerRegistrationValues,
   LoginFormValues,
-  OwnerRegistrationValues,
   OwnerSession,
 } from "../types/auth.types";
 import { formatTimeNow } from "../utils/formatters";
@@ -98,10 +99,23 @@ function bindPasswordToggle(
   });
 }
 
-/**
- * Wires a 6-box numeric OTP grid with smooth auto-advance, backspace handling,
- * arrow-key navigation, and full 6-digit clipboard paste support.
- */
+function bindCapsLockIndicator(
+  inputEl: HTMLInputElement | null,
+  warningEl: HTMLElement | null
+): void {
+  if (!inputEl || !warningEl) return;
+  const handler = (event: KeyboardEvent): void => {
+    if (typeof event.getModifierState === "function") {
+      warningEl.hidden = !event.getModifierState("CapsLock");
+    }
+  };
+  inputEl.addEventListener("keydown", handler);
+  inputEl.addEventListener("keyup", handler);
+  inputEl.addEventListener("blur", () => {
+    warningEl.hidden = true;
+  });
+}
+
 function bindSixDigitOtpGrid(
   gridEl: HTMLElement | null,
   onChange: (code: string) => void
@@ -195,12 +209,126 @@ function bindSixDigitOtpGrid(
 export function initLoginController(
   callbacks: LoginControllerCallbacks
 ): LoginControllerAPI {
-  // ---------------- Login Card ----------------
+  // ---------------- Root & Role Switcher ----------------
   const authView = document.querySelector<HTMLDivElement>("#authView");
   const loginCard = document.querySelector<HTMLDivElement>(".login-card");
   const statusBanner = document.querySelector<HTMLDivElement>("#statusBanner");
 
-  // ---------------- Step 1: 6-Digit Email Verification Gatekeeper ----------------
+  const tabCustomerLogin =
+    document.querySelector<HTMLButtonElement>("#tabCustomerLogin");
+  const tabOwnerLogin =
+    document.querySelector<HTMLButtonElement>("#tabOwnerLogin");
+  const customerAuthSection = document.querySelector<HTMLDivElement>(
+    "#customerAuthSection"
+  );
+  const ownerAuthSection =
+    document.querySelector<HTMLDivElement>("#ownerAuthSection");
+
+  // ---------------- TAB 1: Customer Sign-In & One-Time OTP ----------------
+  const customerLoginForm =
+    document.querySelector<HTMLFormElement>("#customerLoginForm");
+  const custEmailInput =
+    document.querySelector<HTMLInputElement>("#custEmailInput");
+  const custEmailError =
+    document.querySelector<HTMLSpanElement>("#custEmailError");
+  const custPasswordInput =
+    document.querySelector<HTMLInputElement>("#custPasswordInput");
+  const toggleCustPasswordBtn = document.querySelector<HTMLButtonElement>(
+    "#toggleCustPasswordBtn"
+  );
+  const custCapsLockWarning = document.querySelector<HTMLSpanElement>(
+    "#custCapsLockWarning"
+  );
+  const custPasswordError =
+    document.querySelector<HTMLSpanElement>("#custPasswordError");
+  const custForgotPasswordLink = document.querySelector<HTMLAnchorElement>(
+    "#custForgotPasswordLink"
+  );
+  const custSignInBtn =
+    document.querySelector<HTMLButtonElement>("#custSignInBtn");
+  const openCreateCustomerBtn = document.querySelector<HTMLButtonElement>(
+    "#openCreateCustomerBtn"
+  );
+
+  const customerOtpVerifyForm = document.querySelector<HTMLFormElement>(
+    "#customerOtpVerifyForm"
+  );
+  const custOtpEmailInput =
+    document.querySelector<HTMLInputElement>("#custOtpEmailInput");
+  const custOtpEmailError =
+    document.querySelector<HTMLSpanElement>("#custOtpEmailError");
+  const backToCustomerSignInLink = document.querySelector<HTMLAnchorElement>(
+    "#backToCustomerSignInLink"
+  );
+  const sendCustOtpBtn =
+    document.querySelector<HTMLButtonElement>("#sendCustOtpBtn");
+  const custOtpCooldownNote = document.querySelector<HTMLDivElement>(
+    "#custOtpCooldownNote"
+  );
+  const custOtpDigitsGrid =
+    document.querySelector<HTMLDivElement>("#custOtpDigitsGrid");
+  const custOtpExpiryBadge = document.querySelector<HTMLSpanElement>(
+    "#custOtpExpiryBadge"
+  );
+  const custOtpCodeError =
+    document.querySelector<HTMLSpanElement>("#custOtpCodeError");
+  const verifyCustOtpBtn =
+    document.querySelector<HTMLButtonElement>("#verifyCustOtpBtn");
+
+  // ---------------- Create Customer Account Modal ----------------
+  const createCustomerModal = document.querySelector<HTMLDivElement>(
+    "#createCustomerModal"
+  );
+  const createCustomerModalCard =
+    createCustomerModal?.querySelector<HTMLDivElement>(".modal-card") || null;
+  const closeCreateModalBtn = document.querySelector<HTMLButtonElement>(
+    "#closeCreateModalBtn"
+  );
+  const registerCustomerForm = document.querySelector<HTMLFormElement>(
+    "#registerCustomerForm"
+  );
+  const regCustNameInput =
+    document.querySelector<HTMLInputElement>("#regCustName");
+  const regCustAgeInput =
+    document.querySelector<HTMLInputElement>("#regCustAge");
+  const regCustMobileInput =
+    document.querySelector<HTMLInputElement>("#regCustMobile");
+  const regCustAddressInput =
+    document.querySelector<HTMLInputElement>("#regCustAddress");
+  const regCustEmailInput =
+    document.querySelector<HTMLInputElement>("#regCustEmail");
+  const regCustPasswordInput =
+    document.querySelector<HTMLInputElement>("#regCustPassword");
+  const toggleRegCustPasswordBtn = document.querySelector<HTMLButtonElement>(
+    "#toggleRegCustPasswordBtn"
+  );
+  const custPasswordStrengthBox = document.querySelector<HTMLDivElement>(
+    "#custPasswordStrengthBox"
+  );
+  const custPasswordStrengthText = document.querySelector<HTMLSpanElement>(
+    "#custPasswordStrengthText"
+  );
+  const regCustNameError =
+    document.querySelector<HTMLSpanElement>("#regCustNameError");
+  const regCustAgeError =
+    document.querySelector<HTMLSpanElement>("#regCustAgeError");
+  const regCustMobileError =
+    document.querySelector<HTMLSpanElement>("#regCustMobileError");
+  const regCustAddressError =
+    document.querySelector<HTMLSpanElement>("#regCustAddressError");
+  const regCustEmailError =
+    document.querySelector<HTMLSpanElement>("#regCustEmailError");
+  const regCustPasswordError = document.querySelector<HTMLSpanElement>(
+    "#regCustPasswordError"
+  );
+  const createAccountStatus = document.querySelector<HTMLDivElement>(
+    "#createAccountStatus"
+  );
+  const registerCustomerBtn = document.querySelector<HTMLButtonElement>(
+    "#registerCustomerBtn"
+  );
+
+  // ---------------- TAB 2: Owner Two-Step Authentication ----------------
   const otpLoginForm =
     document.querySelector<HTMLFormElement>("#otpLoginForm");
   const otpEmailInput = document.querySelector<HTMLInputElement>("#otpEmail");
@@ -222,7 +350,6 @@ export function initLoginController(
   const verifyLoginOtpBtnText =
     verifyLoginOtpBtn?.querySelector<HTMLSpanElement>(".btn-text");
 
-  // ---------------- Step 2: Password Sign-In ----------------
   const loginForm = document.querySelector<HTMLFormElement>("#loginForm");
   const emailInput = document.querySelector<HTMLInputElement>("#email");
   const changeEmailLink =
@@ -239,103 +366,6 @@ export function initLoginController(
     document.querySelector<HTMLSpanElement>("#passwordError");
   const loginBtn = document.querySelector<HTMLButtonElement>("#loginBtn");
   const loginBtnText = loginBtn?.querySelector<HTMLSpanElement>(".btn-text");
-
-  // ---------------- Owner Account Creation Form ----------------
-  const registerForm =
-    document.querySelector<HTMLFormElement>("#registerOwnerForm");
-  const regOwnerNameInput =
-    document.querySelector<HTMLInputElement>("#regOwnerName");
-  const regEmailInput = document.querySelector<HTMLInputElement>("#regEmail");
-  const regMobileInput = document.querySelector<HTMLInputElement>("#regMobile");
-  const regPasswordInput =
-    document.querySelector<HTMLInputElement>("#regPassword");
-  const regConfirmPasswordInput = document.querySelector<HTMLInputElement>(
-    "#regConfirmPassword"
-  );
-  const toggleRegPasswordBtn = document.querySelector<HTMLButtonElement>(
-    "#toggleRegPasswordBtn"
-  );
-  const passwordStrengthBox = document.querySelector<HTMLDivElement>(
-    "#passwordStrengthBox"
-  );
-  const passwordStrengthText = document.querySelector<HTMLSpanElement>(
-    "#passwordStrengthText"
-  );
-  const regOwnerNameError =
-    document.querySelector<HTMLSpanElement>("#regOwnerNameError");
-  const regEmailError =
-    document.querySelector<HTMLSpanElement>("#regEmailError");
-  const regMobileError =
-    document.querySelector<HTMLSpanElement>("#regMobileError");
-  const regPasswordError =
-    document.querySelector<HTMLSpanElement>("#regPasswordError");
-  const regConfirmPasswordError = document.querySelector<HTMLSpanElement>(
-    "#regConfirmPasswordError"
-  );
-  const registerOwnerBtn =
-    document.querySelector<HTMLButtonElement>("#registerOwnerBtn");
-
-  // ---------------- Customer Account Creation Form ----------------
-  const registerCustomerForm = document.querySelector<HTMLFormElement>(
-    "#registerCustomerForm"
-  );
-  const regCustNameInput =
-    document.querySelector<HTMLInputElement>("#regCustName");
-  const regCustCompanyInput =
-    document.querySelector<HTMLInputElement>("#regCustCompany");
-  const regCustEmailInput =
-    document.querySelector<HTMLInputElement>("#regCustEmail");
-  const regCustMobileInput =
-    document.querySelector<HTMLInputElement>("#regCustMobile");
-  const regCustPasswordInput =
-    document.querySelector<HTMLInputElement>("#regCustPassword");
-  const regCustConfirmPasswordInput = document.querySelector<HTMLInputElement>(
-    "#regCustConfirmPassword"
-  );
-  const toggleRegCustPasswordBtn = document.querySelector<HTMLButtonElement>(
-    "#toggleRegCustPasswordBtn"
-  );
-  const custPasswordStrengthBox = document.querySelector<HTMLDivElement>(
-    "#custPasswordStrengthBox"
-  );
-  const custPasswordStrengthText = document.querySelector<HTMLSpanElement>(
-    "#custPasswordStrengthText"
-  );
-  const regCustNameError =
-    document.querySelector<HTMLSpanElement>("#regCustNameError");
-  const regCustCompanyError = document.querySelector<HTMLSpanElement>(
-    "#regCustCompanyError"
-  );
-  const regCustEmailError =
-    document.querySelector<HTMLSpanElement>("#regCustEmailError");
-  const regCustMobileError =
-    document.querySelector<HTMLSpanElement>("#regCustMobileError");
-  const regCustPasswordError = document.querySelector<HTMLSpanElement>(
-    "#regCustPasswordError"
-  );
-  const regCustConfirmPasswordError = document.querySelector<HTMLSpanElement>(
-    "#regCustConfirmPasswordError"
-  );
-  const registerCustomerBtn = document.querySelector<HTMLButtonElement>(
-    "#registerCustomerBtn"
-  );
-
-  // ---------------- Footer Account Mode Controls ----------------
-  const authCreateBar =
-    document.querySelector<HTMLDivElement>("#authCreateBar");
-  const openRegisterCustomerBtn = document.querySelector<HTMLButtonElement>(
-    "#openRegisterCustomerBtn"
-  );
-  const openRegisterOwnerBtn = document.querySelector<HTMLButtonElement>(
-    "#openRegisterOwnerBtn"
-  );
-  const authBackToSignInBar = document.querySelector<HTMLParagraphElement>(
-    "#authBackToSignInBar"
-  );
-  const authSwitchPrompt =
-    document.querySelector<HTMLSpanElement>("#authSwitchPrompt");
-  const backToSignInLink =
-    document.querySelector<HTMLAnchorElement>("#backToSignInLink");
 
   // ---------------- Forgot Password Modal (6-Digit OTP) ----------------
   const forgotPasswordLink = document.querySelector<HTMLAnchorElement>(
@@ -402,18 +432,35 @@ export function initLoginController(
     document.querySelector<HTMLButtonElement>("#updatePasswordBtn");
 
   // ---------------- Controller State ----------------
-  type AuthViewMode = "signin" | "register-owner" | "register-customer";
-  let authViewMode: AuthViewMode = "signin";
-  let authStep: "otp" | "password" = "otp";
+  type ActiveLoginTab = "customer" | "owner";
+  let activeTab: ActiveLoginTab = "customer";
+  let customerSubView: "signin" | "otp" = "signin";
+  let pendingCustomerEmail = "";
+  let pendingCustomerPassword = "";
+
+  let ownerAuthStep: "otp" | "password" = "otp";
   let verifiedStep1Email: string | null = null;
   let loginOtpCooldownEmail = "";
   let isAuthLockedOut = false;
   let lockoutTimerId: number | null = null;
-  let loginOtpExpiryTimerId: number | null = null;
+  let ownerOtpExpiryTimerId: number | null = null;
+  let custOtpExpiryTimerId: number | null = null;
   let recOtpExpiryTimerId: number | null = null;
 
-  bindLivePhMobileValidation(regMobileInput, regMobileError, true);
   bindLivePhMobileValidation(regCustMobileInput, regCustMobileError, true);
+  bindPasswordToggle(custPasswordInput, toggleCustPasswordBtn);
+  bindPasswordToggle(regCustPasswordInput, toggleRegCustPasswordBtn);
+  bindPasswordToggle(passwordInput, togglePasswordBtn);
+  bindPasswordToggle(recoveryNewPasswordInput, toggleRecoveryPasswordBtn);
+  bindCapsLockIndicator(custPasswordInput, custCapsLockWarning);
+  bindCapsLockIndicator(passwordInput, capsLockWarning);
+
+  const custOtpGrid = bindSixDigitOtpGrid(custOtpDigitsGrid, (code) => {
+    if (custOtpCodeError) custOtpCodeError.textContent = "";
+    if (verifyCustOtpBtn && !isAuthLockedOut) {
+      verifyCustOtpBtn.disabled = code.length !== 6;
+    }
+  });
 
   const loginOtpGrid = bindSixDigitOtpGrid(loginOtpDigitsGrid, (code) => {
     if (otpCodeError) otpCodeError.textContent = "";
@@ -429,7 +476,7 @@ export function initLoginController(
     }
   });
 
-  // ---------------- Helpers ----------------
+  // ---------------- UI Helpers ----------------
   function showStatusMessage(message: string, type: "error" | "success"): void {
     if (!statusBanner) return;
     statusBanner.textContent = message;
@@ -446,24 +493,27 @@ export function initLoginController(
 
   function clearErrors(): void {
     [
+      custEmailError,
+      custPasswordError,
+      custOtpEmailError,
+      custOtpCodeError,
+      regCustNameError,
+      regCustAgeError,
+      regCustMobileError,
+      regCustAddressError,
+      regCustEmailError,
+      regCustPasswordError,
       otpEmailError,
       otpCodeError,
       emailError,
       passwordError,
-      regOwnerNameError,
-      regEmailError,
-      regMobileError,
-      regPasswordError,
-      regConfirmPasswordError,
-      regCustNameError,
-      regCustCompanyError,
-      regCustEmailError,
-      regCustMobileError,
-      regCustPasswordError,
-      regCustConfirmPasswordError,
     ].forEach((el) => {
       if (el) el.textContent = "";
     });
+    if (createAccountStatus) {
+      createAccountStatus.hidden = true;
+      createAccountStatus.textContent = "";
+    }
     hideStatusBanner();
   }
 
@@ -485,16 +535,37 @@ export function initLoginController(
     btn.classList.toggle("is-loading", isLoading);
     const labelSpan = btn.querySelector<HTMLSpanElement>(".btn-text");
     if (labelSpan) labelSpan.textContent = isLoading ? loadingLabel : defaultLabel;
+    else btn.textContent = isLoading ? loadingLabel : defaultLabel;
   }
 
-  function stopLoginOtpExpiryBadge(): void {
-    if (loginOtpExpiryTimerId !== null) {
-      window.clearInterval(loginOtpExpiryTimerId);
-      loginOtpExpiryTimerId = null;
-    }
-    if (loginOtpExpiryBadge) {
-      loginOtpExpiryBadge.hidden = true;
-      loginOtpExpiryBadge.classList.remove("is-expired");
+  function stopExpiryBadge(kind: "owner" | "customer" | "recovery"): void {
+    if (kind === "owner") {
+      if (ownerOtpExpiryTimerId !== null) {
+        window.clearInterval(ownerOtpExpiryTimerId);
+        ownerOtpExpiryTimerId = null;
+      }
+      if (loginOtpExpiryBadge) {
+        loginOtpExpiryBadge.hidden = true;
+        loginOtpExpiryBadge.classList.remove("is-expired");
+      }
+    } else if (kind === "customer") {
+      if (custOtpExpiryTimerId !== null) {
+        window.clearInterval(custOtpExpiryTimerId);
+        custOtpExpiryTimerId = null;
+      }
+      if (custOtpExpiryBadge) {
+        custOtpExpiryBadge.hidden = true;
+        custOtpExpiryBadge.classList.remove("is-expired");
+      }
+    } else {
+      if (recOtpExpiryTimerId !== null) {
+        window.clearInterval(recOtpExpiryTimerId);
+        recOtpExpiryTimerId = null;
+      }
+      if (recOtpExpiryBadge) {
+        recOtpExpiryBadge.hidden = true;
+        recOtpExpiryBadge.classList.remove("is-expired");
+      }
     }
   }
 
@@ -502,15 +573,9 @@ export function initLoginController(
     badgeEl: HTMLSpanElement | null,
     expiresAtIso: string | undefined,
     fallbackSeconds: number,
-    isRecovery: boolean
+    kind: "owner" | "customer" | "recovery"
   ): void {
-    if (isRecovery && recOtpExpiryTimerId !== null) {
-      window.clearInterval(recOtpExpiryTimerId);
-      recOtpExpiryTimerId = null;
-    } else if (!isRecovery && loginOtpExpiryTimerId !== null) {
-      window.clearInterval(loginOtpExpiryTimerId);
-      loginOtpExpiryTimerId = null;
-    }
+    stopExpiryBadge(kind);
     if (!badgeEl) return;
 
     const expMs = expiresAtIso
@@ -523,12 +588,15 @@ export function initLoginController(
       if (rem <= 0) {
         badgeEl.textContent = "Code expired";
         badgeEl.classList.add("is-expired");
-        if (isRecovery && recOtpExpiryTimerId !== null) {
+        if (kind === "owner" && ownerOtpExpiryTimerId !== null) {
+          window.clearInterval(ownerOtpExpiryTimerId);
+          ownerOtpExpiryTimerId = null;
+        } else if (kind === "customer" && custOtpExpiryTimerId !== null) {
+          window.clearInterval(custOtpExpiryTimerId);
+          custOtpExpiryTimerId = null;
+        } else if (kind === "recovery" && recOtpExpiryTimerId !== null) {
           window.clearInterval(recOtpExpiryTimerId);
           recOtpExpiryTimerId = null;
-        } else if (!isRecovery && loginOtpExpiryTimerId !== null) {
-          window.clearInterval(loginOtpExpiryTimerId);
-          loginOtpExpiryTimerId = null;
         }
       } else {
         badgeEl.textContent = `Expires in ${formatDurationCompact(rem)}`;
@@ -538,12 +606,12 @@ export function initLoginController(
 
     tick();
     const timer = window.setInterval(tick, 1000);
-    if (isRecovery) recOtpExpiryTimerId = timer;
-    else loginOtpExpiryTimerId = timer;
+    if (kind === "owner") ownerOtpExpiryTimerId = timer;
+    else if (kind === "customer") custOtpExpiryTimerId = timer;
+    else recOtpExpiryTimerId = timer;
   }
 
-  // ---------------- 30-Minute Server-Synced Resend Cooldown Timer ----------------
-  // Strictly SEPARATE from progressive lockout — NEVER disables entering a valid code!
+  // ---------------- Resend Cooldown Timers ----------------
   const cooldownTimers = new Map<HTMLButtonElement, number>();
 
   function clearResendCooldown(
@@ -589,7 +657,7 @@ export function initLoginController(
       if (labelSpan) labelSpan.textContent = `Resend Code (${compact})`;
       else btn.textContent = `Resend Code (${compact})`;
       if (noteEl) {
-        noteEl.textContent = `${notePrefix} ${compact}. You can still enter your existing 6-digit code below if it has not expired.`;
+        noteEl.textContent = `${notePrefix} ${compact}. You can still enter your latest valid 6-digit code below if it has not expired.`;
         noteEl.hidden = false;
       }
     };
@@ -606,13 +674,14 @@ export function initLoginController(
     cooldownTimers.set(btn, id);
   }
 
-  // ---------------- Progressive Temporary Lockout Timer (1m -> 30m) ----------------
+  // ---------------- Progressive Lockout Timer ----------------
   function stopAuthLockoutTimer(): void {
     if (lockoutTimerId !== null) {
       window.clearInterval(lockoutTimerId);
       lockoutTimerId = null;
     }
     isAuthLockedOut = false;
+    if (custSignInBtn) custSignInBtn.disabled = false;
     if (loginBtn) loginBtn.disabled = false;
     if (loginBtnText) loginBtnText.textContent = "SIGN IN";
     if (verifyLoginOtpBtn) {
@@ -621,14 +690,19 @@ export function initLoginController(
     if (verifyLoginOtpBtnText) {
       verifyLoginOtpBtnText.textContent = "Verify Email";
     }
+    if (verifyCustOtpBtn) {
+      verifyCustOtpBtn.disabled = custOtpGrid.getCode().length !== 6;
+    }
   }
 
   function startProgressiveLockoutCountdown(seconds: number): void {
     stopAuthLockoutTimer();
     let remaining = Math.max(1, Math.ceil(seconds));
     isAuthLockedOut = true;
+    if (custSignInBtn) custSignInBtn.disabled = true;
     if (loginBtn) loginBtn.disabled = true;
     if (verifyLoginOtpBtn) verifyLoginOtpBtn.disabled = true;
+    if (verifyCustOtpBtn) verifyCustOtpBtn.disabled = true;
 
     const renderTick = (): void => {
       const compact = formatDurationCompact(remaining);
@@ -658,14 +732,19 @@ export function initLoginController(
     rawEmail: string,
     options?: {
       checkLockout?: boolean;
-      checkLoginOtpCooldown?: boolean;
+      checkOwnerOtpCooldown?: boolean;
+      checkCustomerOtpCooldown?: boolean;
       checkRecoveryCooldown?: boolean;
     }
   ): Promise<void> {
     const clean = rawEmail.trim().toLowerCase();
     if (!EMAIL_PATTERN.test(clean)) return;
 
-    if (options?.checkLockout || options?.checkLoginOtpCooldown) {
+    if (
+      options?.checkLockout ||
+      options?.checkOwnerOtpCooldown ||
+      options?.checkCustomerOtpCooldown
+    ) {
       const status = await fetchAuthLimitStatus(clean, "login_otp");
       const activeLock = Math.max(
         status.signinLockedSeconds,
@@ -678,7 +757,8 @@ export function initLoginController(
           stopAuthLockoutTimer();
         }
       }
-      if (options?.checkLoginOtpCooldown) {
+
+      if (options?.checkOwnerOtpCooldown) {
         if (status.cooldownRemainingSeconds > 0) {
           loginOtpCooldownEmail = clean;
           startResendCooldown(
@@ -698,6 +778,28 @@ export function initLoginController(
           if (status.otpRequestCount > 0 && otpCooldownNote) {
             otpCooldownNote.textContent = `OTP requests used: ${status.otpRequestCount} of ${status.maxOtpRequests} (${status.otpRequestsRemaining} remaining before 10-minute cooldown • Next code valid for ${status.nextExpiryMinutes} minutes).`;
             otpCooldownNote.hidden = false;
+          }
+        }
+      }
+
+      if (options?.checkCustomerOtpCooldown) {
+        if (status.cooldownRemainingSeconds > 0) {
+          startResendCooldown(
+            sendCustOtpBtn,
+            status.cooldownRemainingSeconds,
+            "Resend Verification Code",
+            custOtpCooldownNote,
+            `Maximum ${status.maxOtpRequests} OTP requests reached — 10-minute cooldown active. Next code available in`
+          );
+        } else {
+          clearResendCooldown(
+            sendCustOtpBtn,
+            "Resend Verification Code",
+            custOtpCooldownNote
+          );
+          if (status.otpRequestCount > 0 && custOtpCooldownNote) {
+            custOtpCooldownNote.textContent = `OTP requests used: ${status.otpRequestCount} of ${status.maxOtpRequests} (${status.otpRequestsRemaining} remaining before 10-minute cooldown • Next code valid for ${status.nextExpiryMinutes} minutes).`;
+            custOtpCooldownNote.hidden = false;
           }
         }
       }
@@ -727,12 +829,36 @@ export function initLoginController(
     }
   }
 
-  // ---------------- Two-Step Sign-In & Register Mode Switching ----------------
-  function setSignInStep(step: "otp" | "password"): void {
+  // ---------------- Tab & Step Switching ----------------
+  function setCustomerSubView(view: "signin" | "otp", email = ""): void {
+    customerSubView = view;
+    const isOtp = view === "otp";
+    if (customerLoginForm) customerLoginForm.hidden = isOtp;
+    if (customerOtpVerifyForm) customerOtpVerifyForm.hidden = !isOtp;
+
+    if (isOtp) {
+      const clean = email.trim().toLowerCase();
+      if (custOtpEmailInput) custOtpEmailInput.value = clean;
+      custOtpGrid.clear();
+      if (clean) {
+        void syncPersistedLimitsForEmail(clean, {
+          checkLockout: true,
+          checkCustomerOtpCooldown: true,
+        });
+      }
+    } else {
+      stopExpiryBadge("customer");
+      custOtpGrid.clear();
+      if (email && custEmailInput) {
+        custEmailInput.value = email.trim().toLowerCase();
+      }
+    }
+  }
+
+  function setOwnerSignInStep(step: "otp" | "password"): void {
     const resolvedStep: "otp" | "password" =
       step === "password" && verifiedStep1Email ? "password" : "otp";
-    authStep = resolvedStep;
-    if (authViewMode !== "signin") return;
+    ownerAuthStep = resolvedStep;
 
     const isOtp = resolvedStep === "otp";
     if (otpLoginForm) otpLoginForm.hidden = !isOtp;
@@ -755,7 +881,7 @@ export function initLoginController(
       });
       passwordInput?.focus();
     } else {
-      stopLoginOtpExpiryBadge();
+      stopExpiryBadge("owner");
       loginOtpGrid.clear();
       if (otpEmailInput) {
         otpEmailInput.readOnly = false;
@@ -763,54 +889,76 @@ export function initLoginController(
         if (currentEmail) {
           void syncPersistedLimitsForEmail(currentEmail, {
             checkLockout: true,
-            checkLoginOtpCooldown: true,
+            checkOwnerOtpCooldown: true,
           });
         }
-        otpEmailInput.focus();
+        if (activeTab === "owner") {
+          otpEmailInput.focus();
+        }
       }
     }
   }
 
-  function setAuthMode(mode: AuthViewMode): void {
-    authViewMode = mode;
+  function setActiveTab(tab: ActiveLoginTab): void {
+    activeTab = tab;
     clearErrors();
 
-    const isOwnerReg = mode === "register-owner";
-    const isCustomerReg = mode === "register-customer";
-    const isSignIn = mode === "signin";
+    const isCustomer = tab === "customer";
+    tabCustomerLogin?.classList.toggle("is-active", isCustomer);
+    tabCustomerLogin?.setAttribute("aria-selected", String(isCustomer));
+    tabOwnerLogin?.classList.toggle("is-active", !isCustomer);
+    tabOwnerLogin?.setAttribute("aria-selected", String(!isCustomer));
 
-    if (registerForm) registerForm.hidden = !isOwnerReg;
-    if (registerCustomerForm) registerCustomerForm.hidden = !isCustomerReg;
+    if (customerAuthSection) customerAuthSection.hidden = !isCustomer;
+    if (ownerAuthSection) ownerAuthSection.hidden = isCustomer;
 
-    if (!isSignIn) {
-      if (otpLoginForm) otpLoginForm.hidden = true;
-      if (loginForm) loginForm.hidden = true;
+    if (isCustomer) {
+      if (customerSubView === "otp") {
+        custOtpGrid.focusFirst();
+      } else {
+        custEmailInput?.focus();
+      }
     } else {
-      setSignInStep(verifiedStep1Email ? authStep : "otp");
-    }
-
-    if (authCreateBar) authCreateBar.hidden = !isSignIn;
-    if (authBackToSignInBar) authBackToSignInBar.hidden = isSignIn;
-
-    if (authSwitchPrompt) {
-      authSwitchPrompt.textContent = isCustomerReg
-        ? "Already have a customer account?"
-        : "Already have an account?";
-    }
-
-    if (isOwnerReg) {
-      regOwnerNameInput?.focus();
-    } else if (isCustomerReg) {
-      regCustNameInput?.focus();
-    } else if (authStep === "password" && verifiedStep1Email) {
-      passwordInput?.focus();
-    } else {
-      otpEmailInput?.focus();
+      setOwnerSignInStep(verifiedStep1Email ? ownerAuthStep : "otp");
     }
   }
 
-  // ---------------- Forgot Password Modal ----------------
-  function openForgotModal(mode: "request" | "complete" = "request"): void {
+  tabCustomerLogin?.addEventListener("click", () => setActiveTab("customer"));
+  tabOwnerLogin?.addEventListener("click", () => setActiveTab("owner"));
+
+  // ---------------- Create Customer Account Modal Controls ----------------
+  function openCreateCustomerModal(): void {
+    if (!createCustomerModal) return;
+    clearErrors();
+    registerCustomerForm?.reset();
+    [
+      regCustNameInput,
+      regCustAgeInput,
+      regCustMobileInput,
+      regCustAddressInput,
+      regCustEmailInput,
+      regCustPasswordInput,
+    ].forEach((input) => input?.classList.remove("input-valid", "input-error"));
+    if (custPasswordStrengthBox) custPasswordStrengthBox.hidden = true;
+    createCustomerModal.hidden = false;
+    regCustNameInput?.focus();
+  }
+
+  function closeCreateCustomerModal(): void {
+    if (createCustomerModal) createCustomerModal.hidden = true;
+  }
+
+  openCreateCustomerBtn?.addEventListener("click", openCreateCustomerModal);
+  closeCreateModalBtn?.addEventListener("click", closeCreateCustomerModal);
+  createCustomerModal?.addEventListener("click", (e) => {
+    if (e.target === createCustomerModal) closeCreateCustomerModal();
+  });
+
+  // ---------------- Forgot Password Modal Controls ----------------
+  function openForgotModal(
+    mode: "request" | "complete" = "request",
+    prefillEmail = ""
+  ): void {
     if (!forgotModal) return;
     const saved = getOwner2FASettings();
     if (forgotModalTitle) {
@@ -822,12 +970,15 @@ export function initLoginController(
 
     if (recoveryEmailInput) {
       recoveryEmailInput.value =
-        verifiedStep1Email ||
-        emailInput?.value.trim() ||
-        otpEmailInput?.value.trim() ||
-        saved.gmailAddress ||
-        getRememberedEmail() ||
-        "";
+        prefillEmail.trim() ||
+        (activeTab === "customer"
+          ? custEmailInput?.value.trim() || custOtpEmailInput?.value.trim() || ""
+          : verifiedStep1Email ||
+            emailInput?.value.trim() ||
+            otpEmailInput?.value.trim() ||
+            saved.gmailAddress ||
+            getRememberedEmail() ||
+            "");
     }
     recOtpGrid.clear();
     if (recOtpExpiryBadge) recOtpExpiryBadge.hidden = true;
@@ -861,15 +1012,24 @@ export function initLoginController(
     if (forgotModal) forgotModal.hidden = true;
   }
 
-  // Show Owner Login View immediately
+  // ---------------- Startup & Callback Inspection ----------------
   if (authView) authView.hidden = false;
 
-  // Handle legacy signup email confirmation / recovery callback URLs cleanly
   const rawHash = typeof window !== "undefined" ? window.location.hash || "" : "";
   const rawSearch =
     typeof window !== "undefined" ? window.location.search || "" : "";
   const hashParams = new URLSearchParams(rawHash.replace(/^#/, ""));
   const searchParams = new URLSearchParams(rawSearch);
+
+  if (
+    searchParams.get("tab") === "owner" ||
+    rawHash.toLowerCase() === "#owner-login"
+  ) {
+    setActiveTab("owner");
+  } else {
+    setActiveTab("customer");
+  }
+
   const callbackErrorDesc =
     hashParams.get("error_description") ||
     searchParams.get("error_description") ||
@@ -892,7 +1052,7 @@ export function initLoginController(
   if (hasSupabaseCallback) {
     void (async () => {
       let verifiedEmail = "";
-      let detectedRecovery =
+      const detectedRecovery =
         /type=recovery/i.test(rawHash) || searchParams.get("type") === "recovery";
 
       if (!callbackErrorDesc && isSupabaseConfigured() && supabase) {
@@ -914,16 +1074,14 @@ export function initLoginController(
 
       if (callbackErrorDesc) {
         showStatusMessage(
-          "This confirmation link expired or is invalid. Verify your Gmail address below using a 6-digit verification code.",
+          "This confirmation link expired or is invalid. Verify your Gmail address using a 6-digit verification code.",
           "error"
         );
       } else if (verifiedEmail && detectedRecovery) {
-        if (otpEmailInput) otpEmailInput.value = verifiedEmail;
-        openForgotModal("complete");
+        openForgotModal("complete", verifiedEmail);
       } else if (verifiedEmail) {
-        if (otpEmailInput) otpEmailInput.value = verifiedEmail;
         showStatusMessage(
-          "Owner email confirmed! Verify your Gmail address below with a 6-digit code to continue.",
+          "Email confirmed! Sign in below to continue.",
           "success"
         );
       }
@@ -936,6 +1094,7 @@ export function initLoginController(
           const claim = await claimActiveSessionAsync();
           if (!claim.allowed) {
             await signOutOwnerAsync();
+            setActiveTab("owner");
             showStatusMessage(
               claim.error ||
                 `Maximum simultaneous active users reached (${claim.activeCount}/${claim.maxAllowed}). Please try again later.`,
@@ -950,16 +1109,47 @@ export function initLoginController(
     })();
   }
 
-  // Prefill remembered email (if user previously opted in) & restore persisted server-side limits
+  // Prefill remembered Owner email
   const savedEmail = getRememberedEmail();
   if (savedEmail) {
     if (otpEmailInput && !otpEmailInput.value) otpEmailInput.value = savedEmail;
     if (rememberMeCheckbox) rememberMeCheckbox.checked = true;
-    void syncPersistedLimitsForEmail(savedEmail, {
-      checkLockout: true,
-      checkLoginOtpCooldown: true,
+  }
+
+  // ---------------- Live Green Input Validation ----------------
+  function bindEmailValidation(
+    inputEl: HTMLInputElement | null,
+    errorEl: HTMLElement | null,
+    onValidBlur?: (clean: string) => void
+  ): void {
+    if (!inputEl) return;
+    inputEl.addEventListener("input", () => {
+      if (errorEl) errorEl.textContent = "";
+      const typed = inputEl.value.trim().toLowerCase();
+      const valid = EMAIL_PATTERN.test(typed);
+      inputEl.classList.toggle("input-valid", valid);
+      if (valid || !typed) inputEl.classList.remove("input-error");
+    });
+    inputEl.addEventListener("blur", () => {
+      const typed = inputEl.value.trim().toLowerCase();
+      if (!typed) {
+        inputEl.classList.remove("input-valid", "input-error");
+        return;
+      }
+      const valid = EMAIL_PATTERN.test(typed);
+      inputEl.classList.toggle("input-valid", valid);
+      inputEl.classList.toggle("input-error", !valid);
+      if (valid && onValidBlur) onValidBlur(typed);
     });
   }
+
+  bindEmailValidation(custEmailInput, custEmailError, (clean) => {
+    void syncPersistedLimitsForEmail(clean, { checkLockout: true });
+  });
+  bindEmailValidation(regCustEmailInput, regCustEmailError);
+  bindEmailValidation(recoveryEmailInput, recoveryError, (clean) => {
+    void syncPersistedLimitsForEmail(clean, { checkRecoveryCooldown: true });
+  });
 
   otpEmailInput?.addEventListener("input", () => {
     if (otpEmailError) otpEmailError.textContent = "";
@@ -978,7 +1168,6 @@ export function initLoginController(
       );
     }
   });
-
   otpEmailInput?.addEventListener("blur", () => {
     const typed = otpEmailInput.value.trim().toLowerCase();
     if (typed) {
@@ -988,7 +1177,7 @@ export function initLoginController(
       if (isValidEmail) {
         void syncPersistedLimitsForEmail(typed, {
           checkLockout: true,
-          checkLoginOtpCooldown: true,
+          checkOwnerOtpCooldown: true,
         });
       }
     } else {
@@ -996,31 +1185,15 @@ export function initLoginController(
     }
   });
 
-  recoveryEmailInput?.addEventListener("input", () => {
-    if (recoveryError) recoveryError.textContent = "";
-    const typed = recoveryEmailInput.value.trim().toLowerCase();
-    const valid = EMAIL_PATTERN.test(typed);
-    recoveryEmailInput.classList.toggle("input-valid", valid);
-    if (valid || !typed) recoveryEmailInput.classList.remove("input-error");
-  });
-
-  recoveryEmailInput?.addEventListener("blur", () => {
-    const typed = recoveryEmailInput.value.trim().toLowerCase();
-    if (typed) {
-      const valid = EMAIL_PATTERN.test(typed);
-      recoveryEmailInput.classList.toggle("input-valid", valid);
-      recoveryEmailInput.classList.toggle("input-error", !valid);
-      if (valid) {
-        void syncPersistedLimitsForEmail(typed, {
-          checkRecoveryCooldown: true,
-        });
-      }
-    } else {
-      recoveryEmailInput.classList.remove("input-valid", "input-error");
+  custPasswordInput?.addEventListener("input", () => {
+    if (custPasswordError) custPasswordError.textContent = "";
+    const valid = custPasswordInput.value.length >= 6;
+    custPasswordInput.classList.toggle("input-valid", valid);
+    if (valid || !custPasswordInput.value) {
+      custPasswordInput.classList.remove("input-error");
     }
   });
 
-  // Live green validation for registration & password fields (no red errors while typing)
   passwordInput?.addEventListener("input", () => {
     if (passwordError) passwordError.textContent = "";
     const valid = passwordInput.value.length >= 6;
@@ -1030,107 +1203,6 @@ export function initLoginController(
     }
   });
 
-  regOwnerNameInput?.addEventListener("input", () => {
-    if (regOwnerNameError) regOwnerNameError.textContent = "";
-    const valid = regOwnerNameInput.value.trim().length >= 2;
-    regOwnerNameInput.classList.toggle("input-valid", valid);
-    if (valid || !regOwnerNameInput.value.trim()) {
-      regOwnerNameInput.classList.remove("input-error");
-    }
-  });
-  regOwnerNameInput?.addEventListener("blur", () => {
-    const val = regOwnerNameInput.value.trim();
-    const valid = val.length >= 2;
-    regOwnerNameInput.classList.toggle("input-valid", valid);
-    regOwnerNameInput.classList.toggle("input-error", val.length > 0 && !valid);
-  });
-
-  regEmailInput?.addEventListener("input", () => {
-    if (regEmailError) regEmailError.textContent = "";
-    const valid = EMAIL_PATTERN.test(regEmailInput.value.trim().toLowerCase());
-    regEmailInput.classList.toggle("input-valid", valid);
-    if (valid || !regEmailInput.value.trim()) {
-      regEmailInput.classList.remove("input-error");
-    }
-  });
-  regEmailInput?.addEventListener("blur", () => {
-    const val = regEmailInput.value.trim().toLowerCase();
-    const valid = EMAIL_PATTERN.test(val);
-    regEmailInput.classList.toggle("input-valid", valid);
-    regEmailInput.classList.toggle("input-error", val.length > 0 && !valid);
-  });
-
-  regConfirmPasswordInput?.addEventListener("input", () => {
-    if (regConfirmPasswordError) regConfirmPasswordError.textContent = "";
-    const pwd = regPasswordInput?.value || "";
-    const confirm = regConfirmPasswordInput.value;
-    const valid = confirm.length >= 8 && confirm === pwd;
-    regConfirmPasswordInput.classList.toggle("input-valid", valid);
-    if (valid || !confirm) {
-      regConfirmPasswordInput.classList.remove("input-error");
-    }
-  });
-  regConfirmPasswordInput?.addEventListener("blur", () => {
-    const pwd = regPasswordInput?.value || "";
-    const confirm = regConfirmPasswordInput.value;
-    const valid = confirm.length >= 8 && confirm === pwd;
-    regConfirmPasswordInput.classList.toggle("input-valid", valid);
-    regConfirmPasswordInput.classList.toggle(
-      "input-error",
-      confirm.length > 0 && !valid
-    );
-  });
-
-  changeEmailLink?.addEventListener("click", (e) => {
-    e.preventDefault();
-    verifiedStep1Email = null;
-    clearErrors();
-    if (passwordInput) passwordInput.value = "";
-    if (emailInput) emailInput.value = "";
-    setSignInStep("otp");
-    otpEmailInput?.select();
-  });
-
-  bindPasswordToggle(passwordInput, togglePasswordBtn);
-  bindPasswordToggle(regPasswordInput, toggleRegPasswordBtn);
-  bindPasswordToggle(regCustPasswordInput, toggleRegCustPasswordBtn);
-  bindPasswordToggle(recoveryNewPasswordInput, toggleRecoveryPasswordBtn);
-
-  function handleCapsLock(event: KeyboardEvent): void {
-    if (!capsLockWarning) return;
-    if (typeof event.getModifierState === "function") {
-      capsLockWarning.hidden = !event.getModifierState("CapsLock");
-    }
-  }
-  passwordInput?.addEventListener("keydown", handleCapsLock);
-  passwordInput?.addEventListener("keyup", handleCapsLock);
-  passwordInput?.addEventListener("blur", () => {
-    if (capsLockWarning) capsLockWarning.hidden = true;
-  });
-
-  regPasswordInput?.addEventListener("input", () => {
-    if (regPasswordError) regPasswordError.textContent = "";
-    const strength = evaluatePasswordStrength(regPasswordInput.value);
-    const strongEnough =
-      regPasswordInput.value.length >= 8 &&
-      (strength.level === "fair" || strength.level === "strong");
-    regPasswordInput.classList.toggle("input-valid", strongEnough);
-    if (strongEnough || !regPasswordInput.value) {
-      regPasswordInput.classList.remove("input-error");
-    }
-    if (!passwordStrengthBox || !passwordStrengthText) return;
-    if (strength.level === "empty") {
-      passwordStrengthBox.hidden = true;
-      passwordStrengthBox.removeAttribute("data-level");
-      passwordStrengthText.textContent = "";
-    } else {
-      passwordStrengthBox.hidden = false;
-      passwordStrengthBox.setAttribute("data-level", strength.level);
-      passwordStrengthText.textContent = strength.label;
-    }
-  });
-
-  // Live green validation for Customer Registration inputs
   regCustNameInput?.addEventListener("input", () => {
     if (regCustNameError) regCustNameError.textContent = "";
     const valid = regCustNameInput.value.trim().length >= 2;
@@ -1146,33 +1218,41 @@ export function initLoginController(
     regCustNameInput.classList.toggle("input-error", val.length > 0 && !valid);
   });
 
-  regCustCompanyInput?.addEventListener("input", () => {
-    if (regCustCompanyError) regCustCompanyError.textContent = "";
-    const val = regCustCompanyInput.value.trim();
-    regCustCompanyInput.classList.toggle("input-valid", val.length >= 2);
+  regCustAgeInput?.addEventListener("input", () => {
+    if (regCustAgeError) regCustAgeError.textContent = "";
+    const raw = regCustAgeInput.value.trim();
+    const num = Number.parseInt(raw, 10);
+    const valid = /^\d+$/.test(raw) && num >= 13 && num <= 120;
+    regCustAgeInput.classList.toggle("input-valid", valid);
+    if (valid || !raw) regCustAgeInput.classList.remove("input-error");
+  });
+  regCustAgeInput?.addEventListener("blur", () => {
+    const raw = regCustAgeInput.value.trim();
+    const num = Number.parseInt(raw, 10);
+    const valid = /^\d+$/.test(raw) && num >= 13 && num <= 120;
+    regCustAgeInput.classList.toggle("input-valid", valid);
+    regCustAgeInput.classList.toggle("input-error", raw.length > 0 && !valid);
   });
 
-  regCustEmailInput?.addEventListener("input", () => {
-    if (regCustEmailError) regCustEmailError.textContent = "";
-    const valid = EMAIL_PATTERN.test(regCustEmailInput.value.trim().toLowerCase());
-    regCustEmailInput.classList.toggle("input-valid", valid);
-    if (valid || !regCustEmailInput.value.trim()) {
-      regCustEmailInput.classList.remove("input-error");
+  regCustAddressInput?.addEventListener("input", () => {
+    if (regCustAddressError) regCustAddressError.textContent = "";
+    const valid = regCustAddressInput.value.trim().length >= 5;
+    regCustAddressInput.classList.toggle("input-valid", valid);
+    if (valid || !regCustAddressInput.value.trim()) {
+      regCustAddressInput.classList.remove("input-error");
     }
   });
-  regCustEmailInput?.addEventListener("blur", () => {
-    const val = regCustEmailInput.value.trim().toLowerCase();
-    const valid = EMAIL_PATTERN.test(val);
-    regCustEmailInput.classList.toggle("input-valid", valid);
-    regCustEmailInput.classList.toggle("input-error", val.length > 0 && !valid);
+  regCustAddressInput?.addEventListener("blur", () => {
+    const val = regCustAddressInput.value.trim();
+    const valid = val.length >= 5;
+    regCustAddressInput.classList.toggle("input-valid", valid);
+    regCustAddressInput.classList.toggle("input-error", val.length > 0 && !valid);
   });
 
   regCustPasswordInput?.addEventListener("input", () => {
     if (regCustPasswordError) regCustPasswordError.textContent = "";
     const strength = evaluatePasswordStrength(regCustPasswordInput.value);
-    const strongEnough =
-      regCustPasswordInput.value.length >= 8 &&
-      (strength.level === "fair" || strength.level === "strong");
+    const strongEnough = regCustPasswordInput.value.length >= 8;
     regCustPasswordInput.classList.toggle("input-valid", strongEnough);
     if (strongEnough || !regCustPasswordInput.value) {
       regCustPasswordInput.classList.remove("input-error");
@@ -1189,41 +1269,466 @@ export function initLoginController(
     }
   });
 
-  regCustConfirmPasswordInput?.addEventListener("input", () => {
-    if (regCustConfirmPasswordError) regCustConfirmPasswordError.textContent = "";
-    const pwd = regCustPasswordInput?.value || "";
-    const confirm = regCustConfirmPasswordInput.value;
-    const valid = confirm.length >= 8 && confirm === pwd;
-    regCustConfirmPasswordInput.classList.toggle("input-valid", valid);
-    if (valid || !confirm) {
-      regCustConfirmPasswordInput.classList.remove("input-error");
+  // ==========================================================================
+  // CUSTOMER TAB: ONE-TIME OTP SENDER & VERIFIER + SIGN IN + CREATE ACCOUNT
+  // ==========================================================================
+  async function sendCustomerOneTimeOtp(
+    email: string,
+    autoTriggered = false
+  ): Promise<void> {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!EMAIL_PATTERN.test(cleanEmail)) {
+      if (custOtpEmailError) {
+        custOtpEmailError.textContent = "Please enter a valid Gmail address.";
+      }
+      return;
     }
+
+    setButtonLoading(
+      sendCustOtpBtn,
+      true,
+      "Sending Code via SMTP...",
+      "Resend Verification Code"
+    );
+    const res = await sendLoginEmailOtp(cleanEmail);
+    setButtonLoading(
+      sendCustOtpBtn,
+      false,
+      "Sending Code via SMTP...",
+      "Resend Verification Code"
+    );
+
+    if (!res.success) {
+      if (res.locked && res.lockedRemainingSeconds) {
+        startProgressiveLockoutCountdown(res.lockedRemainingSeconds);
+      } else if (res.cooldownRemainingSeconds) {
+        startResendCooldown(
+          sendCustOtpBtn,
+          res.cooldownRemainingSeconds,
+          "Resend Verification Code",
+          custOtpCooldownNote,
+          `Maximum ${res.maxRequests || MAX_OTP_REQUESTS} OTP requests reached — 10-minute cooldown active. Next code available in`
+        );
+        showStatusMessage(
+          res.error ||
+            `Maximum limit of ${MAX_OTP_REQUESTS} OTP requests reached. Please wait 10 minutes before requesting another code.`,
+          "error"
+        );
+      } else {
+        showStatusMessage(
+          res.error || "Unable to send one-time verification code.",
+          "error"
+        );
+      }
+      if (!autoTriggered) shakeEl(loginCard);
+      return;
+    }
+
+    custOtpGrid.clear();
+    const expirySecs = res.expiresInSeconds || (res.expiryMinutes || 3) * 60;
+    startCodeExpiryBadge(
+      custOtpExpiryBadge,
+      res.expiresAt,
+      expirySecs,
+      "customer"
+    );
+
+    if (res.cooldownRemainingSeconds && res.cooldownRemainingSeconds > 0) {
+      startResendCooldown(
+        sendCustOtpBtn,
+        res.cooldownRemainingSeconds,
+        "Resend Verification Code",
+        custOtpCooldownNote,
+        `Maximum ${res.maxRequests || MAX_OTP_REQUESTS} OTP requests reached — 10-minute cooldown active. Next code available in`
+      );
+    } else {
+      clearResendCooldown(
+        sendCustOtpBtn,
+        "Resend Verification Code",
+        custOtpCooldownNote
+      );
+      if (custOtpCooldownNote) {
+        const reqNum = res.requestNumber || 1;
+        const maxReqs = res.maxRequests || MAX_OTP_REQUESTS;
+        const rem = res.requestsRemaining ?? Math.max(0, maxReqs - reqNum);
+        const expMin = res.expiryMinutes || 3;
+        custOtpCooldownNote.textContent = `One-time verification code #${reqNum} of ${maxReqs} sent (valid for ${expMin} min). ${rem} request${
+          rem === 1 ? "" : "s"
+        } remaining before 10-minute cooldown.`;
+        custOtpCooldownNote.hidden = false;
+      }
+    }
+
+    showStatusMessage(
+      autoTriggered
+        ? `One-time verification code sent to ${res.maskedEmail || cleanEmail}. Enter the 6-digit code below to activate your Customer Account.`
+        : res.notice ||
+            `One-time verification code sent to ${res.maskedEmail || cleanEmail}.`,
+      "success"
+    );
+    custOtpGrid.focusFirst();
+  }
+
+  sendCustOtpBtn?.addEventListener("click", () => {
+    const clean = (custOtpEmailInput?.value || pendingCustomerEmail || "")
+      .trim()
+      .toLowerCase();
+    clearErrors();
+    void sendCustomerOneTimeOtp(clean, false);
   });
-  regCustConfirmPasswordInput?.addEventListener("blur", () => {
-    const pwd = regCustPasswordInput?.value || "";
-    const confirm = regCustConfirmPasswordInput.value;
-    const valid = confirm.length >= 8 && confirm === pwd;
-    regCustConfirmPasswordInput.classList.toggle("input-valid", valid);
-    regCustConfirmPasswordInput.classList.toggle(
-      "input-error",
-      confirm.length > 0 && !valid
+
+  backToCustomerSignInLink?.addEventListener("click", (e) => {
+    e.preventDefault();
+    clearErrors();
+    setCustomerSubView("signin", custOtpEmailInput?.value || pendingCustomerEmail);
+    custPasswordInput?.focus();
+  });
+
+  // Customer Sign In (Direct Password once one-time verification is complete)
+  customerLoginForm?.addEventListener("submit", async (e: SubmitEvent) => {
+    e.preventDefault();
+    if (isAuthLockedOut || !custEmailInput || !custPasswordInput) return;
+    clearErrors();
+
+    const cleanEmail = custEmailInput.value.trim().toLowerCase();
+    const formData: LoginFormValues = {
+      email: cleanEmail,
+      password: custPasswordInput.value,
+      rememberMe: false,
+    };
+
+    const validation = validateLoginForm(formData);
+    if (!validation.isValid) {
+      if (validation.errors.email && custEmailError) {
+        custEmailError.textContent = validation.errors.email;
+      }
+      if (validation.errors.password && custPasswordError) {
+        custPasswordError.textContent = validation.errors.password;
+      }
+      shakeEl(loginCard);
+      return;
+    }
+
+    setButtonLoading(custSignInBtn, true, "Signing In...", "Log In");
+
+    const preLimit = await fetchAuthLimitStatus(cleanEmail, "login_otp");
+    const preLock = Math.max(
+      preLimit.signinLockedSeconds,
+      preLimit.verifyLockedSeconds
+    );
+    if (preLock > 0) {
+      setButtonLoading(custSignInBtn, false, "Signing In...", "Log In");
+      startProgressiveLockoutCountdown(preLock);
+      shakeEl(loginCard);
+      return;
+    }
+
+    // Strict role separation + One-Time verification check
+    const loginMode = await checkAccountLoginModeAsync(cleanEmail);
+    if (loginMode.exists && loginMode.role === "owner_manager") {
+      setButtonLoading(custSignInBtn, false, "Signing In...", "Log In");
+      showStatusMessage(
+        "This Gmail address belongs to an Owner account. Please switch to the Owner Login tab.",
+        "error"
+      );
+      shakeEl(loginCard);
+      return;
+    }
+
+    if (loginMode.exists && loginMode.role === "customer" && loginMode.requiresOtp) {
+      setButtonLoading(custSignInBtn, false, "Signing In...", "Log In");
+      pendingCustomerEmail = cleanEmail;
+      pendingCustomerPassword = custPasswordInput.value;
+      setCustomerSubView("otp", cleanEmail);
+      await sendCustomerOneTimeOtp(cleanEmail, true);
+      return;
+    }
+
+    const result = await signInOwnerAsync(formData);
+    setButtonLoading(custSignInBtn, false, "Signing In...", "Log In");
+
+    if (!result.authenticated || !result.session) {
+      if (result.requiresOneTimeOtp) {
+        pendingCustomerEmail = cleanEmail;
+        pendingCustomerPassword = custPasswordInput.value;
+        setCustomerSubView("otp", cleanEmail);
+        await sendCustomerOneTimeOtp(cleanEmail, true);
+        return;
+      }
+
+      const outcome = await recordAuthAttemptOutcome(cleanEmail, "signin", false);
+      shakeEl(loginCard);
+      if (outcome.locked && outcome.lockedRemainingSeconds > 0) {
+        startProgressiveLockoutCountdown(outcome.lockedRemainingSeconds);
+        return;
+      }
+      showStatusMessage(
+        result.error ||
+          "Incorrect Gmail address or password. Please check your credentials or click Create Account.",
+        "error"
+      );
+      return;
+    }
+
+    if (!isCustomerSession(result.session)) {
+      await signOutOwnerAsync();
+      showStatusMessage(
+        "This account belongs to the Owner dashboard. Please sign in using the Owner Login tab.",
+        "error"
+      );
+      shakeEl(loginCard);
+      return;
+    }
+
+    await recordAuthAttemptOutcome(cleanEmail, "signin", true);
+    stopAuthLockoutTimer();
+    markLogin2FAVerified(result.session.email);
+    saveOwnerSession(result.session);
+
+    showStatusMessage(
+      `Welcome back, ${result.session.ownerName}! Opening Customer Account Portal...`,
+      "success"
+    );
+    window.setTimeout(() => callbacks.onAuthenticated(result.session!), 260);
+  });
+
+  // Customer One-Time Verification Submit
+  customerOtpVerifyForm?.addEventListener("submit", async (e: SubmitEvent) => {
+    e.preventDefault();
+    if (isAuthLockedOut) return;
+    if (custOtpEmailError) custOtpEmailError.textContent = "";
+    if (custOtpCodeError) custOtpCodeError.textContent = "";
+    hideStatusBanner();
+
+    const cleanEmail = (custOtpEmailInput?.value || pendingCustomerEmail || "")
+      .trim()
+      .toLowerCase();
+    const code = custOtpGrid.getCode();
+
+    if (!EMAIL_PATTERN.test(cleanEmail)) {
+      if (custOtpEmailError) {
+        custOtpEmailError.textContent = "Please enter a valid Gmail address.";
+      }
+      shakeEl(loginCard);
+      return;
+    }
+    if (code.length !== 6) {
+      if (custOtpCodeError) {
+        custOtpCodeError.textContent =
+          "Please enter all 6 numeric digits from your verification email.";
+      }
+      shakeEl(loginCard);
+      return;
+    }
+
+    setButtonLoading(
+      verifyCustOtpBtn,
+      true,
+      "Verifying Account...",
+      "Verify Account"
+    );
+    const verifyRes = await verifyLoginEmailOtp(cleanEmail, code);
+    if (!verifyRes.success) {
+      setButtonLoading(
+        verifyCustOtpBtn,
+        false,
+        "Verifying Account...",
+        "Verify Account"
+      );
+      shakeEl(loginCard);
+      if (verifyRes.locked && verifyRes.lockedRemainingSeconds) {
+        startProgressiveLockoutCountdown(verifyRes.lockedRemainingSeconds);
+      } else {
+        if (custOtpCodeError) {
+          custOtpCodeError.textContent =
+            verifyRes.error || "Invalid or expired 6-digit verification code.";
+        }
+        showStatusMessage(
+          verifyRes.error || "Invalid or expired 6-digit verification code.",
+          "error"
+        );
+      }
+      if (verifyRes.expired) {
+        custOtpGrid.clear();
+      }
+      return;
+    }
+
+    stopAuthLockoutTimer();
+
+    // Automatically sign in the verified customer if their password is in memory
+    if (
+      pendingCustomerPassword &&
+      pendingCustomerEmail.toLowerCase() === cleanEmail
+    ) {
+      const pwdToUse = pendingCustomerPassword;
+      pendingCustomerPassword = "";
+      const signInRes = await signInOwnerAsync({
+        email: cleanEmail,
+        password: pwdToUse,
+        rememberMe: false,
+      });
+      setButtonLoading(
+        verifyCustOtpBtn,
+        false,
+        "Verifying Account...",
+        "Verify Account"
+      );
+
+      if (
+        signInRes.authenticated &&
+        signInRes.session &&
+        isCustomerSession(signInRes.session)
+      ) {
+        await recordAuthAttemptOutcome(cleanEmail, "signin", true);
+        markLogin2FAVerified(signInRes.session.email);
+        saveOwnerSession(signInRes.session);
+        showStatusMessage(
+          `One-time verification complete! Welcome, ${signInRes.session.ownerName}. Opening your Customer Account...`,
+          "success"
+        );
+        window.setTimeout(
+          () => callbacks.onAuthenticated(signInRes.session!),
+          300
+        );
+        return;
+      }
+
+      setCustomerSubView("signin", cleanEmail);
+      if (custPasswordInput) {
+        custPasswordInput.value = "";
+        custPasswordInput.focus();
+      }
+      showStatusMessage(
+        "One-time email verification succeeded! Please enter your password below to log in.",
+        "success"
+      );
+      return;
+    }
+
+    setButtonLoading(
+      verifyCustOtpBtn,
+      false,
+      "Verifying Account...",
+      "Verify Account"
+    );
+    setCustomerSubView("signin", cleanEmail);
+    custPasswordInput?.focus();
+    showStatusMessage(
+      "One-time verification complete! You will not be asked for an OTP again — enter your password to log in.",
+      "success"
     );
   });
 
-  openRegisterCustomerBtn?.addEventListener("click", () => {
-    setAuthMode("register-customer");
-  });
-  openRegisterOwnerBtn?.addEventListener("click", () => {
-    setAuthMode("register-owner");
-  });
-  backToSignInLink?.addEventListener("click", (e) => {
+  // Create Customer Account Modal Submit
+  registerCustomerForm?.addEventListener("submit", async (e: SubmitEvent) => {
     e.preventDefault();
-    setAuthMode("signin");
+    if (
+      !regCustNameInput ||
+      !regCustAgeInput ||
+      !regCustMobileInput ||
+      !regCustAddressInput ||
+      !regCustEmailInput ||
+      !regCustPasswordInput
+    ) {
+      return;
+    }
+    clearErrors();
+
+    const regData: CustomerRegistrationValues = {
+      fullName: regCustNameInput.value,
+      age: regCustAgeInput.value,
+      completeAddress: regCustAddressInput.value,
+      mobileNumber: regCustMobileInput.value,
+      email: regCustEmailInput.value,
+      password: regCustPasswordInput.value,
+    };
+
+    const validation = validateCustomerRegistration(regData);
+    if (!validation.isValid) {
+      if (validation.errors.fullName && regCustNameError) {
+        regCustNameError.textContent = validation.errors.fullName;
+      }
+      if (validation.errors.age && regCustAgeError) {
+        regCustAgeError.textContent = validation.errors.age;
+      }
+      if (validation.errors.mobileNumber && regCustMobileError) {
+        regCustMobileError.textContent = validation.errors.mobileNumber;
+      }
+      if (validation.errors.completeAddress && regCustAddressError) {
+        regCustAddressError.textContent = validation.errors.completeAddress;
+      }
+      if (validation.errors.email && regCustEmailError) {
+        regCustEmailError.textContent = validation.errors.email;
+      }
+      if (validation.errors.password && regCustPasswordError) {
+        regCustPasswordError.textContent = validation.errors.password;
+      }
+      shakeEl(createCustomerModalCard);
+      return;
+    }
+
+    setButtonLoading(
+      registerCustomerBtn,
+      true,
+      "Creating Account...",
+      "Create Account"
+    );
+    const regResult = await registerCustomerAsync(regData);
+    setButtonLoading(
+      registerCustomerBtn,
+      false,
+      "Creating Account...",
+      "Create Account"
+    );
+
+    if (!regResult.success) {
+      if (createAccountStatus) {
+        createAccountStatus.textContent =
+          regResult.error || "Unable to create customer account.";
+        createAccountStatus.className = "status-banner status-error";
+        createAccountStatus.hidden = false;
+      }
+      shakeEl(createCustomerModalCard);
+      return;
+    }
+
+    const cleanEmail = regData.email.trim().toLowerCase();
+
+    if (regResult.requiresOneTimeOtp) {
+      pendingCustomerEmail = cleanEmail;
+      pendingCustomerPassword = regData.password;
+      closeCreateCustomerModal();
+      setActiveTab("customer");
+      setCustomerSubView("otp", cleanEmail);
+      await sendCustomerOneTimeOtp(cleanEmail, true);
+      return;
+    }
+
+    if (regResult.session) {
+      closeCreateCustomerModal();
+      markLogin2FAVerified(regResult.session.email);
+      showStatusMessage(
+        `Customer account created! Welcome, ${regResult.session.ownerName}.`,
+        "success"
+      );
+      window.setTimeout(() => callbacks.onAuthenticated(regResult.session!), 320);
+    }
   });
 
   // ==========================================================================
-  // TAB 1: SEND & VERIFY 6-DIGIT GMAIL OTP (SMTP BACKEND + SUPABASE SESSION)
+  // OWNER TAB: TWO-STEP GMAIL OTP + PASSWORD + 3-SLOT CONCURRENT SESSION GUARD
   // ==========================================================================
+  changeEmailLink?.addEventListener("click", (e) => {
+    e.preventDefault();
+    verifiedStep1Email = null;
+    clearErrors();
+    if (passwordInput) passwordInput.value = "";
+    if (emailInput) emailInput.value = "";
+    setOwnerSignInStep("otp");
+    otpEmailInput?.select();
+  });
+
   sendLoginOtpBtn?.addEventListener("click", async () => {
     if (!otpEmailInput) return;
     clearErrors();
@@ -1232,7 +1737,7 @@ export function initLoginController(
     if (!EMAIL_PATTERN.test(cleanEmail)) {
       if (otpEmailError) {
         otpEmailError.textContent =
-          "Please enter a valid registered Gmail address (e.g., owner@gmail.com).";
+          "Please enter a valid registered Owner Gmail address.";
       }
       shakeEl(loginCard);
       return;
@@ -1244,6 +1749,23 @@ export function initLoginController(
       "Sending Code via SMTP...",
       "Send Verification Code"
     );
+
+    const loginMode = await checkAccountLoginModeAsync(cleanEmail);
+    if (loginMode.exists && loginMode.role === "customer") {
+      setButtonLoading(
+        sendLoginOtpBtn,
+        false,
+        "Sending Code via SMTP...",
+        "Send Verification Code"
+      );
+      showStatusMessage(
+        "This Gmail address belongs to a Customer account. Please switch to the Customer Login tab.",
+        "error"
+      );
+      shakeEl(loginCard);
+      return;
+    }
+
     const res = await sendLoginEmailOtp(cleanEmail);
     setButtonLoading(
       sendLoginOtpBtn,
@@ -1270,7 +1792,6 @@ export function initLoginController(
           "error"
         );
       } else {
-        // Failed SMTP delivery NEVER triggers a false cooldown!
         showStatusMessage(
           res.error || "Failed to send six-digit verification code.",
           "error"
@@ -1291,7 +1812,7 @@ export function initLoginController(
       loginOtpExpiryBadge,
       res.expiresAt,
       expirySecs,
-      false
+      "owner"
     );
     loginOtpCooldownEmail = cleanEmail;
     if (res.cooldownRemainingSeconds && res.cooldownRemainingSeconds > 0) {
@@ -1341,7 +1862,7 @@ export function initLoginController(
 
     if (!EMAIL_PATTERN.test(cleanEmail)) {
       if (otpEmailError) {
-        otpEmailError.textContent = "Please enter a valid Gmail address.";
+        otpEmailError.textContent = "Please enter a valid Owner Gmail address.";
       }
       shakeEl(loginCard);
       return;
@@ -1351,6 +1872,16 @@ export function initLoginController(
         otpCodeError.textContent =
           "Please enter all 6 numerical digits from your Gmail verification email.";
       }
+      shakeEl(loginCard);
+      return;
+    }
+
+    const loginMode = await checkAccountLoginModeAsync(cleanEmail);
+    if (loginMode.exists && loginMode.role === "customer") {
+      showStatusMessage(
+        "This Gmail address belongs to a Customer account. Please switch to the Customer Login tab.",
+        "error"
+      );
       shakeEl(loginCard);
       return;
     }
@@ -1389,36 +1920,30 @@ export function initLoginController(
       return;
     }
 
-    // Step 1 verified: unlock Step 2 (Password Sign In) — do NOT redirect to dashboard yet
     stopAuthLockoutTimer();
     verifiedStep1Email = (result.email || cleanEmail).trim().toLowerCase();
-    setSignInStep("password");
+    setOwnerSignInStep("password");
     showStatusMessage(
-      "Email verified! Enter your password below to sign in.",
+      "Owner email verified! Enter your password below to sign in.",
       "success"
     );
   });
 
-  // ==========================================================================
-  // STEP 2: PASSWORD SIGN-IN (Requires Verified Email from Step 1)
-  // ==========================================================================
   loginForm?.addEventListener("submit", async (e: SubmitEvent) => {
     e.preventDefault();
     if (isAuthLockedOut || !emailInput || !passwordInput) return;
-
     clearErrors();
 
     if (!verifiedStep1Email) {
-      setSignInStep("otp");
+      setOwnerSignInStep("otp");
       showStatusMessage(
-        "Please verify your Gmail address with a 6-digit verification code first.",
+        "Please verify your Owner Gmail address with a 6-digit verification code first.",
         "error"
       );
       shakeEl(loginCard);
       return;
     }
 
-    // Enforce the exact Gmail address verified in Step 1
     emailInput.value = verifiedStep1Email;
 
     const formData: LoginFormValues = {
@@ -1464,36 +1989,39 @@ export function initLoginController(
         return;
       }
 
-      const isOperationalErr = /not confirmed|not configured|connect|network/i.test(
-        result.error || ""
-      );
       showStatusMessage(
-        isOperationalErr && result.error
-          ? result.error
-          : "Invalid email or password. Please check your credentials and try again.",
+        result.error ||
+          "Invalid email or password. Please check your credentials and try again.",
         "error"
       );
       return;
     }
 
-    // Owner accounts enforce the 3-slot concurrent session cap; Customer accounts route to Customer Portal
-    const isCustomer = isCustomerSession(result.session);
-    if (!isCustomer) {
-      const sessionClaim = await claimActiveSessionAsync();
+    if (isCustomerSession(result.session)) {
       setButtonLoading(loginBtn, false, "Signing In...", "SIGN IN");
+      await signOutOwnerAsync();
+      verifiedStep1Email = null;
+      setOwnerSignInStep("otp");
+      showStatusMessage(
+        "Customer accounts do not have Owner dashboard access. Please use the Customer Login tab.",
+        "error"
+      );
+      shakeEl(loginCard);
+      return;
+    }
 
-      if (!sessionClaim.allowed) {
-        await signOutOwnerAsync();
-        shakeEl(loginCard);
-        showStatusMessage(
-          sessionClaim.error ||
-            `Maximum simultaneous active users reached (${sessionClaim.activeCount}/${sessionClaim.maxAllowed} active). Please wait for another user to sign out or an inactive session to expire.`,
-          "error"
-        );
-        return;
-      }
-    } else {
-      setButtonLoading(loginBtn, false, "Signing In...", "SIGN IN");
+    const sessionClaim = await claimActiveSessionAsync();
+    setButtonLoading(loginBtn, false, "Signing In...", "SIGN IN");
+
+    if (!sessionClaim.allowed) {
+      await signOutOwnerAsync();
+      shakeEl(loginCard);
+      showStatusMessage(
+        sessionClaim.error ||
+          `Maximum simultaneous active users reached (${sessionClaim.activeCount}/${sessionClaim.maxAllowed} active). Please wait for another user to sign out or an inactive session to expire.`,
+        "error"
+      );
+      return;
     }
 
     await recordAuthAttemptOutcome(cleanEmail, "signin", true);
@@ -1503,239 +2031,40 @@ export function initLoginController(
     saveRememberedEmail(formData.email, Boolean(formData.rememberMe));
     saveOwnerSession(result.session);
 
-    if (!isCustomer) {
-      const sysState = loadSystemState();
-      appendAuditLog(
-        sysState,
-        "Authentication",
-        `${result.session.ownerName} signed in with email and password at ${formatTimeNow()}.`,
-        {
-          actorName: result.session.ownerName,
-          actorRole: "owner_manager",
-          actionType: "login",
-        }
-      );
-      saveSystemState(sysState);
-    }
+    const sysState = loadSystemState();
+    appendAuditLog(
+      sysState,
+      "Authentication",
+      `${result.session.ownerName} signed in with email and password at ${formatTimeNow()}.`,
+      {
+        actorName: result.session.ownerName,
+        actorRole: "owner_manager",
+        actionType: "login",
+      }
+    );
+    saveSystemState(sysState);
 
     showStatusMessage(
-      isCustomer
-        ? `Welcome back, ${result.session.ownerName}! Opening Customer Account Portal...`
-        : `Welcome back, ${result.session.ownerName}! Opening dashboard...`,
+      `Welcome back, ${result.session.ownerName}! Opening Owner Dashboard...`,
       "success"
     );
     window.setTimeout(() => callbacks.onAuthenticated(result.session!), 300);
   });
 
   // ==========================================================================
-  // OWNER ACCOUNT REGISTRATION
-  // ==========================================================================
-  registerForm?.addEventListener("submit", async (e: SubmitEvent) => {
-    e.preventDefault();
-    if (
-      !regOwnerNameInput ||
-      !regEmailInput ||
-      !regMobileInput ||
-      !regPasswordInput ||
-      !regConfirmPasswordInput
-    ) {
-      return;
-    }
-    clearErrors();
-
-    const regData: OwnerRegistrationValues = {
-      ownerName: regOwnerNameInput.value,
-      email: regEmailInput.value,
-      mobileNumber: regMobileInput.value,
-      password: regPasswordInput.value,
-      confirmPassword: regConfirmPasswordInput.value,
-    };
-
-    const validation = validateOwnerRegistration(regData);
-    if (!validation.isValid) {
-      if (validation.errors.ownerName && regOwnerNameError) {
-        regOwnerNameError.textContent = validation.errors.ownerName;
-      }
-      if (validation.errors.email && regEmailError) {
-        regEmailError.textContent = validation.errors.email;
-      }
-      if (validation.errors.mobileNumber && regMobileError) {
-        regMobileError.textContent = validation.errors.mobileNumber;
-      }
-      if (validation.errors.password && regPasswordError) {
-        regPasswordError.textContent = validation.errors.password;
-      }
-      if (validation.errors.confirmPassword && regConfirmPasswordError) {
-        regConfirmPasswordError.textContent = validation.errors.confirmPassword;
-      }
-      shakeEl(loginCard);
-      return;
-    }
-
-    setButtonLoading(
-      registerOwnerBtn,
-      true,
-      "Creating Account...",
-      "Create Owner Account"
-    );
-    const regResult = await registerOwnerAsync(regData);
-    setButtonLoading(
-      registerOwnerBtn,
-      false,
-      "Creating Account...",
-      "Create Owner Account"
-    );
-
-    if (!regResult.success) {
-      showStatusMessage(
-        regResult.error || "Unable to create owner account.",
-        "error"
-      );
-      shakeEl(loginCard);
-      return;
-    }
-
-    if (regResult.needsEmailConfirmation) {
-      saveRememberedEmail(regData.email, true);
-      verifiedStep1Email = null;
-      setAuthMode("signin");
-      if (otpEmailInput) otpEmailInput.value = regData.email.trim().toLowerCase();
-      showStatusMessage(
-        regResult.message ||
-          "Owner account created! Check your Gmail inbox to activate your account.",
-        "success"
-      );
-      return;
-    }
-
-    if (regResult.session) {
-      const claim = await claimActiveSessionAsync();
-      if (!claim.allowed) {
-        await signOutOwnerAsync();
-        setAuthMode("signin");
-        showStatusMessage(
-          claim.error ||
-            `Owner account created, but maximum simultaneous active users reached (${claim.activeCount}/${claim.maxAllowed}). Please sign in once a slot opens.`,
-          "error"
-        );
-        return;
-      }
-      markLogin2FAVerified(regResult.session.email);
-      saveRememberedEmail(regResult.session.email, true);
-      showStatusMessage(
-        `Owner account created! Welcome, ${regResult.session.ownerName}.`,
-        "success"
-      );
-      window.setTimeout(() => callbacks.onAuthenticated(regResult.session!), 450);
-    }
-  });
-
-  // ==========================================================================
-  // CUSTOMER ACCOUNT REGISTRATION
-  // ==========================================================================
-  registerCustomerForm?.addEventListener("submit", async (e: SubmitEvent) => {
-    e.preventDefault();
-    if (
-      !regCustNameInput ||
-      !regCustEmailInput ||
-      !regCustMobileInput ||
-      !regCustPasswordInput ||
-      !regCustConfirmPasswordInput
-    ) {
-      return;
-    }
-    clearErrors();
-
-    const regData: CustomerRegistrationValues = {
-      fullName: regCustNameInput.value,
-      companyName: regCustCompanyInput?.value || "",
-      email: regCustEmailInput.value,
-      mobileNumber: regCustMobileInput.value,
-      password: regCustPasswordInput.value,
-      confirmPassword: regCustConfirmPasswordInput.value,
-    };
-
-    const validation = validateCustomerRegistration(regData);
-    if (!validation.isValid) {
-      if (validation.errors.fullName && regCustNameError) {
-        regCustNameError.textContent = validation.errors.fullName;
-      }
-      if (validation.errors.companyName && regCustCompanyError) {
-        regCustCompanyError.textContent = validation.errors.companyName;
-      }
-      if (validation.errors.email && regCustEmailError) {
-        regCustEmailError.textContent = validation.errors.email;
-      }
-      if (validation.errors.mobileNumber && regCustMobileError) {
-        regCustMobileError.textContent = validation.errors.mobileNumber;
-      }
-      if (validation.errors.password && regCustPasswordError) {
-        regCustPasswordError.textContent = validation.errors.password;
-      }
-      if (validation.errors.confirmPassword && regCustConfirmPasswordError) {
-        regCustConfirmPasswordError.textContent = validation.errors.confirmPassword;
-      }
-      shakeEl(loginCard);
-      return;
-    }
-
-    setButtonLoading(
-      registerCustomerBtn,
-      true,
-      "Creating Customer Account...",
-      "Create Customer Account"
-    );
-    const regResult = await registerCustomerAsync(regData);
-    setButtonLoading(
-      registerCustomerBtn,
-      false,
-      "Creating Customer Account...",
-      "Create Customer Account"
-    );
-
-    if (!regResult.success) {
-      showStatusMessage(
-        regResult.error || "Unable to create customer account.",
-        "error"
-      );
-      shakeEl(loginCard);
-      return;
-    }
-
-    if (regResult.needsEmailConfirmation) {
-      saveRememberedEmail(regData.email, true);
-      verifiedStep1Email = null;
-      setAuthMode("signin");
-      if (otpEmailInput) otpEmailInput.value = regData.email.trim().toLowerCase();
-      showStatusMessage(
-        regResult.message ||
-          "Customer account created! Check your Gmail inbox to activate your account.",
-        "success"
-      );
-      return;
-    }
-
-    if (regResult.session) {
-      markLogin2FAVerified(regResult.session.email);
-      saveRememberedEmail(regResult.session.email, true);
-      showStatusMessage(
-        `Customer account created! Welcome, ${regResult.session.ownerName}. Opening your Customer Account Portal...`,
-        "success"
-      );
-      window.setTimeout(() => callbacks.onAuthenticated(regResult.session!), 450);
-    }
-  });
-
-  // ==========================================================================
   // FORGOT PASSWORD MODAL (6-DIGIT SMTP RECOVERY OTP -> SET NEW PASSWORD)
   // ==========================================================================
+  custForgotPasswordLink?.addEventListener("click", (e) => {
+    e.preventDefault();
+    openForgotModal("request", custEmailInput?.value || "");
+  });
   forgotPasswordLink?.addEventListener("click", (e) => {
     e.preventDefault();
-    openForgotModal("request");
+    openForgotModal("request", verifiedStep1Email || emailInput?.value || "");
   });
   forgotPasswordOtpLink?.addEventListener("click", (e) => {
     e.preventDefault();
-    openForgotModal("request");
+    openForgotModal("request", otpEmailInput?.value || "");
   });
   closeForgotModalBtn?.addEventListener("click", closeForgotModal);
   cancelForgotBtn?.addEventListener("click", closeForgotModal);
@@ -1744,12 +2073,14 @@ export function initLoginController(
     if (e.target === forgotModal) closeForgotModal();
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && forgotModal && !forgotModal.hidden) {
-      closeForgotModal();
+    if (e.key === "Escape") {
+      if (forgotModal && !forgotModal.hidden) closeForgotModal();
+      if (createCustomerModal && !createCustomerModal.hidden) {
+        closeCreateCustomerModal();
+      }
     }
   });
 
-  // Send 6-Digit Password Reset Code via SMTP
   sendRecoveryBtn?.addEventListener("click", async () => {
     if (!recoveryEmailInput) return;
     if (recoveryError) recoveryError.textContent = "";
@@ -1801,7 +2132,7 @@ export function initLoginController(
       recOtpExpiryBadge,
       res.expiresAt,
       recExpirySecs,
-      true
+      "recovery"
     );
     if (recoverySuccess) {
       recoverySuccess.textContent =
@@ -1839,7 +2170,6 @@ export function initLoginController(
     recOtpGrid.focusFirst();
   });
 
-  // Verify 6-Digit Password Reset Code -> Open Set New Password Form
   forgotForm?.addEventListener("submit", async (e: SubmitEvent) => {
     e.preventDefault();
     if (!recoveryEmailInput) return;
@@ -1883,10 +2213,9 @@ export function initLoginController(
       return;
     }
 
-    openForgotModal("complete");
+    openForgotModal("complete", cleanEmail);
   });
 
-  // Mode B: Complete Password Recovery after 6-Digit Reset Code Verified
   completeRecoveryForm?.addEventListener("submit", async (e: SubmitEvent) => {
     e.preventDefault();
     if (!recoveryNewPasswordInput || !recoveryConfirmPasswordInput) return;
@@ -1922,7 +2251,6 @@ export function initLoginController(
 
     if (completeRecoverySuccess) {
       completeRecoverySuccess.textContent =
-        res.message ||
         "Password updated! You can now sign in with your new password.";
       completeRecoverySuccess.hidden = false;
     }
@@ -1932,16 +2260,19 @@ export function initLoginController(
         "Password updated! You can now sign in with your new password.",
         "success"
       );
-    }, 1100);
+    }, 1050);
   });
 
   return {
     resetToSignInMode: () => {
       verifiedStep1Email = null;
-      setAuthMode("signin");
-      setSignInStep("otp");
+      pendingCustomerPassword = "";
+      setCustomerSubView("signin");
+      setOwnerSignInStep("otp");
       loginOtpGrid.clear();
+      custOtpGrid.clear();
       if (passwordInput) passwordInput.value = "";
+      if (custPasswordInput) custPasswordInput.value = "";
     },
     showStatusMessage,
   };

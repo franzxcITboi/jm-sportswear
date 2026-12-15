@@ -1,24 +1,38 @@
 // ============================================================================
 // JM MAKER SPORTSWEAR — OWNER DASHBOARD: CUSTOMER PORTAL MANAGEMENT MODULE
-// Integrates Registered Customer Account Records & Incoming Customer Custom
-// Order Requests directly inside the existing Owner Dashboard, allowing the
-// Owner to quote, update 10-stage order/delivery statuses, and convert requests
-// into existing POS Custom Orders with zero duplicate admin systems.
+// Integrates Live Supabase Registered Customer Account Records & Incoming
+// Customer Custom Order Requests inside the Owner Dashboard, allowing the Owner
+// to quote, update 10-stage order/delivery statuses, preview private attachments,
+// and convert requests into POS Custom Orders linked in PostgreSQL.
 // ============================================================================
 
+import { isSupabaseConfigured } from "../lib/supabaseClient";
+import { getOwnerSession } from "../services/authService";
 import {
-  getAllLocalCustomerOrderRequests,
-  getAllLocalCustomerProfiles,
-  ownerConvertRequestToPosOrder,
-  ownerUpdateCustomerOrderRequest,
-} from "../services/localCustomerPortalService";
+  ownerFetchCustomerPortalAdminDataAsync,
+  ownerLinkRequestToOrderInSupabaseAsync,
+  ownerUpdateOrderRequestInSupabaseAsync,
+  subscribeToOwnerCustomerPortalRealtime,
+} from "../services/customerPortalService";
+import { flushSupabaseStateSync } from "../services/supabaseRepository";
+import {
+  appendAuditLog,
+  findOrCreateCustomer,
+  saveSystemState,
+} from "../store/systemStore";
 import {
   CUSTOMER_ORDER_STATUSES,
   type CustomerOrderRequest,
   type CustomerOrderRequestStatus,
+  type CustomerProfile,
 } from "../types/customer.types";
+import type { CustomOrder } from "../types/system.types";
+import {
+  computeOrderPaymentStatus,
+  computeRemainingBalance,
+} from "../utils/calculations";
 import { escapeHtml } from "../utils/dom";
-import { formatPeso } from "../utils/formatters";
+import { formatLogbookDateNow, formatPeso } from "../utils/formatters";
 import {
   renderJerseyOrderIcon,
   renderPesoPaymentIcon,
@@ -32,25 +46,61 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
 } {
   const container = document.getElementById("customerPortalPageContent");
   let expandedRequestId: string | null = null;
+  let requests: CustomerOrderRequest[] = [];
+  let registeredCustomers: CustomerProfile[] = [];
+  let isLoadingRemote = false;
+  let hasLoadedOnce = false;
+
+  async function syncFromSupabaseAsync(): Promise<void> {
+    if (!isSupabaseConfigured() || isLoadingRemote) return;
+    isLoadingRemote = true;
+    try {
+      const data = await ownerFetchCustomerPortalAdminDataAsync();
+      requests = data.requests;
+      registeredCustomers = data.registeredCustomers;
+      hasLoadedOnce = true;
+      renderMarkup();
+    } finally {
+      isLoadingRemote = false;
+    }
+  }
+
+  if (isSupabaseConfigured()) {
+    subscribeToOwnerCustomerPortalRealtime(() => {
+      void syncFromSupabaseAsync();
+    });
+  }
 
   function render(): void {
     if (!container) return;
+    if (isSupabaseConfigured() && !hasLoadedOnce) {
+      renderMarkup();
+      void syncFromSupabaseAsync();
+      return;
+    }
+    renderMarkup();
+    if (isSupabaseConfigured()) {
+      void syncFromSupabaseAsync();
+    }
+  }
 
-    const localProfiles = getAllLocalCustomerProfiles();
-    const requests = getAllLocalCustomerOrderRequests();
+  function renderMarkup(): void {
+    if (!container) return;
+
     const sysCustomers = ctx.state.customers || [];
+    const seenCodes = new Set(registeredCustomers.map((p) => p.customerCode));
 
-    // Merge local portal profiles with existing SystemState.customers without duplicating
-    const seenCodes = new Set(localProfiles.map((p) => p.customerCode));
     const mergedCustomers = [
-      ...localProfiles.map((p) => ({
+      ...registeredCustomers.map((p) => ({
         code: p.customerCode,
         fullName: p.fullName,
         age: p.age,
         address: p.completeAddress,
-        phone: p.phoneNumber,
+        phone: p.phoneNumber || p.email,
         company: p.companyName,
-        source: "Customer Portal",
+        source: p.isVerified
+          ? "Customer Portal (Verified)"
+          : "Customer Portal (Pending OTP)",
         requestCount: requests.filter((r) => r.customerId === p.id).length,
       })),
       ...sysCustomers
@@ -83,7 +133,7 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
               ${renderStaffProfileIcon("red", "sm")}
             </div>
             <div class="kpi-value">${mergedCustomers.length}</div>
-            <div class="kpi-sub">${localProfiles.length} registered in portal</div>
+            <div class="kpi-sub">${registeredCustomers.length} registered in portal</div>
           </div>
 
           <div class="card kpi-card">
@@ -123,6 +173,9 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
                 Quote requests, update 10-stage order &amp; delivery statuses, or convert into POS Custom Orders
               </p>
             </div>
+            <button type="button" class="btn btn-light btn-sm" id="cpAdminRefreshBtn">
+              Refresh
+            </button>
           </div>
 
           <div class="table-wrap">
@@ -140,15 +193,19 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
               </thead>
               <tbody>
                 ${
-                  requests.length === 0
+                  !hasLoadedOnce && isLoadingRemote
                     ? `<tr>
                         <td colspan="7" style="text-align:center;padding:1.6rem;color:var(--text-muted);">
-                          No custom order requests submitted by customers yet.
+                          Loading customer order requests from Supabase...
                         </td>
                       </tr>`
-                    : requests
-                        .map((req) => renderRequestRows(req))
-                        .join("")
+                    : requests.length === 0
+                      ? `<tr>
+                          <td colspan="7" style="text-align:center;padding:1.6rem;color:var(--text-muted);">
+                            No custom order requests submitted by customers yet.
+                          </td>
+                        </tr>`
+                      : requests.map((req) => renderRequestRows(req)).join("")
                 }
               </tbody>
             </table>
@@ -161,7 +218,7 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
             <div>
               <h2 class="card-title">Customer Account Records (${mergedCustomers.length})</h2>
               <p class="card-subtitle">
-                Registered Customer Portal profiles and existing POS customer records
+                Registered Customer Portal accounts and existing POS customer records
               </p>
             </div>
           </div>
@@ -174,7 +231,7 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
                   <th>Full Name</th>
                   <th>Age</th>
                   <th>Complete Address</th>
-                  <th>Phone Number</th>
+                  <th>Phone / Contact</th>
                   <th>Source</th>
                   <th>Requests</th>
                 </tr>
@@ -222,16 +279,20 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
 
   function renderRequestRows(req: CustomerOrderRequest): string {
     const isExpanded = expandedRequestId === req.id;
+    const posCode = req.linkedOrderCode || "";
+
     const mainRow = `
       <tr>
         <td>
           <strong>${escapeHtml(req.referenceCode)}</strong>
           ${
-            req.linkedOrderId
+            posCode
               ? `<div style="font-size:0.74rem;color:var(--green-text);font-weight:700;">POS ${escapeHtml(
-                  req.linkedOrderId
+                  posCode
                 )}</div>`
-              : ""
+              : req.linkedOrderId
+                ? `<div style="font-size:0.74rem;color:var(--green-text);font-weight:700;">Linked POS Order</div>`
+                : ""
           }
         </td>
         <td>
@@ -270,13 +331,15 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
               req.id
             )}">${isExpanded ? "Close" : "Manage"}</button>
             ${
-              req.linkedOrderId
+              posCode
                 ? `<button type="button" class="btn btn-light btn-sm" data-open-pos-order="${escapeHtml(
-                    req.linkedOrderId
+                    posCode
                   )}">Open POS</button>`
-                : `<button type="button" class="btn btn-red btn-sm" data-convert-req="${escapeHtml(
-                    req.id
-                  )}">Convert to POS</button>`
+                : !req.linkedOrderId
+                  ? `<button type="button" class="btn btn-red btn-sm" data-convert-req="${escapeHtml(
+                      req.id
+                    )}">Convert to POS</button>`
+                  : ""
             }
           </div>
         </td>
@@ -342,8 +405,16 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
 
           <div style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;flex-wrap:wrap;">
             <div style="font-size:0.78rem;color:var(--text-secondary);">
-              ${sizesSummary ? `<strong>Sizes:</strong> ${escapeHtml(sizesSummary)} &bull; ` : ""}
-              ${req.requestedSpecs ? `<strong>Specs:</strong> ${escapeHtml(req.requestedSpecs)} &bull; ` : ""}
+              ${
+                sizesSummary
+                  ? `<strong>Sizes:</strong> ${escapeHtml(sizesSummary)} &bull; `
+                  : ""
+              }
+              ${
+                req.requestedSpecs
+                  ? `<strong>Specs:</strong> ${escapeHtml(req.requestedSpecs)} &bull; `
+                  : ""
+              }
               ${
                 req.attachmentUrl && req.attachmentMimeType?.startsWith("image/")
                   ? `<button type="button" class="link-mini-btn" data-preview-attach="${escapeHtml(
@@ -351,8 +422,12 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
                     )}">View Attached Artwork (${escapeHtml(
                       req.attachmentName || "Image"
                     )})</button>`
-                  : req.attachmentName
-                    ? `<strong>Attachment:</strong> ${escapeHtml(req.attachmentName)}`
+                  : req.attachmentUrl
+                    ? `<a href="${escapeHtml(
+                        req.attachmentUrl
+                      )}" target="_blank" rel="noopener noreferrer" class="link-mini-btn">Open Attached File (${escapeHtml(
+                        req.attachmentName || "Document"
+                      )})</a>`
                     : "No attachment"
               }
             </div>
@@ -371,12 +446,18 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
     if (!container) return;
 
     container
+      .querySelector("#cpAdminRefreshBtn")
+      ?.addEventListener("click", () => {
+        void syncFromSupabaseAsync();
+      });
+
+    container
       .querySelectorAll<HTMLButtonElement>("[data-toggle-req]")
       .forEach((btn) => {
         btn.addEventListener("click", () => {
           const id = btn.getAttribute("data-toggle-req");
           expandedRequestId = expandedRequestId === id ? null : id;
-          render();
+          renderMarkup();
         });
       });
 
@@ -384,8 +465,9 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
       .querySelectorAll<HTMLButtonElement>("[data-open-pos-order]")
       .forEach((btn) => {
         btn.addEventListener("click", () => {
-          const orderId = btn.getAttribute("data-open-pos-order") || undefined;
-          ctx.navigateTo("pos-specs", orderId);
+          const orderCode =
+            btn.getAttribute("data-open-pos-order") || undefined;
+          ctx.navigateTo("pos-specs", orderCode);
         });
       });
 
@@ -394,7 +476,7 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
       .forEach((btn) => {
         btn.addEventListener("click", () => {
           const id = btn.getAttribute("data-preview-attach");
-          const req = getAllLocalCustomerOrderRequests().find((r) => r.id === id);
+          const req = requests.find((r) => r.id === id);
           if (req?.attachmentUrl) {
             ctx.openImagePreview(
               req.attachmentUrl,
@@ -407,7 +489,7 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
     container
       .querySelectorAll<HTMLButtonElement>("[data-save-req]")
       .forEach((btn) => {
-        btn.addEventListener("click", () => {
+        btn.addEventListener("click", async () => {
           const id = btn.getAttribute("data-save-req");
           if (!id) return;
           const statusEl = container.querySelector<HTMLSelectElement>(
@@ -432,8 +514,12 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
           const rawQuote = quoteEl?.value.trim() || "";
           const parsedQuote = rawQuote !== "" ? Number(rawQuote) : null;
 
-          const res = ownerUpdateCustomerOrderRequest(id, {
-            status: (statusEl?.value || "Submitted") as CustomerOrderRequestStatus,
+          btn.disabled = true;
+          btn.textContent = "Saving...";
+
+          const res = await ownerUpdateOrderRequestInSupabaseAsync(id, {
+            status: (statusEl?.value ||
+              "Submitted") as CustomerOrderRequestStatus,
             quotedAmount:
               parsedQuote !== null && Number.isFinite(parsedQuote)
                 ? parsedQuote
@@ -444,35 +530,150 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
             actualDeliveryDate: actualEl?.value || null,
           });
 
+          btn.disabled = false;
+          btn.textContent = "Save Update & Notify Customer";
+
           if (!res.success) {
-            ctx.showToast(res.error || "Unable to update customer request.", "error");
+            ctx.showToast(
+              res.error || "Unable to update customer request.",
+              "error"
+            );
             return;
           }
+
+          await syncFromSupabaseAsync();
           ctx.showToast(
             `Updated ${res.request?.referenceCode} to "${res.request?.status}" and notified customer.`,
             "success"
           );
-          render();
         });
       });
 
     container
       .querySelectorAll<HTMLButtonElement>("[data-convert-req]")
       .forEach((btn) => {
-        btn.addEventListener("click", () => {
+        btn.addEventListener("click", async () => {
           const id = btn.getAttribute("data-convert-req");
           if (!id) return;
-          const res = ownerConvertRequestToPosOrder(ctx.state, id);
-          if (!res.success) {
-            ctx.showToast(res.error || "Unable to convert request.", "error");
-            return;
+          const req = requests.find((r) => r.id === id);
+          if (!req) return;
+
+          btn.disabled = true;
+          btn.textContent = "Converting...";
+
+          const cust = findOrCreateCustomer(ctx.state, {
+            customerId: req.customerCode || undefined,
+            fullName: req.customerName,
+            contactNumber: req.contactInfo,
+            organization: req.companyName,
+          });
+
+          const usedNums = ctx.state.orders
+            .map((o) => Number.parseInt(o.id.replace(/\D/g, ""), 10))
+            .filter((n) => !Number.isNaN(n));
+          const nextNum = usedNums.length > 0 ? Math.max(...usedNums) + 1 : 1001;
+          const orderCode = `#${nextNum}`;
+
+          const qty = Math.max(1, req.quantity);
+          const totalAmount =
+            req.quotedAmount && req.quotedAmount > 0
+              ? req.quotedAmount
+              : qty * 800;
+          const unitPrice = Math.round((totalAmount / qty) * 100) / 100;
+
+          const sizes: CustomOrder["sizes"] = {
+            XS: 0,
+            S: 0,
+            M: 0,
+            L: 0,
+            XL: 0,
+            XXL: 0,
+          };
+          let sizeSum = 0;
+          for (const [k, v] of Object.entries(req.sizeBreakdown || {})) {
+            const cleanQty = Math.max(0, Math.floor(Number(v) || 0));
+            if (cleanQty > 0) {
+              sizes[k] = cleanQty;
+              sizeSum += cleanQty;
+            }
           }
+          if (sizeSum === 0) {
+            sizes.L = qty;
+          }
+
+          const newOrder: CustomOrder = {
+            id: orderCode,
+            customerId: cust?.id || req.customerCode || undefined,
+            clientName: req.customerName,
+            teamName: req.companyName || undefined,
+            clientContact: req.contactInfo,
+            sublimationType: req.productDescription,
+            designDetails: [req.designSpecOptions.join(", "), req.requestedSpecs]
+              .filter(Boolean)
+              .join(" — "),
+            colorway: req.colorOptions.join(" / ") || "Custom Colorway",
+            printingOption:
+              req.designSpecOptions.join(", ") || "Custom Sublimation",
+            orderNotes: [
+              `Converted from Customer Portal ${req.referenceCode}`,
+              req.dimensionsOrSizes
+                ? `Sizes/Dims: ${req.dimensionsOrSizes}`
+                : "",
+              req.additionalInstructions,
+            ]
+              .filter(Boolean)
+              .join(" | "),
+            unitPrice,
+            sizes,
+            totalQty: qty,
+            discountAmount: 0,
+            totalAmount,
+            amountPaid: 0,
+            remainingBalance: computeRemainingBalance(totalAmount, 0),
+            paymentStatus: computeOrderPaymentStatus(totalAmount, 0),
+            stage: "Order Received",
+            specsVerified: true,
+            createdAt: formatLogbookDateNow(),
+            jerseyTemplateImage:
+              req.rawAttachmentRef && req.attachmentMimeType?.startsWith("image/")
+                ? req.attachmentUrl || undefined
+                : undefined,
+            jerseyTemplateName: req.attachmentName || undefined,
+          };
+
+          ctx.state.orders.unshift(newOrder);
+          ctx.state.selectedOrderId = orderCode;
+          appendAuditLog(
+            ctx.state,
+            "Customer Portal",
+            `Converted customer request ${req.referenceCode} into POS Custom Order ${orderCode}.`,
+            { actionType: "order_update", relatedOrderId: orderCode }
+          );
+          saveSystemState(ctx.state);
           ctx.refreshAll();
+
+          const ownerSess = getOwnerSession();
+          if (isSupabaseConfigured() && ownerSess?.userId) {
+            await flushSupabaseStateSync(ownerSess.userId, ctx.state);
+            const linkRes = await ownerLinkRequestToOrderInSupabaseAsync(
+              req.id,
+              orderCode
+            );
+            if (!linkRes.success) {
+              ctx.showToast(
+                linkRes.error ||
+                  `Order ${orderCode} created, but portal link will complete after sync.`,
+                "advisory"
+              );
+            }
+          }
+
+          await syncFromSupabaseAsync();
           ctx.showToast(
-            `Created POS Custom Order ${res.orderId} linked to customer portal!`,
+            `Created POS Custom Order ${orderCode} linked to customer portal!`,
             "success"
           );
-          ctx.navigateTo("pos-specs", res.orderId);
+          ctx.navigateTo("pos-specs", orderCode);
         });
       });
   }

@@ -1,13 +1,14 @@
 // ============================================================================
-// JM MAKER SPORTSWEAR — UNIFIED PORTAL LOGIN ENTRY POINT (LOCAL PROTOTYPE)
-// Initializes Customer Login (Sign In + Create Account) and Owner Login.
+// JM MAKER SPORTSWEAR — UNIFIED PORTAL LOGIN ENTRY POINT
+// Initializes Customer Login (Sign In + Create Account + One-Time Gmail OTP)
+// and Owner Login (2-Step Gmail OTP + Password + 3-Slot Session Limit).
 // Routes Customer accounts strictly to ./customer.html and Owner accounts
-// strictly to ./dashboard.html. Zero external cloud authentication calls.
+// strictly to ./dashboard.html.
 // ============================================================================
 
-import { initLocalLoginController } from "./localLoginController";
+import { initLoginController } from "./loginController";
 
-initLocalLoginController({
+initLoginController({
   onAuthenticated: (session) => {
     if (session.role === "customer") {
       window.location.href = "./customer.html";
