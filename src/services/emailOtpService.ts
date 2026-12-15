@@ -412,3 +412,168 @@ export async function sendVerificationMethodEmailOtp(
     ),
   };
 }
+
+export interface RegisterCustomerEdgePayload {
+  email: string;
+  password: string;
+  fullName: string;
+  age: number;
+  completeAddress: string;
+  mobileNumber: string;
+}
+
+export interface RegisterCustomerEdgeResult extends SendEmailOtpResult {
+  otpAlreadySent?: boolean;
+  userId?: string;
+}
+
+/**
+ * Registers a Customer account via the hardened `auth-otp` Edge Function using
+ * `admin.createUser` so Supabase GoTrue NEVER sends a Magic Link / Confirmation
+ * Link email — ONLY the one-time 6-digit Gmail SMTP verification code is sent.
+ */
+export async function registerCustomerViaEdgeOtp(
+  payload: RegisterCustomerEdgePayload
+): Promise<RegisterCustomerEdgeResult> {
+  const cleanEmail = payload.email.trim().toLowerCase();
+  if (!EMAIL_PATTERN.test(cleanEmail)) {
+    return {
+      success: false,
+      error: "Please enter a valid Gmail address.",
+    };
+  }
+
+  const { data } = await invokeAuthOtpFunction({
+    action: "register_customer",
+    email: cleanEmail,
+    password: payload.password,
+    fullName: payload.fullName.trim(),
+    age: payload.age,
+    completeAddress: payload.completeAddress.trim(),
+    mobileNumber: payload.mobileNumber.trim(),
+  });
+
+  if (!data.success) {
+    return {
+      success: false,
+      reason: String(data.reason || ""),
+      maxRequestsReached: Boolean(data.maxRequestsReached),
+      maxRequests: Number(data.maxRequests) || 5,
+      requestsRemaining:
+        typeof data.requestsRemaining === "number"
+          ? Number(data.requestsRemaining)
+          : undefined,
+      locked: Boolean(data.locked),
+      lockedRemainingSeconds: Number(data.lockedRemainingSeconds) || 0,
+      cooldownRemainingSeconds: Math.max(
+        0,
+        Number(data.cooldownRemainingSeconds ?? 0)
+      ),
+      error: String(
+        data.error || "Unable to create customer account right now."
+      ),
+    };
+  }
+
+  return {
+    success: true,
+    otpAlreadySent: Boolean(data.otpAlreadySent ?? true),
+    userId: data.userId ? String(data.userId) : undefined,
+    maskedEmail: String(data.maskedEmail || ""),
+    expiresAt: String(data.expiresAt || ""),
+    expiresInSeconds: Number(data.expiresInSeconds) || 180,
+    expiryMinutes: Number(data.expiryMinutes) || 3,
+    requestNumber: Number(data.requestNumber) || 1,
+    maxRequests: Number(data.maxRequests) || 5,
+    requestsRemaining:
+      typeof data.requestsRemaining === "number"
+        ? Number(data.requestsRemaining)
+        : 4,
+    cooldownRemainingSeconds: Math.max(
+      0,
+      Number(data.cooldownRemainingSeconds ?? 0)
+    ),
+    resendAvailableAt: (data.resendAvailableAt as string | null) || null,
+    notice: String(
+      data.notice ||
+        "Customer account created! Enter the one-time 6-digit verification code sent to your Gmail."
+    ),
+  };
+}
+
+export interface ProvisionStaffAccountPayload {
+  staffMemberId: string;
+  email: string;
+  password?: string;
+  fullName: string;
+  accountStatus: "Active" | "Inactive";
+  permissions: {
+    canManagePOS: boolean;
+    canManageOrders: boolean;
+    canManageInventory: boolean;
+    canVerifyPayments: boolean;
+    canApplyDiscounts: boolean;
+    canViewReports: boolean;
+  };
+}
+
+export interface ProvisionStaffAccountResult {
+  success: boolean;
+  authUserId?: string;
+  email?: string;
+  accountStatus?: string;
+  message?: string;
+  error?: string;
+}
+
+/**
+ * Owner-only: provisions or updates a Staff Member's dedicated Supabase Auth
+ * login credentials, active/inactive status, and RBAC permission flags.
+ */
+export async function provisionStaffAccountViaEdge(
+  payload: ProvisionStaffAccountPayload
+): Promise<ProvisionStaffAccountResult> {
+  if (!isSupabaseConfigured() || !supabase) {
+    return {
+      success: false,
+      error: "Supabase authentication is not configured.",
+    };
+  }
+
+  const { data: sessData } = await supabase.auth.getSession();
+  const accessToken = sessData.session?.access_token;
+  if (!accessToken) {
+    return {
+      success: false,
+      error: "An active Owner session is required to provision Staff login accounts.",
+    };
+  }
+
+  const { data } = await invokeAuthOtpFunction(
+    {
+      action: "provision_staff_account",
+      staffMemberId: payload.staffMemberId,
+      email: payload.email.trim().toLowerCase(),
+      password: payload.password || "",
+      fullName: payload.fullName.trim(),
+      accountStatus: payload.accountStatus,
+      permissions: payload.permissions,
+    },
+    accessToken
+  );
+
+  if (!data.success) {
+    return {
+      success: false,
+      error: String(data.error || "Unable to provision Staff login account."),
+    };
+  }
+
+  return {
+    success: true,
+    authUserId: data.authUserId ? String(data.authUserId) : undefined,
+    email: data.email ? String(data.email) : payload.email.trim().toLowerCase(),
+    accountStatus: data.accountStatus ? String(data.accountStatus) : payload.accountStatus,
+    message: data.message ? String(data.message) : "Staff account credentials saved.",
+  };
+}

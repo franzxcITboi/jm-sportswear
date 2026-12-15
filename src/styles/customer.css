@@ -2285,6 +2285,80 @@ body {
 }
 
 /* ============================================================================
+   TOTAL PAYMENTS BREAKDOWN CARD & COLOR PALETTE GRID
+   ============================================================================ */
+.cp-total-payments-card {
+  border: 1.5px solid var(--brand-red-border);
+  border-radius: 12px;
+  padding: 1.15rem 1.25rem;
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.cp-total-payments-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  flex-wrap: wrap;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.cp-breakdown-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.65rem 1.25rem;
+}
+
+.cp-breakdown-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.62rem 0.85rem;
+  border-radius: 9px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  font-size: 0.85rem;
+}
+
+.cp-breakdown-row.is-highlight {
+  border-color: var(--brand-red-border);
+  background: var(--brand-red-soft);
+}
+
+.cp-breakdown-label {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.cp-breakdown-value {
+  font-weight: 700;
+  color: var(--text-primary);
+  text-align: right;
+}
+
+.cp-color-palette-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem;
+}
+
+.cp-custom-subinput {
+  margin-top: 0.45rem;
+}
+
+@media (max-width: 780px) {
+  .cp-breakdown-grid,
+  .cp-color-palette-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ============================================================================
    RESPONSIVE LAYOUTS (TABLET & MOBILE)
    ============================================================================ */
 @media (max-width: 1060px) {

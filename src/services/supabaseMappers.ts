@@ -184,7 +184,16 @@ export function mapOrderRowToDomain(
     unitPrice: Number(row.unit_price),
     sizes: mapSizeRowsToBreakdown(sizeRows),
     totalQty: Number(row.total_qty),
+    orderSource: row.order_source === "online" ? "online" : "walk_in",
+    orderSubtotal:
+      row.order_subtotal !== undefined && Number(row.order_subtotal) > 0
+        ? Number(row.order_subtotal)
+        : Number(row.total_amount) + (Number(row.discount_amount) || 0),
+    discountPercentage: Math.max(0, Number(row.discount_percentage) || 0),
     discountAmount: Number(row.discount_amount) || 0,
+    discountAuthorizedBy: row.discount_authorized_by || undefined,
+    discountAuthorizedByName: row.discount_authorized_by_name || undefined,
+    initialPayment: Math.max(0, Number(row.initial_payment) || 0),
     totalAmount: Number(row.total_amount),
     amountPaid: Number(row.amount_paid),
     remainingBalance:
@@ -198,6 +207,12 @@ export function mapOrderRowToDomain(
         : Number(row.total_amount) > 0 && Number(row.amount_paid) >= Number(row.total_amount)
         ? "Fully Paid"
         : "Partially Paid"),
+    fabricBaseColor: row.fabric_base_color || undefined,
+    fontColor: row.font_color || undefined,
+    jerseyNumberColor: row.jersey_number_color || undefined,
+    additionalColorDesign: row.additional_color_design || undefined,
+    suggestedDesignChanges: row.suggested_design_changes || undefined,
+    suggestedDesignChangesNote: row.suggested_design_changes_note || undefined,
     stage: row.stage,
     specsVerified: Boolean(row.specs_verified),
     fulfillmentChecklist: mapChecklistRowToDomain(checklistRow),
@@ -426,6 +441,7 @@ export function mapStaffMemberRowToDomain(row: StaffMemberRow): StaffMember {
   return {
     id: row.staff_code,
     dbId: row.id,
+    authUserId: row.auth_user_id || undefined,
     staffCode: row.staff_code,
     fullName: row.full_name,
     age:
@@ -457,6 +473,7 @@ export function mapStaffMemberRowToDomain(row: StaffMemberRow): StaffMember {
       canManageOrders: Boolean(row.perm_orders),
       canManageInventory: Boolean(row.perm_inventory),
       canVerifyPayments: Boolean(row.perm_payments),
+      canApplyDiscounts: Boolean(row.perm_discounts ?? true),
       canViewReports: Boolean(row.perm_reports),
     },
     lastLoginAt: row.last_login_at

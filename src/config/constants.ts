@@ -105,6 +105,81 @@ export const ORDER_PACKAGE_OPTIONS: Array<{ label: string; price: number }> = [
   { label: "Sleeveless Sublimation Jersey", price: 500 },
 ];
 
+/** Default Owner-authorized discount percentages (%) */
+export const DEFAULT_AUTHORIZED_DISCOUNT_PERCENTAGES = [
+  0, 5, 10, 15, 20,
+] as const;
+
+/** Shared custom request sentinel option across Color Palette & Design Changes dropdowns */
+export const CUSTOM_COLOR_REQUEST_OPTION = "Other / Custom Request";
+
+/** Color Palette / Colorway — Dropdown 1: Fabric Base Color */
+export const FABRIC_BASE_COLOR_OPTIONS = [
+  "JM Crimson Red",
+  "Jet Black",
+  "Pure White",
+  "Royal Blue",
+  "Navy Blue",
+  "Court Emerald Green",
+  "Championship Gold",
+  "Athletic Gray",
+  "Maroon",
+  "All-Star Violet",
+  "Sunset Orange",
+  CUSTOM_COLOR_REQUEST_OPTION,
+] as const;
+
+/** Color Palette / Colorway — Dropdown 2: Font Color */
+export const FONT_COLOR_OPTIONS = [
+  "Pure White",
+  "Jet Black",
+  "Championship Gold",
+  "JM Crimson Red",
+  "Royal Blue",
+  "Silver Metallic",
+  "Neon Yellow",
+  "Navy Blue",
+  "Two-Tone Outlined",
+  CUSTOM_COLOR_REQUEST_OPTION,
+] as const;
+
+/** Color Palette / Colorway — Dropdown 3: Jersey Number Color */
+export const JERSEY_NUMBER_COLOR_OPTIONS = [
+  "Pure White",
+  "Jet Black",
+  "Championship Gold",
+  "JM Crimson Red",
+  "Royal Blue",
+  "White with Black Outline",
+  "Gold with Black Outline",
+  "Red with White Outline",
+  CUSTOM_COLOR_REQUEST_OPTION,
+] as const;
+
+/** Color Palette / Colorway — Dropdown 4: Additional / Requested Color Design */
+export const ADDITIONAL_COLOR_DESIGN_OPTIONS = [
+  "None (Solid Base)",
+  "Side Panel Accent Trim",
+  "Gradient Sublimation Fade",
+  "Pinstripe Athletic Pattern",
+  "Camo / Geometric Pattern",
+  "Contrast Collar & Armhole Ribbing",
+  "Two-Tone Split Jersey",
+  CUSTOM_COLOR_REQUEST_OPTION,
+] as const;
+
+/** Suggested Changes to Design Specifications dropdown options */
+export const SUGGESTED_DESIGN_CHANGES_OPTIONS = [
+  "No Changes (Use Standard Package Design)",
+  "Switch Collar Style (V-Neck / Round Neck / Polo Collar)",
+  "Adjust Chest Crest / Team Logo Placement or Size",
+  "Change Back Player Name & Number Font / Layout",
+  "Add Sponsor / Sleeve / Shorts Logo",
+  "Modify Side Trim or Piping Pattern",
+  "Adjust Jersey Cut (Slim Athletic / Regular / Relaxed)",
+  CUSTOM_COLOR_REQUEST_OPTION,
+] as const;
+
 // ================= AVATAR CUSTOMIZATION OPTIONS =================
 
 export const CHARACTER_HAIR_STYLES: Array<{

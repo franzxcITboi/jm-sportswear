@@ -33,6 +33,8 @@ import {
   hydrateOwnerSessionAsync,
   isAnyAccountAuthenticated,
   isCustomerSession,
+  isOwnerManager,
+  isStaffSession,
   registerCustomerAsync,
   saveOwnerSession,
   saveRememberedEmail,
@@ -328,7 +330,37 @@ export function initLoginController(
     "#registerCustomerBtn"
   );
 
-  // ---------------- TAB 2: Owner Two-Step Authentication ----------------
+  // ---------------- TAB 2: Owner Two-Step Auth & Dedicated Staff Login ----------------
+  const subTabOwnerAccess = document.querySelector<HTMLButtonElement>(
+    "#subTabOwnerAccess"
+  );
+  const subTabStaffAccess = document.querySelector<HTMLButtonElement>(
+    "#subTabStaffAccess"
+  );
+  const ownerTwoStepWrap =
+    document.querySelector<HTMLDivElement>("#ownerTwoStepWrap");
+  const staffLoginForm =
+    document.querySelector<HTMLFormElement>("#staffLoginForm");
+  const staffEmailInput =
+    document.querySelector<HTMLInputElement>("#staffEmailInput");
+  const staffEmailError =
+    document.querySelector<HTMLSpanElement>("#staffEmailError");
+  const staffPasswordInput =
+    document.querySelector<HTMLInputElement>("#staffPasswordInput");
+  const toggleStaffPasswordBtn = document.querySelector<HTMLButtonElement>(
+    "#toggleStaffPasswordBtn"
+  );
+  const staffCapsLockWarning = document.querySelector<HTMLSpanElement>(
+    "#staffCapsLockWarning"
+  );
+  const staffPasswordError =
+    document.querySelector<HTMLSpanElement>("#staffPasswordError");
+  const staffForgotPasswordLink = document.querySelector<HTMLAnchorElement>(
+    "#staffForgotPasswordLink"
+  );
+  const staffSignInBtn =
+    document.querySelector<HTMLButtonElement>("#staffSignInBtn");
+
   const otpLoginForm =
     document.querySelector<HTMLFormElement>("#otpLoginForm");
   const otpEmailInput = document.querySelector<HTMLInputElement>("#otpEmail");
@@ -434,6 +466,7 @@ export function initLoginController(
   // ---------------- Controller State ----------------
   type ActiveLoginTab = "customer" | "owner";
   let activeTab: ActiveLoginTab = "customer";
+  let storeSubMode: "owner" | "staff" = "owner";
   let customerSubView: "signin" | "otp" = "signin";
   let pendingCustomerEmail = "";
   let pendingCustomerPassword = "";
@@ -451,9 +484,11 @@ export function initLoginController(
   bindPasswordToggle(custPasswordInput, toggleCustPasswordBtn);
   bindPasswordToggle(regCustPasswordInput, toggleRegCustPasswordBtn);
   bindPasswordToggle(passwordInput, togglePasswordBtn);
+  bindPasswordToggle(staffPasswordInput, toggleStaffPasswordBtn);
   bindPasswordToggle(recoveryNewPasswordInput, toggleRecoveryPasswordBtn);
   bindCapsLockIndicator(custPasswordInput, custCapsLockWarning);
   bindCapsLockIndicator(passwordInput, capsLockWarning);
+  bindCapsLockIndicator(staffPasswordInput, staffCapsLockWarning);
 
   const custOtpGrid = bindSixDigitOtpGrid(custOtpDigitsGrid, (code) => {
     if (custOtpCodeError) custOtpCodeError.textContent = "";
@@ -507,6 +542,8 @@ export function initLoginController(
       otpCodeError,
       emailError,
       passwordError,
+      staffEmailError,
+      staffPasswordError,
     ].forEach((el) => {
       if (el) el.textContent = "";
     });
@@ -682,6 +719,7 @@ export function initLoginController(
     }
     isAuthLockedOut = false;
     if (custSignInBtn) custSignInBtn.disabled = false;
+    if (staffSignInBtn) staffSignInBtn.disabled = false;
     if (loginBtn) loginBtn.disabled = false;
     if (loginBtnText) loginBtnText.textContent = "SIGN IN";
     if (verifyLoginOtpBtn) {
@@ -700,6 +738,7 @@ export function initLoginController(
     let remaining = Math.max(1, Math.ceil(seconds));
     isAuthLockedOut = true;
     if (custSignInBtn) custSignInBtn.disabled = true;
+    if (staffSignInBtn) staffSignInBtn.disabled = true;
     if (loginBtn) loginBtn.disabled = true;
     if (verifyLoginOtpBtn) verifyLoginOtpBtn.disabled = true;
     if (verifyCustOtpBtn) verifyCustOtpBtn.disabled = true;
@@ -899,6 +938,24 @@ export function initLoginController(
     }
   }
 
+  function setStoreSubMode(mode: "owner" | "staff"): void {
+    storeSubMode = mode;
+    clearErrors();
+    const isOwner = mode === "owner";
+    subTabOwnerAccess?.classList.toggle("is-active", isOwner);
+    subTabOwnerAccess?.setAttribute("aria-pressed", String(isOwner));
+    subTabStaffAccess?.classList.toggle("is-active", !isOwner);
+    subTabStaffAccess?.setAttribute("aria-pressed", String(!isOwner));
+    if (ownerTwoStepWrap) ownerTwoStepWrap.hidden = !isOwner;
+    if (staffLoginForm) staffLoginForm.hidden = isOwner;
+
+    if (!isOwner) {
+      staffEmailInput?.focus();
+    } else {
+      setOwnerSignInStep(verifiedStep1Email ? ownerAuthStep : "otp");
+    }
+  }
+
   function setActiveTab(tab: ActiveLoginTab): void {
     activeTab = tab;
     clearErrors();
@@ -918,13 +975,21 @@ export function initLoginController(
       } else {
         custEmailInput?.focus();
       }
+    } else if (storeSubMode === "staff") {
+      if (ownerTwoStepWrap) ownerTwoStepWrap.hidden = true;
+      if (staffLoginForm) staffLoginForm.hidden = false;
+      staffEmailInput?.focus();
     } else {
+      if (ownerTwoStepWrap) ownerTwoStepWrap.hidden = false;
+      if (staffLoginForm) staffLoginForm.hidden = true;
       setOwnerSignInStep(verifiedStep1Email ? ownerAuthStep : "otp");
     }
   }
 
   tabCustomerLogin?.addEventListener("click", () => setActiveTab("customer"));
   tabOwnerLogin?.addEventListener("click", () => setActiveTab("owner"));
+  subTabOwnerAccess?.addEventListener("click", () => setStoreSubMode("owner"));
+  subTabStaffAccess?.addEventListener("click", () => setStoreSubMode("staff"));
 
   // ---------------- Create Customer Account Modal Controls ----------------
   function openCreateCustomerModal(): void {
@@ -1022,10 +1087,17 @@ export function initLoginController(
   const searchParams = new URLSearchParams(rawSearch);
 
   if (
+    searchParams.get("tab") === "staff" ||
+    rawHash.toLowerCase() === "#staff-login"
+  ) {
+    setActiveTab("owner");
+    setStoreSubMode("staff");
+  } else if (
     searchParams.get("tab") === "owner" ||
     rawHash.toLowerCase() === "#owner-login"
   ) {
     setActiveTab("owner");
+    setStoreSubMode("owner");
   } else {
     setActiveTab("customer");
   }
@@ -1090,7 +1162,7 @@ export function initLoginController(
     void (async () => {
       const existing = await hydrateOwnerSessionAsync();
       if (isAnyAccountAuthenticated(existing) && existing) {
-        if (!isCustomerSession(existing)) {
+        if (isOwnerManager(existing)) {
           const claim = await claimActiveSessionAsync();
           if (!claim.allowed) {
             await signOutOwnerAsync();
@@ -1144,6 +1216,9 @@ export function initLoginController(
   }
 
   bindEmailValidation(custEmailInput, custEmailError, (clean) => {
+    void syncPersistedLimitsForEmail(clean, { checkLockout: true });
+  });
+  bindEmailValidation(staffEmailInput, staffEmailError, (clean) => {
     void syncPersistedLimitsForEmail(clean, { checkLockout: true });
   });
   bindEmailValidation(regCustEmailInput, regCustEmailError);
@@ -1200,6 +1275,15 @@ export function initLoginController(
     passwordInput.classList.toggle("input-valid", valid);
     if (valid || !passwordInput.value) {
       passwordInput.classList.remove("input-error");
+    }
+  });
+
+  staffPasswordInput?.addEventListener("input", () => {
+    if (staffPasswordError) staffPasswordError.textContent = "";
+    const valid = staffPasswordInput.value.length >= 6;
+    staffPasswordInput.classList.toggle("input-valid", valid);
+    if (valid || !staffPasswordInput.value) {
+      staffPasswordInput.classList.remove("input-error");
     }
   });
 
@@ -1434,6 +1518,15 @@ export function initLoginController(
       shakeEl(loginCard);
       return;
     }
+    if (loginMode.exists && loginMode.role === "staff") {
+      setButtonLoading(custSignInBtn, false, "Signing In...", "Log In");
+      showStatusMessage(
+        "This email belongs to a Staff Account. Please switch to Owner Login → Staff Account.",
+        "error"
+      );
+      shakeEl(loginCard);
+      return;
+    }
 
     if (loginMode.exists && loginMode.role === "customer" && loginMode.requiresOtp) {
       setButtonLoading(custSignInBtn, false, "Signing In...", "Log In");
@@ -1471,9 +1564,12 @@ export function initLoginController(
     }
 
     if (!isCustomerSession(result.session)) {
+      const wasStaff = isStaffSession(result.session);
       await signOutOwnerAsync();
       showStatusMessage(
-        "This account belongs to the Owner dashboard. Please sign in using the Owner Login tab.",
+        wasStaff
+          ? "This email belongs to a Staff Account. Please sign in under Owner Login → Staff Account."
+          : "This account belongs to the Owner dashboard. Please sign in using the Owner Login tab.",
         "error"
       );
       shakeEl(loginCard);
@@ -1701,7 +1797,51 @@ export function initLoginController(
       closeCreateCustomerModal();
       setActiveTab("customer");
       setCustomerSubView("otp", cleanEmail);
-      await sendCustomerOneTimeOtp(cleanEmail, true);
+
+      if (regResult.otpAlreadySent && regResult.otpMeta) {
+        const meta = regResult.otpMeta;
+        custOtpGrid.clear();
+        const expirySecs = meta.expiresInSeconds || (meta.expiryMinutes || 3) * 60;
+        startCodeExpiryBadge(
+          custOtpExpiryBadge,
+          meta.expiresAt,
+          expirySecs,
+          "customer"
+        );
+        if (meta.cooldownRemainingSeconds && meta.cooldownRemainingSeconds > 0) {
+          startResendCooldown(
+            sendCustOtpBtn,
+            meta.cooldownRemainingSeconds,
+            "Resend Verification Code",
+            custOtpCooldownNote,
+            `Maximum ${meta.maxRequests || MAX_OTP_REQUESTS} OTP requests reached — 10-minute cooldown active. Next code available in`
+          );
+        } else {
+          clearResendCooldown(
+            sendCustOtpBtn,
+            "Resend Verification Code",
+            custOtpCooldownNote
+          );
+          if (custOtpCooldownNote) {
+            const reqNum = meta.requestNumber || 1;
+            const maxReqs = meta.maxRequests || MAX_OTP_REQUESTS;
+            const rem = meta.requestsRemaining ?? Math.max(0, maxReqs - reqNum);
+            const expMin = meta.expiryMinutes || 3;
+            custOtpCooldownNote.textContent = `One-time verification code #${reqNum} of ${maxReqs} sent (valid for ${expMin} min). ${rem} request${
+              rem === 1 ? "" : "s"
+            } remaining before 10-minute cooldown.`;
+            custOtpCooldownNote.hidden = false;
+          }
+        }
+        showStatusMessage(
+          regResult.message ||
+            `One-time verification code sent to ${meta.maskedEmail || cleanEmail}. Enter the 6-digit code below to activate your Customer Account.`,
+          "success"
+        );
+        custOtpGrid.focusFirst();
+      } else {
+        await sendCustomerOneTimeOtp(cleanEmail, true);
+      }
       return;
     }
 
@@ -1763,6 +1903,22 @@ export function initLoginController(
         "error"
       );
       shakeEl(loginCard);
+      return;
+    }
+    if (loginMode.exists && loginMode.role === "staff") {
+      setButtonLoading(
+        sendLoginOtpBtn,
+        false,
+        "Sending Code via SMTP...",
+        "Send Verification Code"
+      );
+      setStoreSubMode("staff");
+      if (staffEmailInput) staffEmailInput.value = cleanEmail;
+      showStatusMessage(
+        "This email belongs to a Staff Account. Enter your Staff password below to sign in.",
+        "success"
+      );
+      staffPasswordInput?.focus();
       return;
     }
 
@@ -1997,13 +2153,20 @@ export function initLoginController(
       return;
     }
 
-    if (isCustomerSession(result.session)) {
+    if (isCustomerSession(result.session) || isStaffSession(result.session)) {
+      const wasStaff = isStaffSession(result.session);
       setButtonLoading(loginBtn, false, "Signing In...", "SIGN IN");
       await signOutOwnerAsync();
       verifiedStep1Email = null;
       setOwnerSignInStep("otp");
+      if (wasStaff) {
+        setStoreSubMode("staff");
+        if (staffEmailInput) staffEmailInput.value = cleanEmail;
+      }
       showStatusMessage(
-        "Customer accounts do not have Owner dashboard access. Please use the Customer Login tab.",
+        wasStaff
+          ? "Staff accounts sign in through the Staff Account section without Owner dashboard access."
+          : "Customer accounts do not have Owner dashboard access. Please use the Customer Login tab.",
         "error"
       );
       shakeEl(loginCard);
@@ -2052,8 +2215,165 @@ export function initLoginController(
   });
 
   // ==========================================================================
+  // DEDICATED STAFF ACCOUNT SIGN-IN (Provisioned by Owner — RBAC Protected)
+  // ==========================================================================
+  staffLoginForm?.addEventListener("submit", async (e: SubmitEvent) => {
+    e.preventDefault();
+    if (isAuthLockedOut || !staffEmailInput || !staffPasswordInput) return;
+    clearErrors();
+
+    const cleanEmail = staffEmailInput.value.trim().toLowerCase();
+    const formData: LoginFormValues = {
+      email: cleanEmail,
+      password: staffPasswordInput.value,
+      rememberMe: false,
+    };
+
+    const validation = validateLoginForm(formData);
+    if (!validation.isValid) {
+      if (validation.errors.email && staffEmailError) {
+        staffEmailError.textContent = validation.errors.email;
+      }
+      if (validation.errors.password && staffPasswordError) {
+        staffPasswordError.textContent = validation.errors.password;
+      }
+      shakeEl(loginCard);
+      return;
+    }
+
+    setButtonLoading(
+      staffSignInBtn,
+      true,
+      "Signing In...",
+      "Sign In to Staff Portal"
+    );
+
+    const preLimit = await fetchAuthLimitStatus(cleanEmail, "login_otp");
+    const preLock = Math.max(
+      preLimit.signinLockedSeconds,
+      preLimit.verifyLockedSeconds
+    );
+    if (preLock > 0) {
+      setButtonLoading(
+        staffSignInBtn,
+        false,
+        "Signing In...",
+        "Sign In to Staff Portal"
+      );
+      startProgressiveLockoutCountdown(preLock);
+      shakeEl(loginCard);
+      return;
+    }
+
+    const loginMode = await checkAccountLoginModeAsync(cleanEmail);
+    if (loginMode.exists && loginMode.role === "customer") {
+      setButtonLoading(
+        staffSignInBtn,
+        false,
+        "Signing In...",
+        "Sign In to Staff Portal"
+      );
+      showStatusMessage(
+        "This Gmail address belongs to a Customer account. Please switch to the Customer Login tab.",
+        "error"
+      );
+      shakeEl(loginCard);
+      return;
+    }
+    if (loginMode.exists && loginMode.role === "owner_manager") {
+      setButtonLoading(
+        staffSignInBtn,
+        false,
+        "Signing In...",
+        "Sign In to Staff Portal"
+      );
+      setStoreSubMode("owner");
+      if (otpEmailInput) otpEmailInput.value = cleanEmail;
+      showStatusMessage(
+        "Owner accounts require two-step Owner Access verification. Send your 6-digit Owner verification code first.",
+        "error"
+      );
+      shakeEl(loginCard);
+      return;
+    }
+    if (
+      loginMode.exists &&
+      loginMode.role === "staff" &&
+      loginMode.accountStatus &&
+      loginMode.accountStatus !== "Active"
+    ) {
+      setButtonLoading(
+        staffSignInBtn,
+        false,
+        "Signing In...",
+        "Sign In to Staff Portal"
+      );
+      showStatusMessage(
+        "This Staff Account is currently inactive. Please ask the store owner to enable your account.",
+        "error"
+      );
+      shakeEl(loginCard);
+      return;
+    }
+
+    const result = await signInOwnerAsync(formData);
+    setButtonLoading(
+      staffSignInBtn,
+      false,
+      "Signing In...",
+      "Sign In to Staff Portal"
+    );
+
+    if (!result.authenticated || !result.session) {
+      const outcome = await recordAuthAttemptOutcome(cleanEmail, "signin", false);
+      shakeEl(loginCard);
+      if (outcome.locked && outcome.lockedRemainingSeconds > 0) {
+        startProgressiveLockoutCountdown(outcome.lockedRemainingSeconds);
+        return;
+      }
+      showStatusMessage(
+        result.error ||
+          "Incorrect staff email or password. Staff login accounts are created by the Store Owner.",
+        "error"
+      );
+      return;
+    }
+
+    if (!isStaffSession(result.session)) {
+      const wasOwner = isOwnerManager(result.session);
+      await signOutOwnerAsync();
+      showStatusMessage(
+        wasOwner
+          ? "Owner accounts must sign in using Owner Access with 6-digit verification."
+          : "Customer accounts must sign in using the Customer Login tab.",
+        "error"
+      );
+      shakeEl(loginCard);
+      return;
+    }
+
+    if (supabase) {
+      await supabase.rpc("touch_staff_last_login");
+    }
+    await recordAuthAttemptOutcome(cleanEmail, "signin", true);
+    stopAuthLockoutTimer();
+    markLogin2FAVerified(result.session.email);
+    saveOwnerSession(result.session);
+
+    showStatusMessage(
+      `Welcome, ${result.session.ownerName}! Opening Staff Operations Portal...`,
+      "success"
+    );
+    window.setTimeout(() => callbacks.onAuthenticated(result.session!), 260);
+  });
+
+  // ==========================================================================
   // FORGOT PASSWORD MODAL (6-DIGIT SMTP RECOVERY OTP -> SET NEW PASSWORD)
   // ==========================================================================
+  staffForgotPasswordLink?.addEventListener("click", (e) => {
+    e.preventDefault();
+    openForgotModal("request", staffEmailInput?.value || "");
+  });
   custForgotPasswordLink?.addEventListener("click", (e) => {
     e.preventDefault();
     openForgotModal("request", custEmailInput?.value || "");
@@ -2273,6 +2593,7 @@ export function initLoginController(
       custOtpGrid.clear();
       if (passwordInput) passwordInput.value = "";
       if (custPasswordInput) custPasswordInput.value = "";
+      if (staffPasswordInput) staffPasswordInput.value = "";
     },
     showStatusMessage,
   };

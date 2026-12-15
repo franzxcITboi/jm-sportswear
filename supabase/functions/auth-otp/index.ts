@@ -13,6 +13,11 @@
 //   5. send_method_otp      — Authenticated owner-only: sends 6-digit OTP via Gmail SMTP
 //                             to verify a newly added secondary email (max 3 emails).
 //   6. check_smtp_status    — Safe non-sensitive readiness check (never leaks secrets).
+//   7. register_customer    — Creates Customer Auth user via admin.createUser (email_confirm: false)
+//                             so ZERO Supabase magic/confirmation link email is sent, and dispatches
+//                             ONLY the single-use 6-digit Gmail SMTP verification code.
+//   8. provision_staff_account — Authenticated owner-only: provisions or updates a Staff member's
+//                             dedicated login credentials & permissions in auth.users + staff_members.
 //
 // Security guarantees:
 //   - Zero plaintext OTPs stored in database or written to logs.
@@ -1186,6 +1191,612 @@ Deno.serve(async (req: Request) => {
       notice: `Verification code #${methodReqNum} of ${MAX_OTP_REQUESTS} sent via SMTP to ${maskEmail(
         targetEmail
       )}. Enter the code within ${methodExpiryMin} minutes to mark this email Verified.`,
+    });
+  }
+
+  // ==========================================================================
+  // ACTION 7: REGISTER CUSTOMER ACCOUNT WITHOUT MAGIC LINK (6-DIGIT OTP ONLY)
+  // ==========================================================================
+  if (action === "register_customer") {
+    const email = String(payload.email || "").trim().toLowerCase();
+    const password = String(payload.password || "");
+    const fullName = String(payload.fullName || "").trim();
+    const rawAge = Number.parseInt(String(payload.age ?? "").trim(), 10);
+    const completeAddress = String(payload.completeAddress || "").trim();
+    const mobileNumber = String(payload.mobileNumber || "").trim();
+
+    if (fullName.length < 2) {
+      return jsonResponse(
+        req,
+        { success: false, error: "Full name must be at least 2 characters." },
+        400
+      );
+    }
+    if (!Number.isFinite(rawAge) || rawAge < 13 || rawAge > 120) {
+      return jsonResponse(
+        req,
+        { success: false, error: "Age must be between 13 and 120." },
+        400
+      );
+    }
+    if (completeAddress.length < 5) {
+      return jsonResponse(
+        req,
+        {
+          success: false,
+          error: "Please enter your complete address (at least 5 characters).",
+        },
+        400
+      );
+    }
+    if (mobileNumber.length < 7) {
+      return jsonResponse(
+        req,
+        { success: false, error: "Please enter a valid Philippine mobile number." },
+        400
+      );
+    }
+    if (!EMAIL_PATTERN.test(email)) {
+      return jsonResponse(
+        req,
+        {
+          success: false,
+          error: "Please enter a valid Gmail address (e.g., name@gmail.com).",
+        },
+        400
+      );
+    }
+    if (password.length < 8) {
+      return jsonResponse(
+        req,
+        {
+          success: false,
+          error: "Password must be at least 8 characters long.",
+        },
+        400
+      );
+    }
+
+    // 1. Check rate limit & cooldown before creating user
+    const { data: limitData } = await supabaseAdmin.rpc("get_auth_limit_status", {
+      p_identifier: email,
+      p_purpose: "login_otp",
+    });
+    const limits = (limitData || {}) as Record<string, unknown>;
+    const activeLockSec = Math.max(
+      Number(limits.signinLockedSeconds) || 0,
+      Number(limits.verifyLockedSeconds) || 0
+    );
+    if (activeLockSec > 0) {
+      return jsonResponse(
+        req,
+        {
+          success: false,
+          reason: "lockout",
+          locked: true,
+          lockedRemainingSeconds: activeLockSec,
+          error: `Too many authentication attempts. Please wait ${formatDurationCompact(
+            activeLockSec
+          )} before trying again.`,
+        },
+        429
+      );
+    }
+
+    const cooldownRem = Math.max(0, Number(limits.cooldownRemainingSeconds) || 0);
+    if (cooldownRem > 0) {
+      return jsonResponse(
+        req,
+        {
+          success: false,
+          reason: "cooldown",
+          maxRequestsReached: true,
+          cooldownRemainingSeconds: cooldownRem,
+          error: `Maximum limit of ${MAX_OTP_REQUESTS} OTP requests reached. Please wait ${formatDurationCompact(
+            cooldownRem
+          )} before requesting another verification code.`,
+        },
+        429
+      );
+    }
+
+    if (!smtp.configured) {
+      return jsonResponse(
+        req,
+        {
+          success: false,
+          reason: "smtp_not_configured",
+          error:
+            "Gmail SMTP delivery is not configured yet. Set SMTP_USERNAME and SMTP_PASSWORD in Supabase Edge Function secrets.",
+        },
+        503
+      );
+    }
+
+    // 2. Reject duplicate emails cleanly across Owner, Staff, and Customer roles
+    const { data: existingMode } = await supabaseAdmin.rpc(
+      "check_account_login_mode",
+      { p_email: email }
+    );
+    const modeObj = (existingMode || {}) as {
+      exists?: boolean;
+      role?: string;
+    };
+    if (modeObj.exists) {
+      const dupMsg =
+        modeObj.role === "owner_manager"
+          ? "This Gmail address is registered to an Owner account."
+          : modeObj.role === "staff"
+          ? "This Gmail address is registered to a Staff account."
+          : "This Gmail address is already registered. Please sign in instead.";
+      return jsonResponse(req, { success: false, error: dupMsg }, 409);
+    }
+
+    // 3. Create user via Admin API with email_confirm: false
+    //    CRITICAL: admin.createUser NEVER sends a Supabase GoTrue confirmation/magic link email!
+    const { data: createdAuth, error: createErr } =
+      await supabaseAdmin.auth.admin.createUser({
+        email,
+        password,
+        email_confirm: false,
+        user_metadata: {
+          full_name: fullName,
+          customer_name: fullName,
+          age: rawAge,
+          complete_address: completeAddress,
+          address: completeAddress,
+          mobile_number: mobileNumber,
+          phone_number: mobileNumber,
+          role: "customer",
+        },
+      });
+
+    if (createErr || !createdAuth?.user?.id) {
+      const rawErr = createErr?.message || "";
+      const friendly = /already\s+(registered|been\s+registered|exists)/i.test(
+        rawErr
+      )
+        ? "This Gmail address is already registered. Please sign in instead."
+        : rawErr || "Unable to create customer account right now.";
+      return jsonResponse(req, { success: false, error: friendly }, 400);
+    }
+
+    const createdUserId = createdAuth.user.id;
+    const requestNumber = Math.max(
+      1,
+      Math.min(MAX_OTP_REQUESTS, Number(limits.nextRequestNumber) || 1)
+    );
+    const progressiveExpiryMinutes =
+      Number(limits.nextExpiryMinutes) ||
+      computeProgressiveExpiryMinutes(requestNumber);
+
+    // 4. Generate CSPRNG 6-digit OTP & store ONLY salted SHA-256 hash
+    const emailHash = await sha256Hex(email);
+    const otpCode = generateSecureSixDigitOtp();
+    const otpSalt = generateRandomHex(16);
+    const otpHash = await sha256Hex(`${otpSalt}:${otpCode}`);
+    const expiresAtIso = new Date(
+      Date.now() + progressiveExpiryMinutes * 60 * 1000
+    ).toISOString();
+
+    await supabaseAdmin
+      .from("auth_email_otp_challenges")
+      .update({ delivery_status: "superseded", otp_hash: "" })
+      .eq("email_hash", emailHash)
+      .eq("purpose", "login_otp")
+      .is("consumed_at", null)
+      .in("delivery_status", ["pending", "sent"]);
+
+    const { data: insertedChallenge, error: insertErr } = await supabaseAdmin
+      .from("auth_email_otp_challenges")
+      .insert({
+        email_hash: emailHash,
+        user_id: createdUserId,
+        purpose: "login_otp",
+        otp_salt: otpSalt,
+        otp_hash: otpHash,
+        expires_at: expiresAtIso,
+        max_attempts: MAX_CHALLENGE_ATTEMPTS,
+        request_sequence: requestNumber,
+        expiry_minutes: progressiveExpiryMinutes,
+        delivery_status: "pending",
+      })
+      .select("id")
+      .single();
+
+    if (insertErr || !insertedChallenge?.id) {
+      await supabaseAdmin.auth.admin.deleteUser(createdUserId);
+      return jsonResponse(
+        req,
+        {
+          success: false,
+          error: "Unable to create one-time verification code challenge.",
+        },
+        500
+      );
+    }
+
+    // 5. Send ONLY the 6-digit Gmail SMTP verification code (zero magic link!)
+    const mail = buildOtpEmailContent({
+      otp: otpCode,
+      purpose: "login_otp",
+      expiryMinutes: progressiveExpiryMinutes,
+      recipientName: fullName,
+    });
+    const sendRes = await sendSmtpEmail({
+      smtp,
+      to: email,
+      subject: mail.subject,
+      text: mail.text,
+      html: mail.html,
+    });
+
+    if (!sendRes.ok) {
+      await supabaseAdmin
+        .from("auth_email_otp_challenges")
+        .delete()
+        .eq("id", insertedChallenge.id);
+      await supabaseAdmin.auth.admin.deleteUser(createdUserId);
+      console.error(
+        "[auth-otp] action=register_customer status=smtp_failed to=%s code=%s",
+        maskEmail(email),
+        sendRes.errorCode || "UNKNOWN"
+      );
+      return jsonResponse(
+        req,
+        {
+          success: false,
+          reason: "smtp_failed",
+          error:
+            sendRes.userMessage ||
+            "Unable to send the 6-digit verification code via SMTP. Account creation was rolled back — please try again.",
+        },
+        502
+      );
+    }
+
+    await supabaseAdmin
+      .from("auth_email_otp_challenges")
+      .update({ delivery_status: "sent" })
+      .eq("id", insertedChallenge.id);
+
+    const { data: cooldownMeta } = await supabaseAdmin.rpc(
+      "record_verification_send_success",
+      {
+        p_identifier: email,
+        p_purpose: "login_otp",
+      }
+    );
+    const cdObj = (cooldownMeta || {}) as Record<string, unknown>;
+    const recordedReqNum = Number(cdObj.requestNumber) || requestNumber;
+    const requestsRemaining =
+      typeof cdObj.requestsRemaining === "number"
+        ? Number(cdObj.requestsRemaining)
+        : Math.max(0, MAX_OTP_REQUESTS - recordedReqNum);
+    const cooldownSec = Math.max(0, Number(cdObj.cooldownSeconds) || 0);
+
+    console.info(
+      "[auth-otp] action=register_customer status=created_and_otp_sent to=%s req=%d/%d expiryMin=%d",
+      maskEmail(email),
+      recordedReqNum,
+      MAX_OTP_REQUESTS,
+      progressiveExpiryMinutes
+    );
+
+    return jsonResponse(req, {
+      success: true,
+      requiresOneTimeOtp: true,
+      otpAlreadySent: true,
+      email,
+      maskedEmail: maskEmail(email),
+      expiresAt: expiresAtIso,
+      expiresInSeconds: progressiveExpiryMinutes * 60,
+      expiryMinutes: progressiveExpiryMinutes,
+      requestNumber: recordedReqNum,
+      maxRequests: MAX_OTP_REQUESTS,
+      requestsRemaining,
+      cooldownRemainingSeconds: cooldownSec,
+      resendAvailableAt: (cdObj.resendAvailableAt as string) || null,
+      notice: `One-time 6-digit verification code sent to ${maskEmail(
+        email
+      )}. Enter the code within ${progressiveExpiryMinutes} minutes to activate your Customer Account.`,
+    });
+  }
+
+  // ==========================================================================
+  // ACTION 8: OWNER-ONLY STAFF ACCOUNT PROVISIONING & PERMISSION SYNC
+  // ==========================================================================
+  if (action === "provision_staff_account") {
+    const authHeader = req.headers.get("authorization") || "";
+    const jwt = authHeader.replace(/^Bearer\s+/i, "").trim();
+    if (!jwt) {
+      return jsonResponse(req, { success: false, error: "Unauthorized." }, 401);
+    }
+
+    const { data: userRes, error: authErr } =
+      await supabaseAdmin.auth.getUser(jwt);
+    if (authErr || !userRes?.user?.id) {
+      return jsonResponse(
+        req,
+        { success: false, error: "Invalid or expired Owner session." },
+        401
+      );
+    }
+
+    const callerId = userRes.user.id;
+    const { data: ownerRow } = await supabaseAdmin
+      .from("owner_profiles")
+      .select("id, owner_name")
+      .eq("id", callerId)
+      .maybeSingle();
+
+    if (!ownerRow?.id) {
+      return jsonResponse(
+        req,
+        {
+          success: false,
+          error: "Forbidden: Only the authorized Owner can manage Staff login accounts.",
+        },
+        403
+      );
+    }
+
+    // Resolve workspace owner_id (matches get_store_workspace_owner_id)
+    const { data: firstOwner } = await supabaseAdmin
+      .from("owner_profiles")
+      .select("id")
+      .order("created_at", { ascending: true })
+      .limit(1)
+      .maybeSingle();
+    const workspaceOwnerId = firstOwner?.id || ownerRow.id;
+
+    const staffCode = String(payload.staffCode || "").trim();
+    const staffDbId = String(payload.staffDbId || "").trim();
+    const email = String(payload.email || "").trim().toLowerCase();
+    const password = String(payload.password || "");
+    const fullName = String(payload.fullName || "").trim() || "JM Maker Staff";
+    const accountStatus =
+      String(payload.accountStatus || "Active") === "Inactive"
+        ? "Inactive"
+        : "Active";
+
+    const permPos = Boolean(payload.permPos ?? true);
+    const permOrders = Boolean(payload.permOrders ?? true);
+    const permInventory = Boolean(payload.permInventory ?? true);
+    const permPayments = Boolean(payload.permPayments ?? true);
+    const permDiscounts = Boolean(payload.permDiscounts ?? true);
+    const permReports = Boolean(payload.permReports ?? false);
+
+    if (!staffCode && !staffDbId) {
+      return jsonResponse(
+        req,
+        { success: false, error: "Missing staff member identifier." },
+        400
+      );
+    }
+    if (!EMAIL_PATTERN.test(email)) {
+      return jsonResponse(
+        req,
+        {
+          success: false,
+          error: "Please enter a valid Staff login email address.",
+        },
+        400
+      );
+    }
+
+    let staffQuery = supabaseAdmin
+      .from("staff_members")
+      .select("id, staff_code, auth_user_id, full_name, email")
+      .eq("owner_id", workspaceOwnerId);
+    if (staffDbId) {
+      staffQuery = staffQuery.eq("id", staffDbId);
+    } else {
+      staffQuery = staffQuery.eq("staff_code", staffCode);
+    }
+    const { data: staffRow, error: staffFetchErr } =
+      await staffQuery.maybeSingle();
+
+    if (staffFetchErr || !staffRow?.id) {
+      return jsonResponse(
+        req,
+        {
+          success: false,
+          error:
+            "Staff record not found in Supabase yet. Save the staff profile first and try again.",
+        },
+        404
+      );
+    }
+
+    // Ensure email is not used by an Owner, Customer, or another Staff member
+    const { data: conflictOwner } = await supabaseAdmin
+      .from("owner_profiles")
+      .select("id")
+      .ilike("email", email)
+      .maybeSingle();
+    if (conflictOwner?.id) {
+      return jsonResponse(
+        req,
+        {
+          success: false,
+          error: "This email address belongs to an Owner account.",
+        },
+        409
+      );
+    }
+
+    const { data: conflictCust } = await supabaseAdmin
+      .from("customers")
+      .select("id")
+      .ilike("email", email)
+      .not("auth_user_id", "is", null)
+      .maybeSingle();
+    if (conflictCust?.id) {
+      return jsonResponse(
+        req,
+        {
+          success: false,
+          error: "This email address is already registered to a Customer account.",
+        },
+        409
+      );
+    }
+
+    const { data: conflictStaff } = await supabaseAdmin
+      .from("staff_members")
+      .select("id, staff_code")
+      .eq("owner_id", workspaceOwnerId)
+      .ilike("email", email)
+      .neq("id", staffRow.id)
+      .maybeSingle();
+    if (conflictStaff?.id) {
+      return jsonResponse(
+        req,
+        {
+          success: false,
+          error: `This email address is already assigned to staff ${conflictStaff.staff_code}.`,
+        },
+        409
+      );
+    }
+
+    let resolvedAuthUserId = staffRow.auth_user_id as string | null;
+
+    if (resolvedAuthUserId) {
+      if (password && password.length < 8) {
+        return jsonResponse(
+          req,
+          {
+            success: false,
+            error: "New Staff password must be at least 8 characters long.",
+          },
+          400
+        );
+      }
+
+      const { error: updAuthErr } =
+        await supabaseAdmin.auth.admin.updateUserById(resolvedAuthUserId, {
+          email,
+          email_confirm: true,
+          ...(password ? { password } : {}),
+          ban_duration: accountStatus === "Inactive" ? "876000h" : "none",
+          user_metadata: {
+            full_name: fullName,
+            role: "staff",
+            staff_code: staffRow.staff_code,
+          },
+        });
+
+      if (updAuthErr) {
+        return jsonResponse(
+          req,
+          {
+            success: false,
+            error:
+              updAuthErr.message || "Unable to update Staff login credentials.",
+          },
+          400
+        );
+      }
+    } else {
+      if (!password || password.length < 8) {
+        return jsonResponse(
+          req,
+          {
+            success: false,
+            error:
+              "Please set an initial Staff login password (at least 8 characters).",
+          },
+          400
+        );
+      }
+
+      const { data: createdStaffAuth, error: createStaffErr } =
+        await supabaseAdmin.auth.admin.createUser({
+          email,
+          password,
+          email_confirm: true,
+          ban_duration: accountStatus === "Inactive" ? "876000h" : "none",
+          user_metadata: {
+            full_name: fullName,
+            role: "staff",
+            staff_code: staffRow.staff_code,
+          },
+        });
+
+      if (createStaffErr || !createdStaffAuth?.user?.id) {
+        return jsonResponse(
+          req,
+          {
+            success: false,
+            error:
+              createStaffErr?.message ||
+              "Unable to provision Staff login account.",
+          },
+          400
+        );
+      }
+      resolvedAuthUserId = createdStaffAuth.user.id;
+    }
+
+    const { error: linkStaffErr } = await supabaseAdmin
+      .from("staff_members")
+      .update({
+        auth_user_id: resolvedAuthUserId,
+        email,
+        full_name: fullName,
+        account_status: accountStatus,
+        perm_pos: permPos,
+        perm_orders: permOrders,
+        perm_inventory: permInventory,
+        perm_payments: permPayments,
+        perm_discounts: permDiscounts,
+        perm_reports: permReports,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", staffRow.id);
+
+    if (linkStaffErr) {
+      return jsonResponse(
+        req,
+        {
+          success: false,
+          error:
+            linkStaffErr.message ||
+            "Staff Auth user created, but linking to staff_members failed.",
+        },
+        500
+      );
+    }
+
+    await supabaseAdmin.from("audit_logs").insert({
+      owner_id: workspaceOwnerId,
+      staff_member_id: staffRow.id,
+      actor_name: ownerRow.owner_name || "JM Maker Owner/Manager",
+      actor_role: "owner_manager",
+      action_type: "staff_admin",
+      module: "Staff Account Management",
+      record_affected: `${staffRow.staff_code} (${email})`,
+      updated_value: `Status: ${accountStatus} | POS:${permPos} Orders:${permOrders} Inv:${permInventory} Pay:${permPayments} Disc:${permDiscounts} Rep:${permReports}`,
+      action: `${
+        staffRow.auth_user_id ? "Updated" : "Provisioned"
+      } Staff login account for ${fullName} (${staffRow.staff_code}).`,
+    });
+
+    console.info(
+      "[auth-otp] action=provision_staff_account status=ok staff=%s to=%s",
+      staffRow.staff_code,
+      maskEmail(email)
+    );
+
+    return jsonResponse(req, {
+      success: true,
+      staffId: staffRow.id,
+      staffCode: staffRow.staff_code,
+      authUserId: resolvedAuthUserId,
+      email,
+      accountStatus,
     });
   }
 

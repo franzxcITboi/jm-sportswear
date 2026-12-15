@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Staff Operations Portal | JM Maker Sportswear</title>
+    <link rel="icon" type="image/png" href="./images/logo.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Oswald:wght@500;600;700&family=Teko:wght@600;700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./src/styles/dashboard/tokens.css" />
+    <link rel="stylesheet" href="./src/styles/customer.css" />
+    <link rel="stylesheet" href="./src/styles/staff.css" />
+  </head>
+  <body>
+    <div id="staffAppShell" class="sp-shell">
+      <header class="sp-topbar">
+        <div class="sp-topbar-left">
+          <button type="button" class="cp-brand cp-brand-btn" id="spBrandHomeBtn">
+            <img src="./images/logo.png" alt="JM Maker Sportswear Logo" class="cp-brand-logo" />
+            <div class="cp-brand-text">
+              <span class="cp-brand-name">JM MAKER</span>
+              <span class="cp-brand-sub">STAFF PORTAL</span>
+            </div>
+          </button>
+        </div>
+
+        <div class="sp-topbar-center">
+          <h1 class="sp-page-heading">STAFF OPERATIONS</h1>
+        </div>
+
+        <div class="sp-topbar-right">
+          <button type="button" id="spRefreshBtn" class="cp-btn cp-btn-outline cp-btn-sm">
+            Refresh
+          </button>
+          <button type="button" id="spThemeToggleBtn" class="cp-btn cp-btn-outline cp-btn-sm">
+            <span id="spThemeLabel">Dark Mode</span>
+          </button>
+          <div class="sp-profile-chip" id="spProfileChip">
+            <span class="sp-profile-initials" id="spProfileInitials">ST</span>
+            <div class="sp-profile-meta">
+              <strong id="spStaffName">Staff</strong>
+              <span id="spStaffRoleBadge">Store Staff</span>
+            </div>
+          </div>
+          <button type="button" id="spSignOutBtn" class="cp-btn cp-btn-danger-outline cp-btn-sm">
+            Sign Out
+          </button>
+        </div>
+      </header>
+
+      <div id="spToast" class="cp-toast" role="status" aria-live="polite" hidden></div>
+
+      <div class="sp-workspace">
+        <aside class="sp-sidebar" aria-label="Staff Portal Navigation">
+          <nav class="sp-nav">
+            <button type="button" class="cp-rail-btn is-active" data-sp-tab="overview">
+              <span class="cp-rail-btn-body">
+                <span class="cp-rail-btn-title">Staff Dashboard</span>
+                <span class="cp-rail-btn-sub">KPIs &amp; Recent Activity</span>
+              </span>
+            </button>
+
+            <button type="button" class="cp-rail-btn" data-sp-tab="online-orders" data-sp-perm="canManageOrders">
+              <span class="cp-rail-btn-body">
+                <span class="cp-rail-btn-title">Online Orders</span>
+                <span class="cp-rail-btn-sub" id="spNavOnlineCount">0 incoming</span>
+              </span>
+            </button>
+
+            <button type="button" class="cp-rail-btn" data-sp-tab="walkin-orders" data-sp-perm="canManageOrders">
+              <span class="cp-rail-btn-body">
+                <span class="cp-rail-btn-title">Walk-In &amp; Custom Orders</span>
+                <span class="cp-rail-btn-sub" id="spNavCustomCount">0 orders</span>
+              </span>
+            </button>
+
+            <button type="button" class="cp-rail-btn" data-sp-tab="pos" data-sp-perm="canManagePOS">
+              <span class="cp-rail-btn-body">
+                <span class="cp-rail-btn-title">POS Management</span>
+                <span class="cp-rail-btn-sub">Finished Goods Sales</span>
+              </span>
+            </button>
+
+            <button type="button" class="cp-rail-btn" data-sp-tab="payments" data-sp-perm="canVerifyPayments">
+              <span class="cp-rail-btn-body">
+                <span class="cp-rail-btn-title">Payment Management</span>
+                <span class="cp-rail-btn-sub" id="spNavPendingPayCount">0 unpaid</span>
+              </span>
+            </button>
+
+            <button type="button" class="cp-rail-btn" data-sp-tab="inventory" data-sp-perm="canManageInventory">
+              <span class="cp-rail-btn-body">
+                <span class="cp-rail-btn-title">Catalog &amp; Inventory</span>
+                <span class="cp-rail-btn-sub" id="spNavInvCount">0 items</span>
+              </span>
+            </button>
+          </nav>
+
+          <div class="sp-perms-card" id="spPermissionsCard"></div>
+        </aside>
+
+        <main class="sp-main">
+          <div id="spViewOverview" class="cp-section-view" data-sp-view="overview"></div>
+          <div id="spViewOnlineOrders" class="cp-section-view" data-sp-view="online-orders" hidden></div>
+          <div id="spViewWalkinOrders" class="cp-section-view" data-sp-view="walkin-orders" hidden></div>
+          <div id="spViewPos" class="cp-section-view" data-sp-view="pos" hidden></div>
+          <div id="spViewPayments" class="cp-section-view" data-sp-view="payments" hidden></div>
+          <div id="spViewInventory" class="cp-section-view" data-sp-view="inventory" hidden></div>
+        </main>
+      </div>
+    </div>
+
+    <!-- STAFF DETAIL / RECEIPT / ACTION MODAL -->
+    <div
+      id="spModal"
+      class="cp-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="spModalTitle"
+      hidden
+    >
+      <div class="cp-modal-card cp-modal-lg">
+        <div class="cp-modal-header">
+          <div>
+            <h3 id="spModalTitle">Order Details</h3>
+            <p id="spModalSub" class="cp-muted-sm"></p>
+          </div>
+          <button type="button" id="spCloseModalBtn" class="cp-modal-close" aria-label="Close modal">
+            &times;
+          </button>
+        </div>
+        <div id="spModalBody" class="cp-modal-body"></div>
+      </div>
+    </div>
+
+    <script type="module" src="./src/pages/staffController.ts"></script>
+  </body>
+</html>

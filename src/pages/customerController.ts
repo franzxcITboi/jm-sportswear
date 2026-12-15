@@ -16,7 +16,6 @@
 import {
   addCustomMultiValues,
   PREDEFINED_DESIGN_SPECS,
-  PREDEFINED_JERSEY_COLORS,
   parseMultiValues,
   removeMultiValue,
   renderMultiSelectPickerHtml,
@@ -24,7 +23,13 @@ import {
   toggleMultiValue,
 } from "../components/multiSelectPicker";
 import {
+  ADDITIONAL_COLOR_DESIGN_OPTIONS,
+  CUSTOM_COLOR_REQUEST_OPTION,
+  FABRIC_BASE_COLOR_OPTIONS,
+  FONT_COLOR_OPTIONS,
+  JERSEY_NUMBER_COLOR_OPTIONS,
   normalizeCustomSizeCode,
+  SUGGESTED_DESIGN_CHANGES_OPTIONS,
   sortSizeCodes,
   STANDARD_SIZES,
   THEME_STORAGE_KEY,
@@ -35,6 +40,7 @@ import {
   getOwnerSession,
   hydrateOwnerSessionAsync,
   isCustomerSession,
+  isStaffSession,
   saveOwnerSession,
   signOutOwnerAsync,
 } from "../services/authService";
@@ -128,6 +134,8 @@ let ordersSearch = "";
 let ordersStatusFilter: "ALL" | CustomerOrderRequestStatus = "ALL";
 let docsCategoryFilter: "ALL" | CustomerDocumentType = "ALL";
 let lastSubmittedRequest: CustomerOrderRequest | null = null;
+let selectedTotalPaymentOrderRef = "";
+let justRedirectedOrderRef = "";
 let isUploadingAttachment = false;
 let isSubmittingOrder = false;
 let toastTimer: number | undefined;
@@ -136,10 +144,23 @@ interface OrderFormDraft {
   customerName: string;
   companyName: string;
   contactInfo: string;
+  selectedProductId: string;
+  productSku: string;
+  unitPrice: number;
   productDescription: string;
   requestedSpecs: string;
   colorOptions: string[];
   designSpecOptions: string[];
+  fabricBaseColorChoice: string;
+  fabricBaseColorCustom: string;
+  fontColorChoice: string;
+  fontColorCustom: string;
+  jerseyNumberColorChoice: string;
+  jerseyNumberColorCustom: string;
+  additionalColorDesignChoice: string;
+  additionalColorDesignCustom: string;
+  suggestedChangesChoice: string;
+  suggestedChangesNote: string;
   dimensionsOrSizes: string;
   sizeKeys: string[];
   sizeBreakdown: Record<string, number>;
@@ -158,10 +179,23 @@ const draft: OrderFormDraft = {
   customerName: "",
   companyName: "",
   contactInfo: "",
+  selectedProductId: "",
+  productSku: "",
+  unitPrice: 0,
   productDescription: "",
   requestedSpecs: "",
   colorOptions: [],
   designSpecOptions: [],
+  fabricBaseColorChoice: FABRIC_BASE_COLOR_OPTIONS[0],
+  fabricBaseColorCustom: "",
+  fontColorChoice: FONT_COLOR_OPTIONS[0],
+  fontColorCustom: "",
+  jerseyNumberColorChoice: JERSEY_NUMBER_COLOR_OPTIONS[0],
+  jerseyNumberColorCustom: "",
+  additionalColorDesignChoice: ADDITIONAL_COLOR_DESIGN_OPTIONS[0],
+  additionalColorDesignCustom: "",
+  suggestedChangesChoice: SUGGESTED_DESIGN_CHANGES_OPTIONS[0],
+  suggestedChangesNote: "",
   dimensionsOrSizes: "",
   sizeKeys: [...STANDARD_SIZES],
   sizeBreakdown: { XS: 0, S: 0, M: 0, L: 0, XL: 0, XXL: 0 },
@@ -214,6 +248,7 @@ function getStatusPillClass(status: string): string {
     case "Delivered":
     case "Approved":
     case "Paid":
+    case "Fully Paid":
     case "In Stock":
       return "cp-status-green";
     case "Cancelled":
@@ -345,10 +380,23 @@ function resetDraft(cleanupUnsubmittedStorage = false): void {
   if (cleanupUnsubmittedStorage && draft.attachmentStorageRef) {
     void removeCustomerFileFromStorageAsync(draft.attachmentStorageRef);
   }
+  draft.selectedProductId = "";
+  draft.productSku = "";
+  draft.unitPrice = 0;
   draft.productDescription = "";
   draft.requestedSpecs = "";
   draft.colorOptions = [];
   draft.designSpecOptions = [];
+  draft.fabricBaseColorChoice = FABRIC_BASE_COLOR_OPTIONS[0];
+  draft.fabricBaseColorCustom = "";
+  draft.fontColorChoice = FONT_COLOR_OPTIONS[0];
+  draft.fontColorCustom = "";
+  draft.jerseyNumberColorChoice = JERSEY_NUMBER_COLOR_OPTIONS[0];
+  draft.jerseyNumberColorCustom = "";
+  draft.additionalColorDesignChoice = ADDITIONAL_COLOR_DESIGN_OPTIONS[0];
+  draft.additionalColorDesignCustom = "";
+  draft.suggestedChangesChoice = SUGGESTED_DESIGN_CHANGES_OPTIONS[0];
+  draft.suggestedChangesNote = "";
   draft.dimensionsOrSizes = "";
   draft.sizeKeys = [...STANDARD_SIZES];
   draft.sizeBreakdown = { XS: 0, S: 0, M: 0, L: 0, XL: 0, XXL: 0 };
@@ -624,6 +672,7 @@ function renderDashboardView(): void {
             <div class="cp-kv-row"><span>Age</span><strong>${profile.age ?? "—"}</strong></div>
             <div class="cp-kv-row"><span>Phone Number</span><strong>${escapeHtml(profile.phoneNumber || "—")}</strong></div>
             <div class="cp-kv-row"><span>Address</span><strong>${escapeHtml(profile.completeAddress || "—")}</strong></div>
+            <div class="cp-kv-row"><span>Verification</span><strong><span class="cp-status-pill ${profile.isVerified ? "cp-status-green" : "cp-status-amber"}">${profile.isVerified ? "Verified (One-Time)" : "Pending"}</span></strong></div>
           </div>
         </div>
 
@@ -754,9 +803,19 @@ function getFilteredCatalog(): CustomerCatalogProduct[] {
 
 function prefillOrderFromCatalog(p: CustomerCatalogProduct): void {
   syncDraftDefaults(false);
+  draft.selectedProductId = p.id;
+  draft.productSku = p.skuCode;
+  draft.unitPrice = Math.max(0, Number(p.unitPrice) || 0);
   draft.productDescription = `${p.name} (${p.skuCode})`;
   draft.colorOptions = parseMultiValues(p.colorway, /[/,|•]+/);
   draft.requestedSpecs = p.specifications || p.description || "";
+  if (
+    ORDER_UNITS_OF_MEASUREMENT.includes(
+      p.unitOfMeasurement as OrderUnitOfMeasurement
+    )
+  ) {
+    draft.unitOfMeasurement = p.unitOfMeasurement as OrderUnitOfMeasurement;
+  }
   if (p.sizes.length > 0) {
     draft.sizeKeys = sortSizeCodes([
       ...STANDARD_SIZES,
@@ -1099,18 +1158,86 @@ function renderCatalogView(): void {
 }
 
 // ============================================================================
-// 3. CUSTOM ORDER FORM VIEW
+// 3. CUSTOM ORDER FORM VIEW (10-Section Sequence — Notes ALWAYS LAST)
 // ============================================================================
+
+function renderColorPaletteSelectHtml(params: {
+  selectId: string;
+  customInputId: string;
+  label: string;
+  options: readonly string[];
+  selectedChoice: string;
+  customValue: string;
+  customPlaceholder: string;
+}): string {
+  const isCustom = params.selectedChoice === CUSTOM_COLOR_REQUEST_OPTION;
+  return `
+    <div class="cp-field">
+      <label for="${escapeHtml(params.selectId)}">${escapeHtml(params.label)} <span class="cp-req">*</span></label>
+      <select id="${escapeHtml(params.selectId)}" class="cp-select is-valid">
+        ${params.options
+          .map(
+            (opt) =>
+              `<option value="${escapeHtml(opt)}" ${
+                params.selectedChoice === opt ? "selected" : ""
+              }>${escapeHtml(opt)}</option>`
+          )
+          .join("")}
+      </select>
+      ${
+        isCustom
+          ? `<div class="cp-custom-subinput">
+              <input
+                type="text"
+                id="${escapeHtml(params.customInputId)}"
+                class="cp-input ${params.customValue.trim().length >= 2 ? "is-valid" : ""}"
+                value="${escapeHtml(params.customValue)}"
+                placeholder="${escapeHtml(params.customPlaceholder)}"
+              />
+            </div>`
+          : ""
+      }
+    </div>
+  `;
+}
 
 function renderCustomOrderView(): void {
   const root = document.getElementById("cpViewCustomOrder");
   if (!root || !profile) return;
 
+  if (
+    !draft.selectedProductId &&
+    !draft.productDescription &&
+    catalogProducts.length > 0
+  ) {
+    const defProd =
+      catalogProducts.find((p) => p.source === "custom_package") ||
+      catalogProducts[0];
+    if (defProd) {
+      draft.selectedProductId = defProd.id;
+      draft.productSku = defProd.skuCode;
+      draft.unitPrice = Math.max(0, Number(defProd.unitPrice) || 0);
+      draft.productDescription = `${defProd.name} (${defProd.skuCode})`;
+      if (
+        ORDER_UNITS_OF_MEASUREMENT.includes(
+          defProd.unitOfMeasurement as OrderUnitOfMeasurement
+        )
+      ) {
+        draft.unitOfMeasurement =
+          defProd.unitOfMeasurement as OrderUnitOfMeasurement;
+      }
+    }
+  }
+
   const phToday = getTodayIsoDate();
   const totalFromSizes = sumDraftSizes();
+  const effectiveQty = Math.max(1, draft.quantity);
+  const estimatedSubtotal = Math.max(0, draft.unitPrice * effectiveQty);
   const isPdf =
     Boolean(draft.attachmentMimeType?.includes("pdf")) ||
     Boolean(draft.attachmentName && /\.pdf$/i.test(draft.attachmentName));
+  const isSuggestedCustom =
+    draft.suggestedChangesChoice === CUSTOM_COLOR_REQUEST_OPTION;
 
   root.innerHTML = `
     <section class="cp-panel cp-primary-panel is-focused-panel">
@@ -1120,7 +1247,7 @@ function renderCustomOrderView(): void {
           <div>
             <h2 class="cp-panel-title">Custom Order Form</h2>
             <p class="cp-panel-subtitle">
-              Submit custom sportswear specifications, size breakdown, delivery date, and reference drawings
+              Submit custom sportswear specifications, colorway palette, suggested design changes, and design references
             </p>
           </div>
         </div>
@@ -1134,7 +1261,9 @@ function renderCustomOrderView(): void {
           ? `<div class="cp-confirm-banner">
               <div>
                 <div style="font-weight:700;color:var(--green-text);margin-bottom:0.2rem;">
-                  &#10003; Custom Order Request Submitted
+                  &#10003; Custom Order Request Submitted (${escapeHtml(
+                    lastSubmittedRequest.paymentStatus
+                  )})
                 </div>
                 <div style="font-size:0.84rem;">
                   Reference Number: <span class="cp-confirm-ref">${escapeHtml(
@@ -1142,11 +1271,17 @@ function renderCustomOrderView(): void {
                   )}</span> &bull;
                   ${escapeHtml(lastSubmittedRequest.productDescription)} (${
               lastSubmittedRequest.quantity
-            } ${escapeHtml(lastSubmittedRequest.unitOfMeasurement)})
+            } ${escapeHtml(lastSubmittedRequest.unitOfMeasurement)}) &bull;
+                  Total Due: <strong>${formatPeso(
+                    lastSubmittedRequest.totalAmountDue
+                  )}</strong>
                 </div>
               </div>
               <div style="display:flex;gap:0.45rem;flex-wrap:wrap;">
-                <button type="button" class="cp-btn cp-btn-primary cp-btn-sm" id="cpCoTrackLastBtn">
+                <button type="button" class="cp-btn cp-btn-primary cp-btn-sm" id="cpCoOpenPaymentsBtn">
+                  View Total Payments
+                </button>
+                <button type="button" class="cp-btn cp-btn-outline cp-btn-sm" id="cpCoTrackLastBtn">
                   Track Order Status
                 </button>
                 <button type="button" class="cp-btn cp-btn-outline cp-btn-sm" id="cpCoDismissBannerBtn">
@@ -1158,7 +1293,8 @@ function renderCustomOrderView(): void {
       }
 
       <form id="cpCustomOrderForm" novalidate class="cp-form-stack">
-        <div class="cp-form-section-title">1. Customer &amp; Contact Information</div>
+        <!-- 1. Customer Information -->
+        <div class="cp-form-section-title">1. Customer Information</div>
         <div class="cp-form-grid-3">
           <div class="cp-field">
             <label for="coName">Customer Name <span class="cp-req">*</span></label>
@@ -1182,10 +1318,31 @@ function renderCustomOrderView(): void {
           </div>
         </div>
 
-        <div class="cp-form-section-title">2. Product &amp; Required Specifications</div>
+        <!-- 2. Product Selection -->
+        <div class="cp-form-section-title">2. Product Selection</div>
         <div class="cp-form-grid">
-          <div class="cp-field cp-col-span-2">
-            <label for="coDesc">Product Description <span class="cp-req">*</span></label>
+          <div class="cp-field">
+            <label for="coProductSelect">Select Product / Apparel Package <span class="cp-req">*</span></label>
+            <select id="coProductSelect" class="cp-select is-valid">
+              ${catalogProducts
+                .map(
+                  (p) =>
+                    `<option value="${escapeHtml(p.id)}" ${
+                      draft.selectedProductId === p.id ? "selected" : ""
+                    }>${escapeHtml(p.name)} (${escapeHtml(
+                      p.skuCode
+                    )}) — ${formatPeso(p.unitPrice)}/${escapeHtml(
+                      p.unitOfMeasurement
+                    )}</option>`
+                )
+                .join("")}
+              <option value="CUSTOM" ${
+                draft.selectedProductId === "CUSTOM" ? "selected" : ""
+              }>Other Custom Sportswear Item (Custom Quotation)</option>
+            </select>
+          </div>
+          <div class="cp-field">
+            <label for="coDesc">Product / Item Description <span class="cp-req">*</span></label>
             <input type="text" id="coDesc" class="cp-input ${
               draft.productDescription.trim().length >= 3 ? "is-valid" : ""
             }" value="${escapeHtml(
@@ -1193,21 +1350,12 @@ function renderCustomOrderView(): void {
             )}" placeholder="e.g., Full Sublimation Basketball Jersey &amp; Shorts Set" />
             <span class="cp-field-error" id="coDescErr"></span>
           </div>
+        </div>
 
-          <div>
-            ${renderMultiSelectPickerHtml({
-              pickerKey: "co-colors",
-              label: "Colorway / Colors",
-              predefinedOptions: PREDEFINED_JERSEY_COLORS,
-              selectedValues: draft.colorOptions,
-              customPlaceholder: "Add custom color...",
-              customInputId: "coCustomColorInput",
-              showColorSwatches: true,
-              emptyHint: "Select jersey colors or add custom colors.",
-            })}
-          </div>
-
-          <div>
+        <!-- 3. Product Specifications -->
+        <div class="cp-form-section-title">3. Product Specifications</div>
+        <div class="cp-form-grid">
+          <div class="cp-col-span-2">
             ${renderMultiSelectPickerHtml({
               pickerKey: "co-specs",
               label: "Design Specifications",
@@ -1219,7 +1367,6 @@ function renderCustomOrderView(): void {
               emptyHint: "Choose collar, chest crest, back print, or add custom specs.",
             })}
           </div>
-
           <div class="cp-field cp-col-span-2">
             <label for="coReqSpecs">Required Specifications</label>
             <textarea id="coReqSpecs" class="cp-textarea" placeholder="Specify fabric type, logo placements, player numbers/names, or special tailoring...">${escapeHtml(
@@ -1228,7 +1375,8 @@ function renderCustomOrderView(): void {
           </div>
         </div>
 
-        <div class="cp-form-section-title">3. Dimensions / Sizes, Quantity &amp; Delivery Target</div>
+        <!-- 4. Dimensions / Sizes -->
+        <div class="cp-form-section-title">4. Dimensions / Sizes</div>
         <div class="cp-size-matrix-box">
           <div class="ms-picker-head">
             <span class="ms-picker-label">Size Breakdown (Auto-totals Quantity Required)</span>
@@ -1264,16 +1412,15 @@ function renderCustomOrderView(): void {
             <button type="button" id="coAddSizeBtn" class="ms-add-btn">+ Add Size</button>
           </div>
         </div>
-
-        <div class="cp-form-grid">
-          <div class="cp-field cp-col-span-2">
-            <label for="coDimensions">Dimensions or Special Sizing Notes</label>
-            <input type="text" id="coDimensions" class="cp-input" value="${escapeHtml(
-              draft.dimensionsOrSizes
-            )}" placeholder="e.g., Youth sizes or custom chest/length dimensions" />
-          </div>
+        <div class="cp-field">
+          <label for="coDimensions">Dimensions or Special Sizing Notes</label>
+          <input type="text" id="coDimensions" class="cp-input" value="${escapeHtml(
+            draft.dimensionsOrSizes
+          )}" placeholder="e.g., Youth sizes or custom chest/length dimensions" />
         </div>
 
+        <!-- 5. Quantity and Unit of Measurement -->
+        <div class="cp-form-section-title">5. Quantity and Unit of Measurement</div>
         <div class="cp-form-grid-3">
           <div class="cp-field">
             <label for="coQty">Requested Quantity <span class="cp-req">*</span></label>
@@ -1294,7 +1441,91 @@ function renderCustomOrderView(): void {
             </select>
           </div>
           <div class="cp-field">
-            <label for="coTargetDate">Target Delivery Date</label>
+            <label>Order Subtotal Preview</label>
+            <div class="cp-breakdown-row is-highlight" style="height:42px;">
+              <span class="cp-muted-sm" id="coUnitPricePreview">${
+                draft.unitPrice > 0
+                  ? `${formatPeso(draft.unitPrice)} × ${effectiveQty}`
+                  : "Custom Quote"
+              }</span>
+              <strong id="coSubtotalPreview" style="color:var(--brand-red);">${formatPeso(
+                estimatedSubtotal
+              )}</strong>
+            </div>
+          </div>
+        </div>
+
+        <!-- 6. Color Palette / Colorway -->
+        <div class="cp-form-section-title">6. Color Palette / Colorway</div>
+        <div class="cp-color-palette-grid">
+          ${renderColorPaletteSelectHtml({
+            selectId: "coFabricBaseColor",
+            customInputId: "coFabricBaseColorCustom",
+            label: "Fabric Base Color",
+            options: FABRIC_BASE_COLOR_OPTIONS,
+            selectedChoice: draft.fabricBaseColorChoice,
+            customValue: draft.fabricBaseColorCustom,
+            customPlaceholder: "Enter preferred fabric base color or combination...",
+          })}
+          ${renderColorPaletteSelectHtml({
+            selectId: "coFontColor",
+            customInputId: "coFontColorCustom",
+            label: "Font Color",
+            options: FONT_COLOR_OPTIONS,
+            selectedChoice: draft.fontColorChoice,
+            customValue: draft.fontColorCustom,
+            customPlaceholder: "Enter preferred font color or outline combination...",
+          })}
+          ${renderColorPaletteSelectHtml({
+            selectId: "coJerseyNumberColor",
+            customInputId: "coJerseyNumberColorCustom",
+            label: "Jersey Number Color",
+            options: JERSEY_NUMBER_COLOR_OPTIONS,
+            selectedChoice: draft.jerseyNumberColorChoice,
+            customValue: draft.jerseyNumberColorCustom,
+            customPlaceholder: "Enter preferred jersey number color or trim...",
+          })}
+          ${renderColorPaletteSelectHtml({
+            selectId: "coAdditionalColorDesign",
+            customInputId: "coAdditionalColorDesignCustom",
+            label: "Additional / Requested Color Design",
+            options: ADDITIONAL_COLOR_DESIGN_OPTIONS,
+            selectedChoice: draft.additionalColorDesignChoice,
+            customValue: draft.additionalColorDesignCustom,
+            customPlaceholder: "Specify custom color pattern, gradient, or accents...",
+          })}
+        </div>
+
+        <!-- 7. Suggested Changes to Design Specifications -->
+        <div class="cp-form-section-title">7. Suggested Changes to Design Specifications</div>
+        <div class="cp-field">
+          <label for="coSuggestedChanges">Suggested Changes to Design Specifications</label>
+          <select id="coSuggestedChanges" class="cp-select is-valid">
+            ${SUGGESTED_DESIGN_CHANGES_OPTIONS.map(
+              (opt) =>
+                `<option value="${escapeHtml(opt)}" ${
+                  draft.suggestedChangesChoice === opt ? "selected" : ""
+                }>${escapeHtml(opt)}</option>`
+            ).join("")}
+          </select>
+          ${
+            isSuggestedCustom
+              ? `<div class="cp-custom-subinput">
+                  <textarea
+                    id="coSuggestedChangesNote"
+                    class="cp-textarea"
+                    placeholder="Describe your requested design modification in detail..."
+                  >${escapeHtml(draft.suggestedChangesNote)}</textarea>
+                </div>`
+              : ""
+          }
+        </div>
+
+        <!-- 8. Target Delivery Date -->
+        <div class="cp-form-section-title">8. Target Delivery Date</div>
+        <div class="cp-form-grid">
+          <div class="cp-field">
+            <label for="coTargetDate">Preferred Target Delivery Date</label>
             <input type="date" id="coTargetDate" min="${phToday}" class="cp-input" value="${escapeHtml(
               draft.targetDeliveryDate
             )}" />
@@ -1302,7 +1533,8 @@ function renderCustomOrderView(): void {
           </div>
         </div>
 
-        <div class="cp-form-section-title">4. Reference File Attachment &amp; Additional Instructions</div>
+        <!-- 9. Attachments / Design References -->
+        <div class="cp-form-section-title">9. Attachments / Design References</div>
         <div class="cp-upload-box">
           <input type="file" id="coFileInput" accept=".jpg,.jpeg,.png,.webp,.pdf,image/jpeg,image/png,image/webp,application/pdf" hidden />
           ${
@@ -1348,9 +1580,11 @@ function renderCustomOrderView(): void {
           }
         </div>
 
+        <!-- 10. Notes / Additional Instructions (ALWAYS THE FINAL SECTION) -->
+        <div class="cp-form-section-title">10. Notes / Additional Instructions</div>
         <div class="cp-field">
-          <label for="coNotes">Additional Instructions</label>
-          <textarea id="coNotes" class="cp-textarea" placeholder="Preferred delivery schedule, pickup preference, or extra instructions...">${escapeHtml(
+          <label for="coNotes">Notes / Additional Instructions</label>
+          <textarea id="coNotes" class="cp-textarea" placeholder="Preferred delivery schedule, pickup preference, roster notes, or extra instructions...">${escapeHtml(
             draft.additionalInstructions
           )}</textarea>
         </div>
@@ -1376,6 +1610,14 @@ function bindCustomOrderEvents(root: HTMLElement): void {
   root.querySelector("#cpCoBackCatalogBtn")?.addEventListener("click", () => {
     navigateToSection("catalog");
   });
+  root.querySelector("#cpCoOpenPaymentsBtn")?.addEventListener("click", () => {
+    if (lastSubmittedRequest) {
+      selectedTotalPaymentOrderRef =
+        lastSubmittedRequest.linkedOrderCode ||
+        lastSubmittedRequest.referenceCode;
+    }
+    navigateToSection("transactions");
+  });
   root.querySelector("#cpCoTrackLastBtn")?.addEventListener("click", () => {
     const req = lastSubmittedRequest;
     navigateToSection("orders");
@@ -1391,6 +1633,7 @@ function bindCustomOrderEvents(root: HTMLElement): void {
   const nameIn = root.querySelector<HTMLInputElement>("#coName");
   const compIn = root.querySelector<HTMLInputElement>("#coCompany");
   const contactIn = root.querySelector<HTMLInputElement>("#coContact");
+  const prodSel = root.querySelector<HTMLSelectElement>("#coProductSelect");
   const descIn = root.querySelector<HTMLInputElement>("#coDesc");
   const specsIn = root.querySelector<HTMLTextAreaElement>("#coReqSpecs");
   const dimIn = root.querySelector<HTMLInputElement>("#coDimensions");
@@ -1398,6 +1641,52 @@ function bindCustomOrderEvents(root: HTMLElement): void {
   const unitSel = root.querySelector<HTMLSelectElement>("#coUnit");
   const dateIn = root.querySelector<HTMLInputElement>("#coTargetDate");
   const notesIn = root.querySelector<HTMLTextAreaElement>("#coNotes");
+
+  const updateSubtotalBadge = (): void => {
+    const qty = Math.max(1, draft.quantity);
+    const sub = Math.max(0, draft.unitPrice * qty);
+    const upEl = root.querySelector("#coUnitPricePreview");
+    const subEl = root.querySelector("#coSubtotalPreview");
+    if (upEl) {
+      upEl.textContent =
+        draft.unitPrice > 0
+          ? `${formatPeso(draft.unitPrice)} × ${qty}`
+          : "Custom Quote";
+    }
+    if (subEl) subEl.textContent = formatPeso(sub);
+  };
+
+  prodSel?.addEventListener("change", () => {
+    draft.selectedProductId = prodSel.value;
+    if (prodSel.value === "CUSTOM") {
+      draft.productSku = "";
+      draft.unitPrice = 0;
+      if (
+        catalogProducts.some(
+          (p) => draft.productDescription === `${p.name} (${p.skuCode})`
+        )
+      ) {
+        draft.productDescription = "";
+      }
+      renderCustomOrderView();
+      return;
+    }
+    const chosen = catalogProducts.find((p) => p.id === prodSel.value);
+    if (chosen) {
+      draft.productSku = chosen.skuCode;
+      draft.unitPrice = Math.max(0, Number(chosen.unitPrice) || 0);
+      draft.productDescription = `${chosen.name} (${chosen.skuCode})`;
+      if (
+        ORDER_UNITS_OF_MEASUREMENT.includes(
+          chosen.unitOfMeasurement as OrderUnitOfMeasurement
+        )
+      ) {
+        draft.unitOfMeasurement =
+          chosen.unitOfMeasurement as OrderUnitOfMeasurement;
+      }
+      renderCustomOrderView();
+    }
+  });
 
   nameIn?.addEventListener("input", () => {
     draft.customerName = nameIn.value;
@@ -1427,6 +1716,7 @@ function bindCustomOrderEvents(root: HTMLElement): void {
     draft.quantity = Math.max(0, Math.floor(Number(qtyIn.value) || 0));
     qtyIn.classList.toggle("is-valid", draft.quantity >= 1);
     qtyIn.classList.remove("is-invalid");
+    updateSubtotalBadge();
   });
   unitSel?.addEventListener("change", () => {
     draft.unitOfMeasurement = unitSel.value as OrderUnitOfMeasurement;
@@ -1438,14 +1728,80 @@ function bindCustomOrderEvents(root: HTMLElement): void {
     draft.additionalInstructions = notesIn.value;
   });
 
-  // Multi-select chip pickers
+  const fabricSel = root.querySelector<HTMLSelectElement>("#coFabricBaseColor");
+  const fabricCust = root.querySelector<HTMLInputElement>(
+    "#coFabricBaseColorCustom"
+  );
+  const fontSel = root.querySelector<HTMLSelectElement>("#coFontColor");
+  const fontCust = root.querySelector<HTMLInputElement>("#coFontColorCustom");
+  const numSel = root.querySelector<HTMLSelectElement>("#coJerseyNumberColor");
+  const numCust = root.querySelector<HTMLInputElement>(
+    "#coJerseyNumberColorCustom"
+  );
+  const addColorSel = root.querySelector<HTMLSelectElement>(
+    "#coAdditionalColorDesign"
+  );
+  const addColorCust = root.querySelector<HTMLInputElement>(
+    "#coAdditionalColorDesignCustom"
+  );
+  const suggestedSel =
+    root.querySelector<HTMLSelectElement>("#coSuggestedChanges");
+  const suggestedNote = root.querySelector<HTMLTextAreaElement>(
+    "#coSuggestedChangesNote"
+  );
+
+  fabricSel?.addEventListener("change", () => {
+    draft.fabricBaseColorChoice = fabricSel.value;
+    renderCustomOrderView();
+  });
+  fabricCust?.addEventListener("input", () => {
+    draft.fabricBaseColorCustom = fabricCust.value;
+    fabricCust.classList.toggle("is-valid", fabricCust.value.trim().length >= 2);
+  });
+
+  fontSel?.addEventListener("change", () => {
+    draft.fontColorChoice = fontSel.value;
+    renderCustomOrderView();
+  });
+  fontCust?.addEventListener("input", () => {
+    draft.fontColorCustom = fontCust.value;
+    fontCust.classList.toggle("is-valid", fontCust.value.trim().length >= 2);
+  });
+
+  numSel?.addEventListener("change", () => {
+    draft.jerseyNumberColorChoice = numSel.value;
+    renderCustomOrderView();
+  });
+  numCust?.addEventListener("input", () => {
+    draft.jerseyNumberColorCustom = numCust.value;
+    numCust.classList.toggle("is-valid", numCust.value.trim().length >= 2);
+  });
+
+  addColorSel?.addEventListener("change", () => {
+    draft.additionalColorDesignChoice = addColorSel.value;
+    renderCustomOrderView();
+  });
+  addColorCust?.addEventListener("input", () => {
+    draft.additionalColorDesignCustom = addColorCust.value;
+    addColorCust.classList.toggle(
+      "is-valid",
+      addColorCust.value.trim().length >= 2
+    );
+  });
+
+  suggestedSel?.addEventListener("change", () => {
+    draft.suggestedChangesChoice = suggestedSel.value;
+    renderCustomOrderView();
+  });
+  suggestedNote?.addEventListener("input", () => {
+    draft.suggestedChangesNote = suggestedNote.value;
+  });
+
   root.querySelectorAll<HTMLButtonElement>("[data-ms-toggle]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const key = btn.getAttribute("data-ms-toggle");
       const val = btn.getAttribute("data-ms-value") || "";
-      if (key === "co-colors") {
-        draft.colorOptions = toggleMultiValue(draft.colorOptions, val);
-      } else if (key === "co-specs") {
+      if (key === "co-specs") {
         draft.designSpecOptions = toggleMultiValue(
           draft.designSpecOptions,
           val
@@ -1458,9 +1814,7 @@ function bindCustomOrderEvents(root: HTMLElement): void {
     btn.addEventListener("click", () => {
       const key = btn.getAttribute("data-ms-remove");
       const val = btn.getAttribute("data-ms-value") || "";
-      if (key === "co-colors") {
-        draft.colorOptions = removeMultiValue(draft.colorOptions, val);
-      } else if (key === "co-specs") {
+      if (key === "co-specs") {
         draft.designSpecOptions = removeMultiValue(
           draft.designSpecOptions,
           val
@@ -1477,9 +1831,7 @@ function bindCustomOrderEvents(root: HTMLElement): void {
       );
       const raw = input?.value.trim() || "";
       if (!raw) return;
-      if (key === "co-colors") {
-        draft.colorOptions = addCustomMultiValues(draft.colorOptions, raw).next;
-      } else if (key === "co-specs") {
+      if (key === "co-specs") {
         draft.designSpecOptions = addCustomMultiValues(
           draft.designSpecOptions,
           raw
@@ -1500,6 +1852,7 @@ function bindCustomOrderEvents(root: HTMLElement): void {
       if (total > 0) {
         draft.quantity = total;
         if (qtyIn) qtyIn.value = String(total);
+        updateSubtotalBadge();
       }
     });
   });
@@ -1603,6 +1956,109 @@ function bindCustomOrderEvents(root: HTMLElement): void {
         if (n > 0) cleanSizes[k] = n;
       }
 
+      if (draft.customerName.trim().length < 2) {
+        showToast("Please enter your full name.", "error");
+        return;
+      }
+      if (draft.contactInfo.trim().length < 4) {
+        showToast("Please enter your contact number.", "error");
+        return;
+      }
+      if (draft.productDescription.trim().length < 3) {
+        showToast("Please enter or select a product description.", "error");
+        return;
+      }
+      if (draft.quantity < 1) {
+        showToast("Requested quantity must be at least 1.", "error");
+        return;
+      }
+
+      const resolvePaletteValue = (
+        choice: string,
+        customText: string,
+        fieldLabel: string
+      ): { value: string; error?: string } => {
+        if (choice === CUSTOM_COLOR_REQUEST_OPTION) {
+          const clean = customText.trim();
+          if (clean.length < 2) {
+            return {
+              value: "",
+              error: `Please enter your custom preference for ${fieldLabel}.`,
+            };
+          }
+          return { value: `Custom: ${clean}` };
+        }
+        return { value: choice };
+      };
+
+      const fbRes = resolvePaletteValue(
+        draft.fabricBaseColorChoice,
+        draft.fabricBaseColorCustom,
+        "Fabric Base Color"
+      );
+      if (fbRes.error) {
+        showToast(fbRes.error, "error");
+        return;
+      }
+      const fcRes = resolvePaletteValue(
+        draft.fontColorChoice,
+        draft.fontColorCustom,
+        "Font Color"
+      );
+      if (fcRes.error) {
+        showToast(fcRes.error, "error");
+        return;
+      }
+      const jnRes = resolvePaletteValue(
+        draft.jerseyNumberColorChoice,
+        draft.jerseyNumberColorCustom,
+        "Jersey Number Color"
+      );
+      if (jnRes.error) {
+        showToast(jnRes.error, "error");
+        return;
+      }
+      const adRes = resolvePaletteValue(
+        draft.additionalColorDesignChoice,
+        draft.additionalColorDesignCustom,
+        "Additional / Requested Color Design"
+      );
+      if (adRes.error) {
+        showToast(adRes.error, "error");
+        return;
+      }
+
+      if (
+        draft.suggestedChangesChoice === CUSTOM_COLOR_REQUEST_OPTION &&
+        draft.suggestedChangesNote.trim().length < 3
+      ) {
+        showToast(
+          "Please describe your custom request under Suggested Changes to Design Specifications.",
+          "error"
+        );
+        return;
+      }
+
+      const resolvedSuggestedChanges =
+        draft.suggestedChangesChoice === CUSTOM_COLOR_REQUEST_OPTION
+          ? "Other / Custom Request"
+          : draft.suggestedChangesChoice;
+      const resolvedSuggestedNote =
+        draft.suggestedChangesChoice === CUSTOM_COLOR_REQUEST_OPTION
+          ? draft.suggestedChangesNote.trim()
+          : "";
+
+      const combinedColors = Array.from(
+        new Set(
+          [
+            fbRes.value,
+            fcRes.value,
+            jnRes.value,
+            adRes.value !== "None (Solid Base)" ? adRes.value : "",
+          ].filter(Boolean)
+        )
+      );
+
       isSubmittingOrder = true;
       renderCustomOrderView();
 
@@ -1611,9 +2067,17 @@ function bindCustomOrderEvents(root: HTMLElement): void {
         companyName: draft.companyName,
         contactInfo: draft.contactInfo,
         productDescription: draft.productDescription,
+        productSku: draft.productSku,
+        unitPrice: draft.unitPrice,
         requestedSpecs: draft.requestedSpecs,
-        colorOptions: draft.colorOptions,
+        colorOptions: combinedColors,
         designSpecOptions: draft.designSpecOptions,
+        fabricBaseColor: fbRes.value,
+        fontColor: fcRes.value,
+        jerseyNumberColor: jnRes.value,
+        additionalColorDesign: adRes.value,
+        suggestedDesignChanges: resolvedSuggestedChanges,
+        suggestedDesignChangesNote: resolvedSuggestedNote,
         dimensionsOrSizes: draft.dimensionsOrSizes,
         sizeBreakdown: cleanSizes,
         quantity: Math.max(1, draft.quantity),
@@ -1638,10 +2102,14 @@ function bindCustomOrderEvents(root: HTMLElement): void {
       }
 
       lastSubmittedRequest = res.request;
+      selectedTotalPaymentOrderRef =
+        res.request.linkedOrderCode || res.request.referenceCode;
+      justRedirectedOrderRef = selectedTotalPaymentOrderRef;
       resetDraft(false);
       await refreshAllDataAsync();
+      navigateToSection("transactions");
       showToast(
-        `Order request ${res.request.referenceCode} submitted!`,
+        `Custom order ${res.request.referenceCode} submitted (Payment Status: Unpaid). Redirected to Total Payments breakdown.`,
         "success"
       );
     });
@@ -1728,6 +2196,64 @@ function openOrderRequestDetailModal(req: CustomerOrderRequest): void {
         )}</div>
       </div>
       ${
+        req.fabricBaseColor ||
+        req.fontColor ||
+        req.jerseyNumberColor ||
+        req.additionalColorDesign
+          ? `<div class="cp-detail-item cp-col-span-2">
+              <div class="cp-detail-item-label">Color Palette / Colorway</div>
+              <div class="cp-detail-grid" style="margin-top:0.35rem;">
+                <div><span class="cp-muted-sm">Fabric Base Color:</span> <strong>${escapeHtml(
+                  req.fabricBaseColor || "—"
+                )}</strong></div>
+                <div><span class="cp-muted-sm">Font Color:</span> <strong>${escapeHtml(
+                  req.fontColor || "—"
+                )}</strong></div>
+                <div><span class="cp-muted-sm">Jersey Number Color:</span> <strong>${escapeHtml(
+                  req.jerseyNumberColor || "—"
+                )}</strong></div>
+                <div><span class="cp-muted-sm">Additional Color Design:</span> <strong>${escapeHtml(
+                  req.additionalColorDesign || "—"
+                )}</strong></div>
+              </div>
+            </div>`
+          : ""
+      }
+      ${
+        req.suggestedDesignChanges
+          ? `<div class="cp-detail-item cp-col-span-2">
+              <div class="cp-detail-item-label">Suggested Changes to Design Specifications</div>
+              <div class="cp-detail-item-val">${escapeHtml(
+                req.suggestedDesignChanges
+              )}${
+              req.suggestedDesignChangesNote
+                ? ` — <span class="cp-muted-sm">${escapeHtml(
+                    req.suggestedDesignChangesNote
+                  )}</span>`
+                : ""
+            }</div>
+            </div>`
+          : ""
+      }
+      <div class="cp-detail-item cp-col-span-2">
+        <div class="cp-detail-item-label">Payment Breakdown (${escapeHtml(
+          req.paymentStatus
+        )})</div>
+        <div style="display:flex;gap:1rem;flex-wrap:wrap;font-size:0.84rem;margin-top:0.25rem;">
+          <span>Subtotal: <strong>${formatPeso(req.orderSubtotal)}</strong></span>
+          <span>Discount (${req.discountPercentage}%): <strong>-${formatPeso(
+            req.discountAmount
+          )}</strong></span>
+          <span>Total Due: <strong>${formatPeso(req.totalAmountDue)}</strong></span>
+          <span>Paid: <strong style="color:var(--green-text);">${formatPeso(
+            req.amountPaid
+          )}</strong></span>
+          <span>Remaining Balance: <strong style="color:${
+            req.remainingBalance > 0 ? "var(--brand-red)" : "var(--green-text)"
+          };">${formatPeso(req.remainingBalance)}</strong></span>
+        </div>
+      </div>
+      ${
         sizeEntries.length > 0
           ? `<div class="cp-detail-item cp-col-span-2">
               <div class="cp-detail-item-label">Size Breakdown</div>
@@ -1812,6 +2338,7 @@ function openOrderRequestDetailModal(req: CustomerOrderRequest): void {
           ? `<button type="button" class="cp-btn cp-btn-danger-outline" id="cpOrderCancelBtn">Cancel Order</button>`
           : ""
       }
+      <button type="button" class="cp-btn cp-btn-primary" id="cpOrderViewPaymentsBtn">View Total Payments</button>
       <button type="button" class="cp-btn cp-btn-dark" id="cpOrderCloseBtn">Close</button>
     </div>
   `;
@@ -1824,6 +2351,13 @@ function openOrderRequestDetailModal(req: CustomerOrderRequest): void {
   body
     ?.querySelector("#cpOrderCloseBtn")
     ?.addEventListener("click", closeDetailModal);
+  body
+    ?.querySelector("#cpOrderViewPaymentsBtn")
+    ?.addEventListener("click", () => {
+      selectedTotalPaymentOrderRef = req.linkedOrderCode || req.referenceCode;
+      closeDetailModal();
+      navigateToSection("transactions");
+    });
   body?.querySelector("#cpOrderAttachImg")?.addEventListener("click", () => {
     if (req.attachmentUrl) {
       openLightbox(req.attachmentUrl, req.attachmentName || req.referenceCode);
@@ -2047,55 +2581,224 @@ function renderTransactionsView(): void {
   const root = document.getElementById("cpViewTransactions");
   if (!root) return;
 
+  if (
+    payments.length > 0 &&
+    (!selectedTotalPaymentOrderRef ||
+      !payments.some((p) => p.orderNumber === selectedTotalPaymentOrderRef))
+  ) {
+    selectedTotalPaymentOrderRef = payments[0].orderNumber;
+  }
+  const activePay =
+    payments.find((p) => p.orderNumber === selectedTotalPaymentOrderRef) ||
+    payments[0] ||
+    null;
+
   root.innerHTML = `
     <section class="cp-panel cp-primary-panel is-focused-panel">
       <div class="cp-panel-header">
         <div class="cp-panel-title-wrap">
           ${renderPesoPaymentIcon("green", "md")}
           <div>
-            <h2 class="cp-panel-title">Transaction Monitoring</h2>
+            <h2 class="cp-panel-title">Transaction Monitoring &amp; Total Payments</h2>
             <p class="cp-panel-subtitle">
-              Real-time transaction history, payment balances, and delivery milestones strictly from authorized Supabase records
+              Order payment breakdowns, discount calculations, verified payment history, and delivery tracking
             </p>
           </div>
         </div>
+        <button type="button" class="cp-btn cp-btn-outline cp-btn-sm" id="cpTxNewOrderBtn">
+          + New Custom Order
+        </button>
       </div>
 
+      ${
+        justRedirectedOrderRef
+          ? `<div class="cp-confirm-banner" style="margin-bottom:1rem;">
+              <div>
+                <div style="font-weight:700;color:var(--green-text);margin-bottom:0.2rem;">
+                  &#10003; Custom Order Saved — Review Your Total Payments Breakdown
+                </div>
+                <div style="font-size:0.84rem;">
+                  Order Reference: <span class="cp-confirm-ref">${escapeHtml(
+                    justRedirectedOrderRef
+                  )}</span> &bull;
+                  Orders are saved as <strong>Unpaid</strong> until an initial or full payment is recorded and verified by JM Maker.
+                </div>
+              </div>
+              <button type="button" class="cp-btn cp-btn-outline cp-btn-sm" id="cpDismissRedirectBannerBtn">
+                Dismiss
+              </button>
+            </div>`
+          : ""
+      }
+
       <div class="cp-subpanel-stack">
-        <!-- A. Transaction History -->
+        <!-- TOTAL PAYMENTS BREAKDOWN SECTION (Section 6 Requirement) -->
+        <div class="cp-total-payments-card" id="cpTotalPaymentsSection">
+          <div class="cp-total-payments-head">
+            <div>
+              <h3 class="cp-subpanel-title">Total Payments — Order Payment Breakdown</h3>
+              <span class="cp-muted-sm">Exact subtotal, authorized discount, initial downpayment, and remaining balance</span>
+            </div>
+            ${
+              payments.length > 0
+                ? `<div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+                    <label for="cpTotalPaymentOrderSelect" class="cp-muted-sm" style="font-weight:700;">Select Order:</label>
+                    <select id="cpTotalPaymentOrderSelect" class="cp-select" style="min-width:240px;">
+                      ${payments
+                        .map(
+                          (p) =>
+                            `<option value="${escapeHtml(p.orderNumber)}" ${
+                              activePay?.orderNumber === p.orderNumber
+                                ? "selected"
+                                : ""
+                            }>${escapeHtml(p.orderNumber)} — ${escapeHtml(
+                              p.productDescription
+                            )}</option>`
+                        )
+                        .join("")}
+                    </select>
+                  </div>`
+                : ""
+            }
+          </div>
+
+          ${
+            !activePay
+              ? `<div class="cp-placeholder-box">
+                  No submitted custom orders yet. Submit a Custom Order Form to view your complete Total Payments breakdown here.
+                </div>`
+              : `<div class="cp-breakdown-grid">
+                  <div class="cp-breakdown-row">
+                    <span class="cp-breakdown-label">Original Order Subtotal</span>
+                    <span class="cp-breakdown-value">${formatPeso(
+                      activePay.originalSubtotal
+                    )}</span>
+                  </div>
+                  <div class="cp-breakdown-row">
+                    <span class="cp-breakdown-label">Discount Percentage</span>
+                    <span class="cp-breakdown-value">${
+                      activePay.discountPercentage
+                    }%${
+                  activePay.discountPercentage > 0 &&
+                  activePay.discountAuthorizedByName
+                    ? ` <span class="cp-muted-sm">(by ${escapeHtml(
+                        activePay.discountAuthorizedByName
+                      )})</span>`
+                    : ""
+                }</span>
+                  </div>
+                  <div class="cp-breakdown-row">
+                    <span class="cp-breakdown-label">Discount Amount</span>
+                    <span class="cp-breakdown-value" style="color:var(--green-text);">- ${formatPeso(
+                      activePay.discountAmount
+                    )}</span>
+                  </div>
+                  <div class="cp-breakdown-row">
+                    <span class="cp-breakdown-label">Initial Payment / Downpayment</span>
+                    <span class="cp-breakdown-value">${formatPeso(
+                      activePay.initialPayment
+                    )}</span>
+                  </div>
+                  <div class="cp-breakdown-row is-highlight">
+                    <span class="cp-breakdown-label">Total Amount Due</span>
+                    <span class="cp-breakdown-value" style="color:var(--brand-red);font-size:0.98rem;">${formatPeso(
+                      activePay.totalAmountDue
+                    )}</span>
+                  </div>
+                  <div class="cp-breakdown-row is-highlight">
+                    <span class="cp-breakdown-label">Remaining Balance</span>
+                    <span class="cp-breakdown-value" style="color:${
+                      activePay.outstandingBalance > 0
+                        ? "var(--brand-red)"
+                        : "var(--green-text)"
+                    };font-size:0.98rem;">${formatPeso(
+                  activePay.outstandingBalance
+                )}</span>
+                  </div>
+                  <div class="cp-breakdown-row">
+                    <span class="cp-breakdown-label">Total Confirmed Payments</span>
+                    <span class="cp-breakdown-value" style="color:var(--green-text);">${formatPeso(
+                      activePay.amountPaid
+                    )}</span>
+                  </div>
+                  <div class="cp-breakdown-row">
+                    <span class="cp-breakdown-label">Payment Status</span>
+                    <span class="cp-breakdown-value">
+                      <span class="cp-status-pill ${getStatusPillClass(
+                        activePay.paymentStatus
+                      )}">${escapeHtml(activePay.paymentStatus)}</span>
+                    </span>
+                  </div>
+                </div>`
+          }
+        </div>
+
+        <!-- A. Payment Monitoring (All Orders & Invoices) -->
         <div class="cp-subpanel">
           <div class="cp-subpanel-head">
-            <h3 class="cp-subpanel-title">Transaction History</h3>
-            <span class="cp-muted-sm">${transactions.length} recorded</span>
+            <h3 class="cp-subpanel-title">Order Payment &amp; Discount Monitoring</h3>
+            <span class="cp-muted-sm">${payments.length} order${
+    payments.length === 1 ? "" : "s"
+  }</span>
           </div>
           <div class="cp-table-wrap">
             <table class="cp-table">
               <thead>
                 <tr>
-                  <th>Transaction Reference</th>
-                  <th>Order Number</th>
-                  <th>Transaction Date</th>
-                  <th>Product Description</th>
-                  <th>Quantity</th>
-                  <th>Transaction Value</th>
+                  <th>Invoice / Order #</th>
+                  <th>Date</th>
+                  <th>Original Subtotal</th>
+                  <th>Discount</th>
+                  <th>Total Due</th>
+                  <th>Paid (Init / Total)</th>
+                  <th>Remaining Balance</th>
+                  <th>Status</th>
                 </tr>
               </thead>
               <tbody>
                 ${
-                  transactions.length === 0
-                    ? `<tr><td colspan="6" class="cp-table-empty-cell">No recorded transactions for your account yet. Verified payments recorded by JM Maker will appear here automatically.</td></tr>`
-                    : transactions
+                  payments.length === 0
+                    ? `<tr><td colspan="8" class="cp-table-empty-cell">No order payment records yet. Submit a custom order request to track its billing status here.</td></tr>`
+                    : payments
                         .map(
-                          (t) => `
+                          (p) => `
                         <tr>
-                          <td><strong>${escapeHtml(t.transactionRef)}</strong></td>
-                          <td>${escapeHtml(t.orderNumber)}</td>
-                          <td>${escapeHtml(formatDateReadable(t.transactionDate))}</td>
-                          <td>${escapeHtml(t.productDescription)}</td>
-                          <td>${t.quantity}</td>
-                          <td style="font-weight:700;color:var(--green-text);">${formatPeso(
-                            t.transactionValue
+                          <td><strong>${escapeHtml(
+                            p.orderNumber
+                          )}</strong><div class="cp-muted-sm">${escapeHtml(
+                            p.invoiceNumber
+                          )} &bull; ${escapeHtml(p.productDescription)}</div></td>
+                          <td>${escapeHtml(formatDateReadable(p.invoiceDate))}</td>
+                          <td>${formatPeso(p.originalSubtotal)}</td>
+                          <td>${
+                            p.discountPercentage > 0 || p.discountAmount > 0
+                              ? `<span style="color:var(--green-text);font-weight:700;">${
+                                  p.discountPercentage
+                                }% (-${formatPeso(p.discountAmount)})</span>`
+                              : `<span class="cp-muted-sm">0% (₱0.00)</span>`
+                          }</td>
+                          <td style="font-weight:700;">${formatPeso(
+                            p.totalAmountDue
                           )}</td>
+                          <td style="color:var(--green-text);font-weight:700;">${formatPeso(
+                            p.amountPaid
+                          )}${
+                            p.initialPayment > 0
+                              ? `<div class="cp-muted-sm">Init: ${formatPeso(
+                                  p.initialPayment
+                                )}</div>`
+                              : ""
+                          }</td>
+                          <td style="color:${
+                            p.outstandingBalance > 0
+                              ? "var(--brand-red)"
+                              : "var(--green-text)"
+                          };font-weight:700;">${formatPeso(
+                            p.outstandingBalance
+                          )}</td>
+                          <td><span class="cp-status-pill ${getStatusPillClass(
+                            p.paymentStatus
+                          )}">${escapeHtml(p.paymentStatus)}</span></td>
                         </tr>`
                         )
                         .join("")
@@ -2105,52 +2808,44 @@ function renderTransactionsView(): void {
           </div>
         </div>
 
-        <!-- B. Payment Monitoring -->
+        <!-- B. Payment & Transaction History -->
         <div class="cp-subpanel">
           <div class="cp-subpanel-head">
-            <h3 class="cp-subpanel-title">Payment Monitoring</h3>
-            <span class="cp-muted-sm">${payments.length} invoice${
-    payments.length === 1 ? "" : "s"
-  }</span>
+            <h3 class="cp-subpanel-title">Payment &amp; Transaction History</h3>
+            <span class="cp-muted-sm">${transactions.length} recorded</span>
           </div>
           <div class="cp-table-wrap">
             <table class="cp-table">
               <thead>
                 <tr>
-                  <th>Invoice Number</th>
-                  <th>Invoice Date</th>
-                  <th>Invoice Amount</th>
+                  <th>Transaction Reference</th>
+                  <th>Order Number</th>
+                  <th>Date</th>
+                  <th>Payment Type &amp; Method</th>
+                  <th>Product Description</th>
                   <th>Amount Paid</th>
-                  <th>Outstanding Balance</th>
-                  <th>Payment Due Date</th>
-                  <th>Payment Status</th>
                 </tr>
               </thead>
               <tbody>
                 ${
-                  payments.length === 0
-                    ? `<tr><td colspan="7" class="cp-table-empty-cell">No billing invoices or payment records yet. Invoices appear once JM Maker confirms your production order.</td></tr>`
-                    : payments
+                  transactions.length === 0
+                    ? `<tr><td colspan="6" class="cp-table-empty-cell">No recorded payment transactions for your account yet. Verified initial and subsequent payments recorded by JM Maker will appear here automatically.</td></tr>`
+                    : transactions
                         .map(
-                          (p) => `
+                          (t) => `
                         <tr>
-                          <td><strong>${escapeHtml(p.invoiceNumber)}</strong><div class="cp-muted-sm">${escapeHtml(
-                            p.orderNumber
+                          <td><strong>${escapeHtml(t.transactionRef)}</strong></td>
+                          <td>${escapeHtml(t.orderNumber)}</td>
+                          <td>${escapeHtml(formatDateReadable(t.transactionDate))}</td>
+                          <td><strong>${escapeHtml(
+                            t.paymentType
+                          )}</strong><div class="cp-muted-sm">${escapeHtml(
+                            t.paymentMethod
                           )}</div></td>
-                          <td>${escapeHtml(formatDateReadable(p.invoiceDate))}</td>
-                          <td>${formatPeso(p.invoiceAmount)}</td>
-                          <td style="color:var(--green-text);font-weight:700;">${formatPeso(
-                            p.amountPaid
+                          <td>${escapeHtml(t.productDescription)} (${t.quantity})</td>
+                          <td style="font-weight:700;color:var(--green-text);">${formatPeso(
+                            t.transactionValue
                           )}</td>
-                          <td style="color:${
-                            p.outstandingBalance > 0
-                              ? "var(--brand-red)"
-                              : "var(--green-text)"
-                          };font-weight:700;">${formatPeso(p.outstandingBalance)}</td>
-                          <td>${escapeHtml(p.paymentDueDate)}</td>
-                          <td><span class="cp-status-pill ${getStatusPillClass(
-                            p.paymentStatus
-                          )}">${escapeHtml(p.paymentStatus)}</span></td>
                         </tr>`
                         )
                         .join("")
@@ -2207,6 +2902,23 @@ function renderTransactionsView(): void {
       </div>
     </section>
   `;
+
+  root.querySelector("#cpTxNewOrderBtn")?.addEventListener("click", () => {
+    navigateToSection("custom-order");
+  });
+  root
+    .querySelector("#cpDismissRedirectBannerBtn")
+    ?.addEventListener("click", () => {
+      justRedirectedOrderRef = "";
+      renderTransactionsView();
+    });
+  const ordSel = root.querySelector<HTMLSelectElement>(
+    "#cpTotalPaymentOrderSelect"
+  );
+  ordSel?.addEventListener("change", () => {
+    selectedTotalPaymentOrderRef = ordSel.value;
+    renderTransactionsView();
+  });
 }
 
 // ============================================================================
@@ -2414,7 +3126,16 @@ function renderAccountView(): void {
           }
         </div>
         <div style="flex:1;min-width:0;">
-          <div style="font-weight:700;">${escapeHtml(profile.fullName)}</div>
+          <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+            <span style="font-weight:700;">${escapeHtml(profile.fullName)}</span>
+            <span class="cp-status-pill ${
+              profile.isVerified ? "cp-status-green" : "cp-status-amber"
+            }">${
+              profile.isVerified
+                ? "Verified Account (One-Time Verification Completed)"
+                : "Verification Pending"
+            }</span>
+          </div>
           <div class="cp-muted-sm">${escapeHtml(profile.customerCode)} &bull; ${escapeHtml(
     profile.email || profile.phoneNumber
   )}</div>
@@ -2785,7 +3506,9 @@ async function initCustomerPortal(): Promise<void> {
     return;
   }
   if (!isCustomerSession(session)) {
-    window.location.replace("./dashboard.html");
+    window.location.replace(
+      isStaffSession(session) ? "./staff.html" : "./dashboard.html"
+    );
     return;
   }
 

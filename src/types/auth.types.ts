@@ -73,7 +73,16 @@ export interface OwnerAccount {
   createdAt: string;
 }
 
-export type AccountRole = "owner_manager" | "owner" | "customer";
+export type AccountRole = "owner_manager" | "owner" | "staff" | "customer";
+
+export interface StaffPermissionsSession {
+  canManagePOS: boolean;
+  canManageOrders: boolean;
+  canManageInventory: boolean;
+  canVerifyPayments: boolean;
+  canApplyDiscounts: boolean;
+  canViewReports: boolean;
+}
 
 export interface OwnerSession {
   userId?: string;
@@ -84,6 +93,10 @@ export interface OwnerSession {
   companyName?: string;
   customerId?: string;
   customerCode?: string;
+  staffDbId?: string;
+  staffCode?: string;
+  positionTitle?: string;
+  staffPermissions?: StaffPermissionsSession;
   age?: number | null;
   address?: string;
   avatarUrl?: string;

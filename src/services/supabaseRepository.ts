@@ -564,37 +564,58 @@ async function syncSystemStateToSupabaseInner(
   const staffCodeToUuid = new Map<string, string>();
   let staffSyncFailed = false;
   if (state.staffMembers.length > 0) {
-    const staffPayloads = state.staffMembers.map((s) => ({
-      owner_id: ownerId,
-      auth_user_id: null,
-      staff_code: s.staffCode || s.id,
-      full_name: s.fullName,
-      age:
-        typeof s.age === "number" && Number.isFinite(s.age) && s.age >= 15 && s.age <= 100
-          ? Math.floor(s.age)
-          : null,
-      address: s.address || "",
-      registered_date:
-        s.registeredDate && /^\d{4}-\d{2}-\d{2}$/.test(s.registeredDate)
-          ? s.registeredDate
-          : todayIso,
-      email: s.email?.trim() ? s.email.trim().toLowerCase() : null,
-      contact_number: s.contactNumber || "",
-      position_title: s.positionTitle,
-      role_level: s.roleLevel,
-      availability_status: s.availabilityStatus,
-      account_status: s.accountStatus,
-      shift_schedule: s.shiftSchedule || "Mon–Sat 8:00 AM – 5:00 PM",
-      salary_rate: Math.max(0, Number(s.salaryRate) || 0),
-      salary_period: s.salaryPeriod || "Daily",
-      pay_basis: s.payBasis || "Daily Rate",
-      perm_pos: Boolean(s.permissions.canManagePOS),
-      perm_orders: Boolean(s.permissions.canManageOrders),
-      perm_inventory: Boolean(s.permissions.canManageInventory),
-      perm_payments: Boolean(s.permissions.canVerifyPayments),
-      perm_reports: Boolean(s.permissions.canViewReports),
-      last_login_at: parseDisplayDateToIso(s.lastLoginAt),
-    }));
+    // Preserve existing auth_user_id links so Owner sync never wipes Staff Portal accounts!
+    const existingStaffAuthByCode = new Map<string, string>();
+    const { data: existingAuthRows } = await supabase
+      .from("staff_members")
+      .select("staff_code, auth_user_id")
+      .eq("owner_id", ownerId);
+    for (const r of existingAuthRows || []) {
+      if (r.staff_code && r.auth_user_id) {
+        existingStaffAuthByCode.set(r.staff_code, r.auth_user_id);
+      }
+    }
+
+    const staffPayloads = state.staffMembers.map((s) => {
+      const preservedAuthId = isUuid(s.authUserId)
+        ? s.authUserId
+        : existingStaffAuthByCode.get(s.staffCode || s.id) || null;
+      if (preservedAuthId && !s.authUserId) {
+        s.authUserId = preservedAuthId;
+      }
+      return {
+        owner_id: ownerId,
+        auth_user_id: preservedAuthId,
+        staff_code: s.staffCode || s.id,
+        full_name: s.fullName,
+        age:
+          typeof s.age === "number" && Number.isFinite(s.age) && s.age >= 15 && s.age <= 100
+            ? Math.floor(s.age)
+            : null,
+        address: s.address || "",
+        registered_date:
+          s.registeredDate && /^\d{4}-\d{2}-\d{2}$/.test(s.registeredDate)
+            ? s.registeredDate
+            : todayIso,
+        email: s.email?.trim() ? s.email.trim().toLowerCase() : null,
+        contact_number: s.contactNumber || "",
+        position_title: s.positionTitle,
+        role_level: s.roleLevel,
+        availability_status: s.availabilityStatus,
+        account_status: s.accountStatus,
+        shift_schedule: s.shiftSchedule || "Mon–Sat 8:00 AM – 5:00 PM",
+        salary_rate: Math.max(0, Number(s.salaryRate) || 0),
+        salary_period: s.salaryPeriod || "Daily",
+        pay_basis: s.payBasis || "Daily Rate",
+        perm_pos: Boolean(s.permissions.canManagePOS),
+        perm_orders: Boolean(s.permissions.canManageOrders),
+        perm_inventory: Boolean(s.permissions.canManageInventory),
+        perm_payments: Boolean(s.permissions.canVerifyPayments),
+        perm_discounts: Boolean(s.permissions.canApplyDiscounts ?? true),
+        perm_reports: Boolean(s.permissions.canViewReports),
+        last_login_at: parseDisplayDateToIso(s.lastLoginAt),
+      };
+    });
 
     let { data: upsertedStaff, error: staffErr } = await supabase
       .from("staff_members")
@@ -603,7 +624,7 @@ async function syncSystemStateToSupabaseInner(
 
     if (
       staffErr &&
-      /age|address|registered_date|pay_basis|salary_rate|salary_period|column/i.test(
+      /age|address|registered_date|pay_basis|salary_rate|salary_period|perm_discounts|column/i.test(
         staffErr.message || ""
       )
     ) {
@@ -615,6 +636,7 @@ async function syncSystemStateToSupabaseInner(
           pay_basis: _pb,
           salary_rate: _sr,
           salary_period: _sp,
+          perm_discounts: _pd,
           ...rest
         }) => rest
       );
@@ -884,12 +906,30 @@ async function syncSystemStateToSupabaseInner(
       order_notes: o.orderNotes || "",
       unit_price: Math.max(1, Number(o.unitPrice) || 800),
       total_qty: Math.max(0, Number(o.totalQty) || 0),
+      order_source: o.orderSource === "online" ? "online" : "walk_in",
+      order_subtotal:
+        o.orderSubtotal !== undefined && Number(o.orderSubtotal) > 0
+          ? Number(o.orderSubtotal)
+          : Math.max(0, Number(o.totalAmount) || 0) +
+            Math.max(0, Number(o.discountAmount) || 0),
+      discount_percentage: Math.max(
+        0,
+        Math.min(100, Number(o.discountPercentage) || 0)
+      ),
       discount_amount: Math.max(0, Number(o.discountAmount) || 0),
+      discount_authorized_by_name: o.discountAuthorizedByName || "",
+      initial_payment: Math.max(0, Number(o.initialPayment) || 0),
       total_amount: Math.max(0, Number(o.totalAmount) || 0),
       amount_paid: Math.min(
         Math.max(0, Number(o.totalAmount) || 0),
         Math.max(0, Number(o.amountPaid) || 0)
       ),
+      fabric_base_color: o.fabricBaseColor || "",
+      font_color: o.fontColor || "",
+      jersey_number_color: o.jerseyNumberColor || "",
+      additional_color_design: o.additionalColorDesign || "",
+      suggested_design_changes: o.suggestedDesignChanges || "",
+      suggested_design_changes_note: o.suggestedDesignChangesNote || "",
       stage: o.stage,
       specs_verified: Boolean(o.specsVerified),
       fulfillment_edit_history: (o.fulfillmentEditHistory || []) as unknown as import("../types/database.types").Json,
@@ -912,10 +952,27 @@ async function syncSystemStateToSupabaseInner(
 
     if (
       ordersErr &&
-      /fulfillment_edit_history|team_name|column/i.test(ordersErr.message || "")
+      /fulfillment_edit_history|team_name|order_source|discount_percentage|fabric_base_color|column/i.test(
+        ordersErr.message || ""
+      )
     ) {
       const legacyOrders = orderPayloads.map(
-        ({ fulfillment_edit_history: _feh, team_name: _tn, ...rest }) => rest
+        ({
+          fulfillment_edit_history: _feh,
+          team_name: _tn,
+          order_source: _os,
+          order_subtotal: _osub,
+          discount_percentage: _dp,
+          discount_authorized_by_name: _dabn,
+          initial_payment: _ip,
+          fabric_base_color: _fbc,
+          font_color: _fc,
+          jersey_number_color: _jnc,
+          additional_color_design: _acd,
+          suggested_design_changes: _sdc,
+          suggested_design_changes_note: _sdcn,
+          ...rest
+        }) => rest
       );
       const retry = await supabase
         .from("custom_orders")
@@ -2370,6 +2427,8 @@ export async function recordWalkInStockSaleInSupabase(params: {
   referenceNumber?: string | null;
   paymentProofImageUrl?: string | null;
   sizeCode?: string | null;
+  discountPercentage?: number;
+  customerId?: string | null;
 }): Promise<
   ServiceResult<{
     entryId: string;
@@ -2389,6 +2448,8 @@ export async function recordWalkInStockSaleInSupabase(params: {
     p_reference_number: params.referenceNumber || null,
     p_payment_proof_image_url: params.paymentProofImageUrl || null,
     p_size_code: params.sizeCode || null,
+    p_discount_percentage: Math.max(0, Number(params.discountPercentage) || 0),
+    p_customer_id: params.customerId || null,
   });
   if (error || !data || typeof data !== "object") {
     logError("OwnerRPC", "Failed recording walk-in stock sale.", error);
@@ -3002,5 +3063,114 @@ export function subscribeToRealtimeStoreChanges(
       window.clearTimeout(realtimeTimer);
     }
     void supabase?.removeChannel(channel);
+  };
+}
+
+/**
+ * Retrieves the Owner-configured authorized discount percentages from Supabase.
+ */
+export async function getAuthorizedDiscountPercentagesFromSupabase(): Promise<
+  number[]
+> {
+  const fallback = [0, 5, 10, 15, 20];
+  if (!supabase) return fallback;
+  const { data, error } = await supabase.rpc(
+    "get_authorized_discount_percentages"
+  );
+  if (error || !data || typeof data !== "object" || Array.isArray(data)) {
+    return fallback;
+  }
+  const raw = (data as { percentages?: unknown }).percentages;
+  if (!Array.isArray(raw) || raw.length === 0) return fallback;
+  const clean = Array.from(
+    new Set(
+      raw
+        .map((v) => Math.round(Number(v)))
+        .filter((n) => Number.isFinite(n) && n >= 0 && n <= 100)
+    )
+  ).sort((a, b) => a - b);
+  if (!clean.includes(0)) clean.unshift(0);
+  return clean;
+}
+
+/**
+ * Owner-only: saves updated authorized discount percentages in Supabase.
+ */
+export async function updateAuthorizedDiscountPercentagesInSupabase(
+  percentages: number[]
+): Promise<{ success: boolean; percentages?: number[]; error?: string }> {
+  if (!supabase) {
+    return { success: false, error: "Supabase client is not configured." };
+  }
+  const { data, error } = await supabase.rpc(
+    "update_authorized_discount_percentages",
+    { p_percentages: percentages }
+  );
+  if (error || !data || typeof data !== "object") {
+    return {
+      success: false,
+      error: error?.message || "Unable to save authorized discount options.",
+    };
+  }
+  const res = data as Record<string, unknown>;
+  if (!res.success) {
+    return {
+      success: false,
+      error: String(res.error || "Unable to update authorized discounts."),
+    };
+  }
+  const next = Array.isArray(res.percentages)
+    ? res.percentages.map((n) => Math.round(Number(n)))
+    : percentages;
+  return { success: true, percentages: next };
+}
+
+/**
+ * Applies an Owner-authorized discount percentage atomically to a custom order.
+ */
+export async function applyAuthorizedOrderDiscountInSupabase(
+  orderDbId: string,
+  discountPercentage: number
+): Promise<
+  ServiceResult<{
+    discountPercentage: number;
+    discountAmount: number;
+    totalAmount: number;
+    remainingBalance: number;
+    paymentStatus: string;
+  }>
+> {
+  if (!supabase) {
+    return { success: false, error: "Supabase client is not configured." };
+  }
+  const { data, error } = await supabase.rpc(
+    "apply_authorized_order_discount",
+    {
+      p_order_id: orderDbId,
+      p_discount_percentage: Math.max(0, Number(discountPercentage) || 0),
+    }
+  );
+  if (error || !data || typeof data !== "object") {
+    return {
+      success: false,
+      error: error?.message || "Unable to apply authorized discount.",
+    };
+  }
+  const res = data as Record<string, unknown>;
+  if (!res.success) {
+    return {
+      success: false,
+      error: String(res.error || "Unable to apply authorized discount."),
+    };
+  }
+  return {
+    success: true,
+    data: {
+      discountPercentage: Number(res.discountPercentage) || 0,
+      discountAmount: Number(res.discountAmount) || 0,
+      totalAmount: Number(res.totalAmount) || 0,
+      remainingBalance: Number(res.remainingBalance) || 0,
+      paymentStatus: String(res.paymentStatus || "Unpaid"),
+    },
   };
 }

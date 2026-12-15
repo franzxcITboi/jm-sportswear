@@ -14,6 +14,10 @@ initLoginController({
       window.location.href = "./customer.html";
       return;
     }
+    if (session.role === "staff") {
+      window.location.href = "./staff.html";
+      return;
+    }
     window.location.href = "./dashboard.html";
   },
 });

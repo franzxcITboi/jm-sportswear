@@ -11,6 +11,7 @@ export default {
         main: resolve(process.cwd(), "index.html"),
         dashboard: resolve(process.cwd(), "dashboard.html"),
         customer: resolve(process.cwd(), "customer.html"),
+        staff: resolve(process.cwd(), "staff.html"),
         buyer: resolve(process.cwd(), "buyer.html"),
       },
       output: {

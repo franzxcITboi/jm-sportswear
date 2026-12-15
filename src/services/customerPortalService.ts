@@ -819,6 +819,41 @@ async function mapOrderRequestRowAsync(
       ? "Under Review"
       : row.status || "Submitted";
 
+  const unitPrice = Math.max(0, Number(row.unit_price) || 0);
+  const qty = Math.max(1, Math.floor(Number(row.quantity) || 1));
+  const rawSubtotal =
+    row.order_subtotal !== undefined && row.order_subtotal !== null
+      ? Number(row.order_subtotal)
+      : row.quoted_amount !== null
+      ? Number(row.quoted_amount)
+      : unitPrice * qty;
+  const orderSubtotal = Math.max(0, Number.isFinite(rawSubtotal) ? rawSubtotal : 0);
+  const discountPercentage = Math.max(
+    0,
+    Math.min(100, Number(row.discount_percentage) || 0)
+  );
+  const discountAmount =
+    row.discount_amount !== undefined && row.discount_amount !== null
+      ? Math.max(0, Number(row.discount_amount) || 0)
+      : Number(((orderSubtotal * discountPercentage) / 100).toFixed(2));
+  const totalAmountDue =
+    row.total_amount_due !== undefined && row.total_amount_due !== null
+      ? Math.max(0, Number(row.total_amount_due) || 0)
+      : Math.max(0, Number((orderSubtotal - discountAmount).toFixed(2)));
+  const initialPayment = Math.max(0, Number(row.initial_payment) || 0);
+  const amountPaid = Math.max(0, Number(row.amount_paid) || 0);
+  const remainingBalance =
+    row.remaining_balance !== undefined && row.remaining_balance !== null
+      ? Math.max(0, Number(row.remaining_balance) || 0)
+      : Math.max(0, Number((totalAmountDue - amountPaid).toFixed(2)));
+  const paymentStatus: CustomerOrderRequest["paymentStatus"] =
+    row.payment_status ||
+    (amountPaid <= 0
+      ? "Unpaid"
+      : remainingBalance <= 0 && totalAmountDue > 0
+      ? "Fully Paid"
+      : "Partially Paid");
+
   return {
     id: row.id,
     referenceCode: row.reference_code,
@@ -828,14 +863,31 @@ async function mapOrderRequestRowAsync(
     companyName: row.company_name || "",
     contactInfo: row.contact_info,
     productDescription: row.product_description,
+    productSku: row.product_sku || "",
+    unitPrice,
+    orderSubtotal,
+    discountPercentage,
+    discountAmount,
+    discountAuthorizedByName: row.discount_authorized_by_name || "",
+    initialPayment,
+    amountPaid,
+    totalAmountDue,
+    remainingBalance,
+    paymentStatus,
     requestedSpecs: row.requested_specs || "",
     colorOptions: Array.isArray(row.color_options) ? row.color_options : [],
     designSpecOptions: Array.isArray(row.design_spec_options)
       ? row.design_spec_options
       : [],
+    fabricBaseColor: row.fabric_base_color || "",
+    fontColor: row.font_color || "",
+    jerseyNumberColor: row.jersey_number_color || "",
+    additionalColorDesign: row.additional_color_design || "",
+    suggestedDesignChanges: row.suggested_design_changes || "",
+    suggestedDesignChangesNote: row.suggested_design_changes_note || "",
     dimensionsOrSizes: row.dimensions_or_sizes || "",
     sizeBreakdown,
-    quantity: Math.max(1, Math.floor(Number(row.quantity) || 1)),
+    quantity: qty,
     unitOfMeasurement: (row.unit_of_measurement || "pcs") as OrderUnitOfMeasurement,
     targetDeliveryDate: row.target_delivery_date || null,
     additionalInstructions: row.additional_instructions || "",
@@ -895,6 +947,16 @@ export async function submitCustomerOrderRequestAsync(
     p_attachment_name: input.attachmentName || null,
     p_attachment_mime_type: input.attachmentMimeType || null,
     p_attachment_size_bytes: input.attachmentSizeBytes ?? null,
+    p_product_sku: (input.productSku || "").trim(),
+    p_unit_price: Math.max(0, Number(input.unitPrice) || 0),
+    p_fabric_base_color: (input.fabricBaseColor || "").trim(),
+    p_font_color: (input.fontColor || "").trim(),
+    p_jersey_number_color: (input.jerseyNumberColor || "").trim(),
+    p_additional_color_design: (input.additionalColorDesign || "").trim(),
+    p_suggested_design_changes: (input.suggestedDesignChanges || "").trim(),
+    p_suggested_design_changes_note: (
+      input.suggestedDesignChangesNote || ""
+    ).trim(),
   });
 
   if (error) {
@@ -977,9 +1039,15 @@ export async function cancelCustomerOrderRequestAsync(
 
 function mapCustomOrderRowForCustomer(row: CustomOrderRow): CustomOrder {
   const totalAmount = Number(row.total_amount) || 0;
+  const discountAmount = Number(row.discount_amount) || 0;
+  const orderSubtotal =
+    row.order_subtotal !== undefined && Number(row.order_subtotal) > 0
+      ? Number(row.order_subtotal)
+      : totalAmount + discountAmount;
   const amountPaid = Number(row.amount_paid) || 0;
   return {
     id: row.order_code,
+    dbId: row.id,
     customerId: row.customer_id || undefined,
     clientName: row.client_name,
     teamName: row.team_name || undefined,
@@ -992,7 +1060,12 @@ function mapCustomOrderRowForCustomer(row: CustomOrderRow): CustomOrder {
     unitPrice: Number(row.unit_price) || 0,
     sizes: { XS: 0, S: 0, M: 0, L: 0, XL: 0, XXL: 0 },
     totalQty: Math.max(1, Number(row.total_qty) || 1),
-    discountAmount: Number(row.discount_amount) || 0,
+    orderSource: row.order_source || "walk_in",
+    orderSubtotal,
+    discountPercentage: Number(row.discount_percentage) || 0,
+    discountAmount,
+    discountAuthorizedByName: row.discount_authorized_by_name || undefined,
+    initialPayment: Number(row.initial_payment) || 0,
     totalAmount,
     amountPaid,
     remainingBalance:
@@ -1001,6 +1074,12 @@ function mapCustomOrderRowForCustomer(row: CustomOrderRow): CustomOrder {
         : computeRemainingBalance(totalAmount, amountPaid),
     paymentStatus:
       row.payment_status || computeOrderPaymentStatus(totalAmount, amountPaid),
+    fabricBaseColor: row.fabric_base_color || undefined,
+    fontColor: row.font_color || undefined,
+    jerseyNumberColor: row.jersey_number_color || undefined,
+    additionalColorDesign: row.additional_color_design || undefined,
+    suggestedDesignChanges: row.suggested_design_changes || undefined,
+    suggestedDesignChangesNote: row.suggested_design_changes_note || undefined,
     stage: row.stage,
     specsVerified: Boolean(row.specs_verified),
     createdAt: row.order_date || row.created_at,
@@ -1099,31 +1178,134 @@ export async function fetchCustomerPortalSnapshotAsync(
     isVerified: row.is_verified !== false,
   }));
 
-  // B. Payment Monitoring (strictly from customer's own public.custom_orders)
-  const payments: CustomerPaymentMonitorRow[] = rawOrders.map((ord) => {
+  // B. Payment Monitoring & Total Payments Breakdown (strictly from customer's own
+  // submitted custom order requests + linked/standalone production custom_orders)
+  const rawOrdersById = new Map<string, CustomOrderRow>();
+  for (const ord of rawOrders) {
+    rawOrdersById.set(ord.id, ord);
+  }
+  const coveredOrderIds = new Set<string>();
+  const payments: CustomerPaymentMonitorRow[] = [];
+
+  for (const req of requests) {
+    if (req.status === "Cancelled" && !req.linkedOrderId) continue;
+    const linkedOrd = req.linkedOrderId
+      ? rawOrdersById.get(req.linkedOrderId)
+      : undefined;
+    if (linkedOrd) {
+      coveredOrderIds.add(linkedOrd.id);
+    }
+
+    const firstSale = linkedOrd
+      ? rawSales.find(
+          (s) =>
+            s.order_id === linkedOrd.id ||
+            s.order_reference === linkedOrd.order_code
+        )
+      : undefined;
+
+    const rawDiscAmt = linkedOrd
+      ? Math.max(0, Number(linkedOrd.discount_amount) || 0)
+      : req.discountAmount;
+    const rawSubtotal = linkedOrd
+      ? Number(linkedOrd.order_subtotal) > 0
+        ? Number(linkedOrd.order_subtotal)
+        : Math.max(0, (Number(linkedOrd.total_amount) || 0) + rawDiscAmt)
+      : req.orderSubtotal;
+    const discPct = linkedOrd
+      ? Math.max(0, Number(linkedOrd.discount_percentage) || 0)
+      : req.discountPercentage;
+    const discAmt =
+      rawDiscAmt > 0
+        ? rawDiscAmt
+        : Number(((rawSubtotal * discPct) / 100).toFixed(2));
+    const totalDue = linkedOrd
+      ? Math.max(0, Number(linkedOrd.total_amount) || 0)
+      : Math.max(0, Number((rawSubtotal - discAmt).toFixed(2)));
+    const paidAmt = linkedOrd
+      ? Math.max(0, Number(linkedOrd.amount_paid) || 0)
+      : req.amountPaid;
+    const initPay = linkedOrd
+      ? Math.max(0, Number(linkedOrd.initial_payment) || 0)
+      : req.initialPayment;
+    const balance = computeRemainingBalance(totalDue, paidAmt);
+    const payStatus: CustomerPaymentMonitorRow["paymentStatus"] =
+      paidAmt <= 0
+        ? "Unpaid"
+        : balance <= 0 && totalDue > 0
+        ? "Fully Paid"
+        : "Partially Paid";
+
+    payments.push({
+      invoiceNumber:
+        firstSale?.or_number ||
+        (linkedOrd
+          ? `INV-${linkedOrd.order_code.replace(/^#/, "")}`
+          : `BILL-${req.referenceCode.replace(/^REQ-/, "")}`),
+      orderNumber: linkedOrd ? linkedOrd.order_code : req.referenceCode,
+      invoiceDate: linkedOrd
+        ? linkedOrd.order_date || linkedOrd.created_at
+        : req.createdAt,
+      productDescription: linkedOrd
+        ? linkedOrd.sublimation_type
+        : req.productDescription,
+      originalSubtotal: rawSubtotal,
+      discountPercentage: discPct,
+      discountAmount: discAmt,
+      discountAuthorizedByName: linkedOrd
+        ? linkedOrd.discount_authorized_by_name || req.discountAuthorizedByName
+        : req.discountAuthorizedByName,
+      initialPayment: paidAmt > 0 ? initPay : 0,
+      totalAmountDue: totalDue,
+      invoiceAmount: totalDue,
+      amountPaid: paidAmt,
+      outstandingBalance: balance,
+      paymentDueDate: req.targetDeliveryDate || "Upon Order Confirmation",
+      paymentStatus: payStatus,
+    });
+  }
+
+  for (const ord of rawOrders) {
+    if (coveredOrderIds.has(ord.id)) continue;
     const firstSale = rawSales.find(
       (s) => s.order_id === ord.id || s.order_reference === ord.order_code
     );
-    const matchingReq = requests.find((r) => r.linkedOrderId === ord.id);
-    const totalAmt = Number(ord.total_amount) || 0;
-    const paidAmt = Number(ord.amount_paid) || 0;
+    const discAmt = Math.max(0, Number(ord.discount_amount) || 0);
+    const subtotal =
+      Number(ord.order_subtotal) > 0
+        ? Number(ord.order_subtotal)
+        : Math.max(0, (Number(ord.total_amount) || 0) + discAmt);
+    const discPct = Math.max(0, Number(ord.discount_percentage) || 0);
+    const totalAmt = Math.max(0, Number(ord.total_amount) || 0);
+    const paidAmt = Math.max(0, Number(ord.amount_paid) || 0);
+    const initPay = paidAmt > 0 ? Math.max(0, Number(ord.initial_payment) || 0) : 0;
     const balance = computeRemainingBalance(totalAmt, paidAmt);
     const payStatus: CustomerPaymentMonitorRow["paymentStatus"] =
-      balance <= 0 ? "Paid" : paidAmt > 0 ? "Partially Paid" : "Unpaid";
+      paidAmt <= 0
+        ? "Unpaid"
+        : balance <= 0 && totalAmt > 0
+        ? "Fully Paid"
+        : "Partially Paid";
 
-    return {
+    payments.push({
       invoiceNumber:
         firstSale?.or_number || `INV-${ord.order_code.replace(/^#/, "")}`,
       orderNumber: ord.order_code,
       invoiceDate: ord.order_date || ord.created_at,
       productDescription: ord.sublimation_type,
+      originalSubtotal: subtotal,
+      discountPercentage: discPct,
+      discountAmount: discAmt,
+      discountAuthorizedByName: ord.discount_authorized_by_name || "",
+      initialPayment: initPay,
+      totalAmountDue: totalAmt,
       invoiceAmount: totalAmt,
       amountPaid: paidAmt,
       outstandingBalance: balance,
-      paymentDueDate: matchingReq?.targetDeliveryDate || "Upon Release",
+      paymentDueDate: "Upon Release",
       paymentStatus: payStatus,
-    };
-  });
+    });
+  }
 
   // C. Delivery Monitoring (strictly from real requests & production orders)
   const deliveries: CustomerDeliveryMonitorRow[] = [];
@@ -1191,11 +1373,29 @@ export async function fetchCustomerPortalSnapshotAsync(
         `Contact: ${r.contactInfo}`,
         `Product: ${r.productDescription}`,
         `Quantity: ${r.quantity} ${r.unitOfMeasurement}`,
-        r.colorOptions.length ? `Colors: ${r.colorOptions.join(" / ")}` : "",
+        r.fabricBaseColor ? `Fabric Base Color: ${r.fabricBaseColor}` : "",
+        r.fontColor ? `Font Color: ${r.fontColor}` : "",
+        r.jerseyNumberColor ? `Jersey Number Color: ${r.jerseyNumberColor}` : "",
+        r.additionalColorDesign
+          ? `Additional Color Design: ${r.additionalColorDesign}`
+          : "",
+        r.suggestedDesignChanges
+          ? `Suggested Design Changes: ${r.suggestedDesignChanges}${
+              r.suggestedDesignChangesNote
+                ? ` (${r.suggestedDesignChangesNote})`
+                : ""
+            }`
+          : "",
+        !r.fabricBaseColor && r.colorOptions.length
+          ? `Colors: ${r.colorOptions.join(" / ")}`
+          : "",
         r.designSpecOptions.length
           ? `Design Specs: ${r.designSpecOptions.join(", ")}`
           : "",
-        r.requestedSpecs ? `Notes: ${r.requestedSpecs}` : "",
+        r.requestedSpecs ? `Specifications: ${r.requestedSpecs}` : "",
+        r.additionalInstructions
+          ? `Additional Instructions: ${r.additionalInstructions}`
+          : "",
       ].filter(Boolean),
     });
 
@@ -1279,9 +1479,12 @@ export async function fetchCustomerPortalSnapshotAsync(
       summaryLines: [
         `Billed To: ${loadedProfile.fullName}`,
         `Order Reference: ${p.orderNumber}`,
-        `Invoice Total: ₱${p.invoiceAmount.toFixed(2)}`,
-        `Amount Paid: ₱${p.amountPaid.toFixed(2)}`,
-        `Outstanding Balance: ₱${p.outstandingBalance.toFixed(2)}`,
+        `Original Order Subtotal: ₱${p.originalSubtotal.toFixed(2)}`,
+        `Discount (${p.discountPercentage}%): -₱${p.discountAmount.toFixed(2)}`,
+        `Total Amount Due: ₱${p.totalAmountDue.toFixed(2)}`,
+        `Initial Payment / Downpayment: ₱${p.initialPayment.toFixed(2)}`,
+        `Total Amount Paid: ₱${p.amountPaid.toFixed(2)}`,
+        `Remaining Balance: ₱${p.outstandingBalance.toFixed(2)}`,
         `Payment Status: ${p.paymentStatus}`,
       ],
     });
@@ -1420,6 +1623,7 @@ export async function ownerUpdateOrderRequestInSupabaseAsync(
     dispatchDate?: string | null;
     expectedDeliveryDate?: string | null;
     actualDeliveryDate?: string | null;
+    discountPercentage?: number | null;
   }
 ): Promise<{
   success: boolean;
@@ -1440,6 +1644,10 @@ export async function ownerUpdateOrderRequestInSupabaseAsync(
       p_dispatch_date: updates.dispatchDate || null,
       p_expected_delivery_date: updates.expectedDeliveryDate || null,
       p_actual_delivery_date: updates.actualDeliveryDate || null,
+      p_discount_percentage:
+        updates.discountPercentage !== undefined
+          ? updates.discountPercentage
+          : null,
     }
   );
 

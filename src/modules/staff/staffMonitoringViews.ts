@@ -627,23 +627,16 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
                 payment.overtimeRecordId === overtimeSourceId ||
                 payment.idempotencyKey === `spay_ot_${overtimeSourceId}`
             );
-            const isLocked = Boolean(
-              overtimePayment ||
-                (linkedPayroll &&
-                  (linkedPayroll.isFinalized || linkedPayroll.status === "Paid"))
-            );
-            const canPayOvertime = Boolean(
-              ot.approvalStatus === "Approved" &&
-                !overtimePayment &&
+            const overtimeCoveredByPaidPayroll = Boolean(
+              ot.salaryRecordId &&
                 linkedPayroll &&
-                !linkedPayroll.isFinalized &&
-                linkedPayroll.status !== "Paid" &&
-                ot.overtimePay > 0 &&
-                ot.overtimePay <= linkedPayroll.remainingBalance &&
-                ot.overtimePay <=
-                  (linkedPayroll.overtimePay || 0) -
-                    (linkedPayroll.overtimePaid || 0)
+                (linkedPayroll.overtimePay || 0) >= ot.overtimePay &&
+                ((linkedPayroll.overtimePaid || 0) >=
+                  (linkedPayroll.overtimePay || 0) ||
+                  linkedPayroll.isFinalized ||
+                  linkedPayroll.status === "Paid")
             );
+            const isLocked = Boolean(overtimePayment || overtimeCoveredByPaidPayroll);
 
             return `<tr>
               <td>
@@ -699,10 +692,10 @@ export function renderStaffMonitoringPageHtml(input: StaffViewRenderInput): stri
                       : ""
                   }
                   ${
-                    ot.approvalStatus === "Approved" && !overtimePayment
+                    ot.approvalStatus === "Approved" && !isLocked
                       ? `<button type="button" class="btn btn-sm" style="background:#2563eb;border-color:#2563eb;color:#fff;" data-pay-ot-record-id="${escapeHtml(
                           ot.id
-                        )}" ${canPayOvertime ? "" : "disabled title=\"Calculate payroll or resolve the outstanding balance before paying.\""}>Pay Overtime</button>`
+                        )}" title="Pay this approved overtime. A separate payout record is created if the weekly payroll is already closed.">Pay Overtime</button>`
                       : ""
                   }
                   ${
@@ -1566,6 +1559,72 @@ export function renderAddEditStaffModalHtml(params: {
                   editStaff?.accountStatus === "Inactive" ? "selected" : ""
                 }>Inactive</option>
               </select>
+            </div>
+          </div>
+
+          <!-- Dedicated Staff Portal Login & Role Permissions (Owner Provisioned Only) -->
+          <div style="margin-top:0.75rem;padding:0.85rem;border:1px solid var(--border-color);border-radius:10px;background:var(--bg-subtle);">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;margin-bottom:0.55rem;flex-wrap:wrap;">
+              <strong style="font-size:0.84rem;">Staff Portal Account &amp; Permissions</strong>
+              <span class="status-pill ${
+                editStaff?.authUserId ? "status-available" : "status-pending"
+              }" style="font-size:0.68rem;">${
+                editStaff?.authUserId ? "Staff Login Linked" : "No Portal Login Yet"
+              }</span>
+            </div>
+            <div class="form-grid-2">
+              <div class="field" style="margin-bottom:0.5rem;">
+                <label for="stfModalEmail">Staff Login Email (Optional)</label>
+                <input type="email" id="stfModalEmail" value="${escapeHtml(
+                  editStaff?.email || ""
+                )}" placeholder="e.g., staff.name@gmail.com" autocomplete="off" />
+              </div>
+              <div class="field" style="margin-bottom:0.5rem;">
+                <label for="stfModalPassword">Staff Login Password</label>
+                <input type="password" id="stfModalPassword" placeholder="${
+                  editStaff?.authUserId
+                    ? "Leave blank to keep current password"
+                    : "Min 8 chars (required when setting email)"
+                }" autocomplete="new-password" />
+              </div>
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0.45rem;font-size:0.78rem;">
+              <label style="display:flex;align-items:center;gap:0.35rem;cursor:pointer;">
+                <input type="checkbox" id="stfPermOrders" ${
+                  editStaff ? (editStaff.permissions.canManageOrders ? "checked" : "") : "checked"
+                } />
+                <span>Orders (Online &amp; Walk-In)</span>
+              </label>
+              <label style="display:flex;align-items:center;gap:0.35rem;cursor:pointer;">
+                <input type="checkbox" id="stfPermPos" ${
+                  editStaff ? (editStaff.permissions.canManagePOS ? "checked" : "") : "checked"
+                } />
+                <span>POS Management</span>
+              </label>
+              <label style="display:flex;align-items:center;gap:0.35rem;cursor:pointer;">
+                <input type="checkbox" id="stfPermPayments" ${
+                  editStaff ? (editStaff.permissions.canVerifyPayments ? "checked" : "") : "checked"
+                } />
+                <span>Payment Recording</span>
+              </label>
+              <label style="display:flex;align-items:center;gap:0.35rem;cursor:pointer;">
+                <input type="checkbox" id="stfPermDiscounts" ${
+                  editStaff ? (editStaff.permissions.canApplyDiscounts !== false ? "checked" : "") : "checked"
+                } />
+                <span>Authorized Discounts</span>
+              </label>
+              <label style="display:flex;align-items:center;gap:0.35rem;cursor:pointer;">
+                <input type="checkbox" id="stfPermInventory" ${
+                  editStaff ? (editStaff.permissions.canManageInventory ? "checked" : "") : "checked"
+                } />
+                <span>Inventory Access</span>
+              </label>
+              <label style="display:flex;align-items:center;gap:0.35rem;cursor:pointer;">
+                <input type="checkbox" id="stfPermReports" ${
+                  editStaff?.permissions.canViewReports ? "checked" : ""
+                } />
+                <span>View Reports</span>
+              </label>
             </div>
           </div>
 

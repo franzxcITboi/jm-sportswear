@@ -29,6 +29,10 @@ import {
   getOwner2FASettings,
   saveOwner2FASettings,
 } from "./otpService";
+import {
+  registerCustomerViaEdgeOtp,
+  type SendEmailOtpResult,
+} from "./emailOtpService";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -52,9 +56,10 @@ interface LocalCustomerAccount {
 
 export interface AccountLoginModeResult {
   exists: boolean;
-  role?: "owner_manager" | "customer";
+  role?: "owner_manager" | "staff" | "customer";
   isVerified?: boolean;
   requiresOtp?: boolean;
+  accountStatus?: string;
 }
 
 function getRegisteredCustomerAccounts(): LocalCustomerAccount[] {
@@ -449,9 +454,15 @@ export function getRememberedEmail(): string {
 }
 
 export function saveOwnerSession(session: OwnerSession): void {
+  const resolvedRole =
+    session.role === "customer"
+      ? "customer"
+      : session.role === "staff"
+      ? "staff"
+      : "owner_manager";
   const normalized: OwnerSession = {
     ...session,
-    role: session.role === "customer" ? "customer" : "owner_manager",
+    role: resolvedRole,
   };
   const serialized = JSON.stringify(normalized);
   sessionStorage.setItem(SESSION_STORAGE_KEY, serialized);
@@ -478,9 +489,15 @@ export function getOwnerSession(): OwnerSession | null {
       clearOwnerSession();
       return null;
     }
+    const resolvedRole =
+      parsed.role === "customer"
+        ? "customer"
+        : parsed.role === "staff"
+        ? "staff"
+        : "owner_manager";
     return {
       ...parsed,
-      role: parsed.role === "customer" ? "customer" : "owner_manager",
+      role: resolvedRole,
     };
   } catch (err) {
     logWarn("AuthService", "Failed to read or clear the account session.", err);
@@ -498,17 +515,23 @@ export function isCustomerSession(session: OwnerSession | null): boolean {
   return Boolean(session && session.email && session.role === "customer");
 }
 
-/** Returns true if any authenticated account (Owner or Customer) is signed in. */
+/** Returns true if the active session belongs strictly to an active Staff account. */
+export function isStaffSession(session: OwnerSession | null): boolean {
+  return Boolean(session && session.email && session.role === "staff");
+}
+
+/** Returns true if any authenticated account (Owner, Staff, or Customer) is signed in. */
 export function isAnyAccountAuthenticated(session: OwnerSession | null): boolean {
   return Boolean(session && session.email);
 }
 
-/** Returns true if the active session belongs to the authorized Owner (never true for Customers). */
+/** Returns true if the active session belongs to the authorized Owner (never true for Customers or Staff). */
 export function isOwnerManager(session: OwnerSession | null): boolean {
   return Boolean(
     session &&
       session.email &&
       session.role !== "customer" &&
+      session.role !== "staff" &&
       (session.role === "owner_manager" || session.role === "owner" || !session.role)
   );
 }
@@ -602,7 +625,46 @@ async function resolveSupabaseUserSession(
     };
   }
 
-  // 2. Otherwise resolve as a Customer Portal account if metadata or customers table matches
+  // 2. Check staff_members next (dedicated Staff Portal role & permission source)
+  const isStaffMeta =
+    String(user.user_metadata?.role || "").toLowerCase() === "staff";
+  const { data: staffRow } = await supabase
+    .from("staff_members")
+    .select(
+      "id, staff_code, full_name, email, contact_number, position_title, account_status, perm_pos, perm_orders, perm_inventory, perm_payments, perm_discounts, perm_reports"
+    )
+    .eq("auth_user_id", user.id)
+    .maybeSingle();
+
+  if (staffRow || isStaffMeta) {
+    if (!staffRow || staffRow.account_status !== "Active") {
+      throw new Error(
+        "This Staff Account is currently inactive or unlinked. Please contact the store owner."
+      );
+    }
+    return {
+      userId: user.id,
+      email: (staffRow.email || email).trim().toLowerCase(),
+      mobileNumber: staffRow.contact_number || "",
+      ownerName: staffRow.full_name || "JM Maker Staff",
+      staffDbId: staffRow.id,
+      staffCode: staffRow.staff_code,
+      positionTitle: staffRow.position_title || "Store Staff",
+      staffPermissions: {
+        canManagePOS: Boolean(staffRow.perm_pos),
+        canManageOrders: Boolean(staffRow.perm_orders),
+        canManageInventory: Boolean(staffRow.perm_inventory),
+        canVerifyPayments: Boolean(staffRow.perm_payments),
+        canApplyDiscounts: Boolean(staffRow.perm_discounts ?? true),
+        canViewReports: Boolean(staffRow.perm_reports),
+      },
+      loggedInAt: formatLoginTimeNow(),
+      role: "staff",
+      authMode: "supabase",
+    };
+  }
+
+  // 3. Otherwise resolve as a Customer Portal account if metadata or customers table matches
   const isCustomerMeta =
     String(user.user_metadata?.role || "").toLowerCase() === "customer";
   const { data: existingCust } = await supabase
@@ -744,9 +806,15 @@ export async function checkAccountLoginModeAsync(
 
   return {
     exists: true,
-    role: rec.role === "owner_manager" ? "owner_manager" : "customer",
+    role:
+      rec.role === "owner_manager"
+        ? "owner_manager"
+        : rec.role === "staff"
+        ? "staff"
+        : "customer",
     isVerified: Boolean(rec.isVerified),
     requiresOtp: Boolean(rec.requiresOtp),
+    accountStatus: rec.accountStatus ? String(rec.accountStatus) : undefined,
   };
 }
 
@@ -791,11 +859,23 @@ export async function signInOwnerAsync(data: LoginFormValues): Promise<{
     };
   }
 
-  const session = await resolveSupabaseUserSession(
-    authData.user,
-    normalizedEmail
-  );
-  return { authenticated: true, session };
+  try {
+    const session = await resolveSupabaseUserSession(
+      authData.user,
+      normalizedEmail
+    );
+    return { authenticated: true, session };
+  } catch (err) {
+    await supabase.auth.signOut({ scope: "local" });
+    clearOwnerSession();
+    return {
+      authenticated: false,
+      error:
+        err instanceof Error
+          ? err.message
+          : "Unable to authorize this account.",
+    };
+  }
 }
 
 export async function registerCustomerAsync(
@@ -804,6 +884,8 @@ export async function registerCustomerAsync(
   success: boolean;
   session?: OwnerSession;
   requiresOneTimeOtp?: boolean;
+  otpAlreadySent?: boolean;
+  otpMeta?: SendEmailOtpResult;
   needsEmailConfirmation?: boolean;
   email?: string;
   message?: string;
@@ -832,7 +914,7 @@ export async function registerCustomerAsync(
     ? phoneCheck.normalized
     : data.mobileNumber.trim();
 
-  // Reject duplicate registrations cleanly before calling signUp
+  // Reject duplicate registrations cleanly before provisioning
   const preCheck = await checkAccountLoginModeAsync(normalizedEmail);
   if (preCheck.exists) {
     return {
@@ -840,62 +922,39 @@ export async function registerCustomerAsync(
       error:
         preCheck.role === "owner_manager"
           ? "This Gmail address is registered to an Owner account."
+          : preCheck.role === "staff"
+          ? "This Gmail address is registered to a Staff account."
           : "This Gmail address is already registered. Please sign in instead.",
     };
   }
 
-  const { data: authData, error } = await supabase.auth.signUp({
+  // Provision via Edge Function admin.createUser + Gmail SMTP 6-digit OTP ONLY
+  // so Supabase GoTrue NEVER sends a Magic Link / Confirmation Link email.
+  const edgeRes = await registerCustomerViaEdgeOtp({
     email: normalizedEmail,
     password: data.password,
-    options: {
-      emailRedirectTo: getAuthRedirectUrl("owner_register"),
-      data: {
-        full_name: fullName,
-        customer_name: fullName,
-        age: safeAge,
-        complete_address: completeAddress,
-        address: completeAddress,
-        mobile_number: mobileNumber,
-        phone_number: mobileNumber,
-        role: "customer",
-      },
-    },
+    fullName,
+    age: safeAge,
+    completeAddress,
+    mobileNumber,
   });
 
-  if (error || !authData.user) {
-    const rawMsg = error?.message || "";
-    const friendly = /already\s+registered/i.test(rawMsg)
-      ? "This Gmail address is already registered. Please sign in instead."
-      : rawMsg || "Unable to create customer account right now.";
+  if (!edgeRes.success) {
     return {
       success: false,
-      error: friendly,
+      otpMeta: edgeRes,
+      error: edgeRes.error || "Unable to create customer account right now.",
     };
-  }
-
-  if (
-    Array.isArray(authData.user.identities) &&
-    authData.user.identities.length === 0
-  ) {
-    return {
-      success: false,
-      error: "This Gmail address is already registered. Please sign in instead.",
-    };
-  }
-
-  // If Supabase auto-created a session, ensure profile row exists, then clear local session
-  // so the customer completes their ONE-TIME 6-digit Gmail verification before entering.
-  if (authData.session) {
-    await supabase.rpc("ensure_customer_profile");
-    await supabase.auth.signOut({ scope: "local" });
-    clearOwnerSession();
   }
 
   return {
     success: true,
     requiresOneTimeOtp: true,
+    otpAlreadySent: Boolean(edgeRes.otpAlreadySent ?? true),
+    otpMeta: edgeRes,
     email: normalizedEmail,
     message:
+      edgeRes.notice ||
       "Customer account created! Enter the one-time 6-digit verification code sent to your Gmail to activate your account.",
   };
 }
@@ -1050,7 +1109,14 @@ export async function hydrateOwnerSessionAsync(): Promise<OwnerSession | null> {
     return null;
   }
 
-  const session = await resolveSupabaseUserSession(data.session.user);
+  let session: OwnerSession;
+  try {
+    session = await resolveSupabaseUserSession(data.session.user);
+  } catch {
+    await supabase.auth.signOut({ scope: "local" });
+    clearOwnerSession();
+    return null;
+  }
   if (session.role === "customer") {
     const { data: verifyRow } = await supabase
       .from("customers")

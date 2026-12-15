@@ -22,6 +22,7 @@ import {
   toggleMultiValue,
 } from "../components/multiSelectPicker";
 import {
+  DEFAULT_AUTHORIZED_DISCOUNT_PERCENTAGES,
   DEFAULT_LOGO_PATH,
   normalizeCustomSizeCode,
   ORDER_PACKAGE_OPTIONS,
@@ -40,8 +41,11 @@ import {
 } from "../services/storageService";
 import { isUuid } from "../services/supabaseMappers";
 import {
+  applyAuthorizedOrderDiscountInSupabase,
+  getAuthorizedDiscountPercentagesFromSupabase,
   recordOrderPaymentInSupabase,
   recordWalkInStockSaleInSupabase,
+  updateAuthorizedDiscountPercentagesInSupabase,
 } from "../services/supabaseRepository";
 import {
   appendAuditLog,
@@ -102,6 +106,7 @@ interface OrderFormDraft {
   colorway: string;
   printingOption: string;
   orderNotes: string;
+  discountPercentage: number;
   discountAmount: number;
   sizes: SizeBreakdown;
   initialPayment: number;
@@ -122,6 +127,7 @@ function createBlankDraft(): OrderFormDraft {
     colorway: "",
     printingOption: "",
     orderNotes: "",
+    discountPercentage: 0,
     discountAmount: 0,
     sizes: { XS: 0, S: 0, M: 0, L: 0, XL: 0, XXL: 0 },
     initialPayment: 0,
@@ -143,6 +149,7 @@ function createDraftFromOrder(order: CustomOrder): OrderFormDraft {
     colorway: order.colorway,
     printingOption: order.printingOption,
     orderNotes: order.orderNotes || "",
+    discountPercentage: order.discountPercentage || 0,
     discountAmount: order.discountAmount || 0,
     sizes: { ...order.sizes },
     initialPayment: order.amountPaid,
@@ -414,7 +421,47 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
   let fgPayMethod: PaymentMethod = "Cash";
   let fgPayRef = "";
   let fgRemarks = "";
+  let fgDiscountPct = 0;
   let isSubmittingFgSale = false;
+  // Owner-configured authorized discount percentages
+  let authorizedDiscounts: number[] = [
+    ...DEFAULT_AUTHORIZED_DISCOUNT_PERCENTAGES,
+  ];
+  let discountConfigModalOpen = false;
+  let hasLoadedDiscounts = false;
+
+  async function syncAuthorizedDiscountsAsync(): Promise<void> {
+    if (!isSupabaseConfigured()) return;
+    authorizedDiscounts = await getAuthorizedDiscountPercentagesFromSupabase();
+    hasLoadedDiscounts = true;
+    render();
+  }
+
+  function computeDraftDiscountAmount(unitPrice: number): number {
+    const grossQty = Object.values(draft.sizes).reduce(
+      (s, n) => s + Math.max(0, Math.floor(Number(n) || 0)),
+      0
+    );
+    const grossSubtotal = roundCurrency(grossQty * unitPrice);
+    if (draft.discountPercentage > 0) {
+      return roundCurrency((grossSubtotal * draft.discountPercentage) / 100);
+    }
+    return 0;
+  }
+
+  function renderDiscountPctOptionsHtml(selectedPct: number): string {
+    const list = Array.from(
+      new Set([...authorizedDiscounts, selectedPct])
+    ).sort((a, b) => a - b);
+    return list
+      .map(
+        (pct) =>
+          `<option value="${pct}" ${selectedPct === pct ? "selected" : ""}>${
+            pct === 0 ? "0% (No Discount)" : `${pct}% Authorized`
+          }</option>`
+      )
+      .join("");
+  }
 
   function ensureAutoLinkForOrder(order: CustomOrder): string | null {
     if (order.stage === "Cancelled") return null;
@@ -453,6 +500,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
 
   function updateLiveCalculations(): void {
     const unitPrice = SUBLIMATION_PRICES[draft.sublimationType] || 800;
+    draft.discountAmount = computeDraftDiscountAmount(unitPrice);
     const computed = computeOrderTotals(
       draft.sizes,
       unitPrice,
@@ -462,6 +510,14 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
       "posAutoTotalInput"
     ) as HTMLInputElement | null;
     if (totalField) totalField.value = String(computed.totalAmount);
+
+    const discAmtLabel = document.getElementById("posDiscountAmtPreview");
+    if (discAmtLabel) {
+      discAmtLabel.textContent =
+        computed.discountAmount > 0
+          ? `Discount: -${formatPeso(computed.discountAmount, true)}`
+          : "No discount applied";
+    }
 
     const badgeEl = document.getElementById("posSizeTotalBadge");
     if (badgeEl) {
@@ -477,7 +533,9 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
         unitPrice
       )}${
         computed.discountAmount > 0
-          ? ` \u2212 Discount (${formatPeso(computed.discountAmount)})`
+          ? ` \u2212 Discount ${draft.discountPercentage}% (${formatPeso(
+              computed.discountAmount
+            )})`
           : ""
       } = ${formatPeso(computed.totalAmount, true)}`;
     }
@@ -585,6 +643,10 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
 
   function render(): void {
     if (!container) return;
+    if (!hasLoadedDiscounts && isSupabaseConfigured()) {
+      hasLoadedDiscounts = true;
+      void syncAuthorizedDiscountsAsync();
+    }
 
     const orders = ctx.state.orders || [];
     const activeOrder = getSelectedOrder(ctx.state);
@@ -594,6 +656,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
     }
 
     const currentUnitPrice = SUBLIMATION_PRICES[draft.sublimationType] || 800;
+    draft.discountAmount = computeDraftDiscountAmount(currentUnitPrice);
     const computed = computeOrderTotals(
       draft.sizes,
       currentUnitPrice,
@@ -803,6 +866,48 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
               }
             </div>
             ${
+              activeOrder.fabricBaseColor ||
+              activeOrder.fontColor ||
+              activeOrder.jerseyNumberColor ||
+              activeOrder.additionalColorDesign ||
+              activeOrder.suggestedDesignChanges
+                ? `<div class="spec-subdetail" style="padding:7px 9px;border-radius:6px;background:var(--bg-subtle);border:1px solid var(--border-color);display:flex;flex-direction:column;gap:3px;font-size:0.76rem;">
+                    ${
+                      activeOrder.fabricBaseColor ||
+                      activeOrder.fontColor ||
+                      activeOrder.jerseyNumberColor
+                        ? `<div><strong>Color Palette:</strong> Base: ${escapeHtml(
+                            activeOrder.fabricBaseColor || "—"
+                          )} &bull; Font: ${escapeHtml(
+                            activeOrder.fontColor || "—"
+                          )} &bull; Jersey #: ${escapeHtml(
+                            activeOrder.jerseyNumberColor || "—"
+                          )}${
+                            activeOrder.additionalColorDesign
+                              ? ` &bull; Extra: ${escapeHtml(
+                                  activeOrder.additionalColorDesign
+                                )}`
+                              : ""
+                          }</div>`
+                        : ""
+                    }
+                    ${
+                      activeOrder.suggestedDesignChanges
+                        ? `<div><strong>Suggested Design Changes:</strong> ${escapeHtml(
+                            activeOrder.suggestedDesignChanges
+                          )}${
+                            activeOrder.suggestedDesignChangesNote
+                              ? ` — ${escapeHtml(
+                                  activeOrder.suggestedDesignChangesNote
+                                )}`
+                              : ""
+                          }</div>`
+                        : ""
+                    }
+                  </div>`
+                : ""
+            }
+            ${
               activeOrder.designDetails || activeOrder.orderNotes
                 ? `<div class="spec-subdetail" style="padding:7px 9px;border-radius:6px;background:var(--bg-subtle);border:1px solid var(--border-color);display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
                     ${
@@ -849,7 +954,9 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
                   true
                 )}</strong>${
           (activeOrder.discountAmount || 0) > 0
-            ? ` &bull; Discount: ${formatPeso(activeOrder.discountAmount || 0)}`
+            ? ` &bull; Discount (${activeOrder.discountPercentage || 0}%): ${formatPeso(
+                activeOrder.discountAmount || 0
+              )}`
             : ""
         }</span>
               </div>
@@ -857,6 +964,20 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
                 Generate Receipt
               </button>
             </div>
+
+            ${
+              activeOrder.stage !== "Cancelled"
+                ? `<div style="display:flex;align-items:flex-end;gap:8px;padding:8px 10px;border-radius:8px;background:var(--bg-subtle);border:1px solid var(--border-color);margin-bottom:8px;">
+                    <div class="field" style="flex:1;margin-bottom:0;">
+                      <label for="posActiveDiscountSelect">Discount Percentage (Authorized Only)</label>
+                      <select id="posActiveDiscountSelect">${renderDiscountPctOptionsHtml(
+                        activeOrder.discountPercentage || 0
+                      )}</select>
+                    </div>
+                    <button type="button" id="posApplyActiveDiscountBtn" class="btn btn-light btn-sm">Apply Discount</button>
+                  </div>`
+                : ""
+            }
 
             <!-- Automatic Order Payment Link (Matches exact outstanding balance) -->
             <div class="auto-link-strip">
@@ -1010,9 +1131,11 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
     const clampedFgQty = activeFgItem
       ? Math.min(fgAvailableMaxQty, Math.max(1, fgQty))
       : 1;
-    const fgTotalAmt = activeFgItem
+    const fgGrossAmt = activeFgItem
       ? roundCurrency(clampedFgQty * (activeFgItem.unitPrice || 0))
       : 0;
+    const fgDiscAmt = roundCurrency((fgGrossAmt * fgDiscountPct) / 100);
+    const fgTotalAmt = Math.max(0, roundCurrency(fgGrossAmt - fgDiscAmt));
     const recentFgSales = (ctx.state.salesLogbook || [])
       .filter(
         (e) =>
@@ -1084,7 +1207,13 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
                       <input type="number" id="posFgQtyInput" min="1" max="${fgAvailableMaxQty}" step="1" value="${clampedFgQty}" required />
                     </div>
                   </div>
-                  <div class="form-grid-2">
+                  <div class="form-grid-3">
+                    <div class="field">
+                      <label for="posFgDiscountSelect">Discount Percentage</label>
+                      <select id="posFgDiscountSelect">${renderDiscountPctOptionsHtml(
+                        fgDiscountPct
+                      )}</select>
+                    </div>
                     <div class="field">
                       <label for="posFgMethodSelect">Payment Method</label>
                       <select id="posFgMethodSelect">
@@ -1112,7 +1241,11 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
                     <strong id="posFgTotalLabel">${clampedFgQty} pcs &times; ${formatPeso(
                   activeFgItem.unitPrice || 0,
                   true
-                )} = ${formatPeso(fgTotalAmt, true)}</strong>
+                )}${
+                  fgDiscAmt > 0
+                    ? ` &minus; ${fgDiscountPct}% (${formatPeso(fgDiscAmt, true)})`
+                    : ""
+                } = ${formatPeso(fgTotalAmt, true)}</strong>
                     <button type="submit" class="btn btn-red" ${isSubmittingFgSale ? "disabled" : ""}>${
                   isSubmittingFgSale ? "Saving..." : "Record Finished Goods Sale"
                 }</button>
@@ -1193,8 +1326,10 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
                 <button type="button" id="posNewOrderBtn" class="btn ${
                   formMode === "create" ? "btn-red" : "btn-light"
                 } btn-sm">+ New Order</button>
+                <button type="button" id="posConfigDiscountsBtn" class="btn btn-light btn-sm" title="Configure Owner-authorized discount percentages">Discount Options (%)</button>
               </div>`
             : `<div class="toolbar-group" style="justify-content:flex-end;">
+                <button type="button" id="posConfigDiscountsBtn" class="btn btn-light btn-sm">Discount Options (%)</button>
                 <button type="button" id="posGoInventoryRestockBtn" class="btn btn-red btn-sm">+ Restock Products</button>
               </div>`
         }
@@ -1365,10 +1500,15 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
 
             <div class="form-grid-3">
               <div class="field">
-                <label for="posDiscountInput">Discount (\u20B1)</label>
-                <input type="number" id="posDiscountInput" min="0" value="${
-                  draft.discountAmount
-                }" />
+                <label for="posDiscountPctSelect">Discount Percentage</label>
+                <select id="posDiscountPctSelect" class="input-valid">${renderDiscountPctOptionsHtml(
+                  draft.discountPercentage
+                )}</select>
+                <span id="posDiscountAmtPreview" style="font-size:0.72rem;color:var(--green-text);font-weight:600;">${
+                  computed.discountAmount > 0
+                    ? `Discount: -${formatPeso(computed.discountAmount, true)}`
+                    : "No discount applied"
+                }</span>
               </div>
               <div class="field">
                 <label for="posAutoTotalInput">Net Total (\u20B1)</label>
@@ -1441,6 +1581,44 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
       }
 
       ${receiptModalHtml}
+      ${
+        discountConfigModalOpen
+          ? `<div id="posDiscountConfigModal" class="jm-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="posDiscCfgTitle">
+              <div class="jm-modal-card">
+                <div class="jm-modal-head">
+                  <h3 id="posDiscCfgTitle">Owner Discount Percentage Configuration</h3>
+                  <button type="button" class="modal-close-btn" id="posCloseDiscCfgBtn" aria-label="Close">&times;</button>
+                </div>
+                <p style="font-size:0.82rem;color:var(--text-secondary);margin-bottom:0.85rem;">
+                  Configure the authorized discount percentages (%) available in Staff and Owner POS &amp; Order dropdowns. 0% is always included.
+                </p>
+                <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:0.9rem;">
+                  ${authorizedDiscounts
+                    .map(
+                      (pct) =>
+                        `<span class="status-pill status-available" style="display:inline-flex;align-items:center;gap:5px;">
+                          <strong>${pct}%</strong>
+                          ${
+                            pct > 0
+                              ? `<button type="button" data-remove-disc-pct="${pct}" style="border:none;background:transparent;color:var(--brand-red);cursor:pointer;font-weight:800;line-height:1;">&times;</button>`
+                              : ""
+                          }
+                        </span>`
+                    )
+                    .join("")}
+                </div>
+                <div class="ms-custom-row" style="margin-bottom:1rem;">
+                  <input type="number" id="posAddDiscPctInput" min="1" max="100" step="1" placeholder="Add % (e.g., 25)" />
+                  <button type="button" id="posAddDiscPctBtn" class="btn btn-light btn-sm">+ Add %</button>
+                </div>
+                <div class="jm-modal-actions">
+                  <button type="button" id="posCancelDiscCfgBtn" class="btn btn-light btn-sm">Cancel</button>
+                  <button type="button" id="posSaveDiscCfgBtn" class="btn btn-red btn-sm">Save Authorized Discounts</button>
+                </div>
+              </div>
+            </div>`
+          : ""
+      }
     `;
   }
 
@@ -1574,10 +1752,16 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
       target.classList.toggle("input-valid", parsed >= 1 && parsed <= maxQty);
       const totalLbl = document.getElementById("posFgTotalLabel");
       if (totalLbl && selectedItem) {
+        const gross = roundCurrency(fgQty * (selectedItem.unitPrice || 0));
+        const disc = roundCurrency((gross * fgDiscountPct) / 100);
+        const net = Math.max(0, roundCurrency(gross - disc));
         totalLbl.textContent = `${fgQty} pcs \u00D7 ${formatPeso(
           selectedItem.unitPrice || 0,
           true
-        )} = ${formatPeso(roundCurrency(fgQty * (selectedItem.unitPrice || 0)), true)}`;
+        )}${fgDiscountPct > 0 ? ` (-${fgDiscountPct}%)` : ""} = ${formatPeso(
+          net,
+          true
+        )}`;
       }
     } else if (target.hasAttribute("data-pos-size-qty")) {
       const key = target.getAttribute("data-pos-size-qty") || "";
@@ -1713,6 +1897,18 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
     if (target.id === "posSublimationSelect") {
       draft.sublimationType = target.value;
       updateLiveCalculations();
+      return;
+    }
+
+    if (target.id === "posDiscountPctSelect") {
+      draft.discountPercentage = Math.max(0, Number(target.value) || 0);
+      updateLiveCalculations();
+      return;
+    }
+
+    if (target.id === "posFgDiscountSelect") {
+      fgDiscountPct = Math.max(0, Number(target.value) || 0);
+      render();
       return;
     }
 
@@ -1908,6 +2104,130 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
       contactErrorMsg = "";
       touchedFields.clear();
       render();
+      return;
+    }
+
+    if (target.closest("#posConfigDiscountsBtn")) {
+      discountConfigModalOpen = true;
+      render();
+      return;
+    }
+
+    if (
+      target.closest("#posCloseDiscCfgBtn") ||
+      target.closest("#posCancelDiscCfgBtn") ||
+      target.id === "posDiscountConfigModal"
+    ) {
+      discountConfigModalOpen = false;
+      render();
+      return;
+    }
+
+    if (target.closest("#posAddDiscPctBtn")) {
+      const inp = document.getElementById(
+        "posAddDiscPctInput"
+      ) as HTMLInputElement | null;
+      const val = Math.round(Number(inp?.value || 0));
+      if (!Number.isFinite(val) || val < 1 || val > 100) {
+        ctx.showToast("Enter a whole discount percentage between 1 and 100.");
+        return;
+      }
+      if (!authorizedDiscounts.includes(val)) {
+        authorizedDiscounts = [...authorizedDiscounts, val].sort(
+          (a, b) => a - b
+        );
+      }
+      render();
+      return;
+    }
+
+    const rmDiscBtn = target.closest<HTMLElement>("[data-remove-disc-pct]");
+    if (rmDiscBtn) {
+      const pct = Number(rmDiscBtn.getAttribute("data-remove-disc-pct") || 0);
+      if (pct > 0) {
+        authorizedDiscounts = authorizedDiscounts.filter((d) => d !== pct);
+        if (!authorizedDiscounts.includes(0)) authorizedDiscounts.unshift(0);
+        render();
+      }
+      return;
+    }
+
+    if (target.closest("#posSaveDiscCfgBtn")) {
+      if (isSupabaseConfigured()) {
+        const res = await updateAuthorizedDiscountPercentagesInSupabase(
+          authorizedDiscounts
+        );
+        if (!res.success) {
+          ctx.showToast(
+            res.error || "Unable to save authorized discount options.",
+            "error"
+          );
+          return;
+        }
+        if (res.percentages) authorizedDiscounts = res.percentages;
+      }
+      discountConfigModalOpen = false;
+      render();
+      ctx.showToast(
+        `Saved Owner-authorized discounts: ${authorizedDiscounts
+          .map((d) => `${d}%`)
+          .join(", ")}.`,
+        "success"
+      );
+      return;
+    }
+
+    if (target.closest("#posApplyActiveDiscountBtn")) {
+      const active = getSelectedOrder(ctx.state);
+      if (!active) return;
+      const pctSel = document.getElementById(
+        "posActiveDiscountSelect"
+      ) as HTMLSelectElement | null;
+      const pct = Math.max(0, Number(pctSel?.value || 0));
+      const grossSub =
+        active.orderSubtotal && active.orderSubtotal > 0
+          ? active.orderSubtotal
+          : roundCurrency(active.totalAmount + (active.discountAmount || 0));
+      const nextDiscAmt = roundCurrency((grossSub * pct) / 100);
+      const nextTotal = Math.max(0, roundCurrency(grossSub - nextDiscAmt));
+      if (nextTotal < active.amountPaid) {
+        ctx.showToast(
+          `Discounted total (${formatPeso(
+            nextTotal,
+            true
+          )}) cannot be lower than already paid amount (${formatPeso(
+            active.amountPaid,
+            true
+          )}).`,
+          "error"
+        );
+        return;
+      }
+      if (isSupabaseConfigured() && isUuid(active.dbId)) {
+        const res = await applyAuthorizedOrderDiscountInSupabase(
+          active.dbId!,
+          pct
+        );
+        if (!res.success) {
+          ctx.showToast(
+            res.error || "Unable to apply authorized discount.",
+            "error"
+          );
+          return;
+        }
+      }
+      active.orderSubtotal = grossSub;
+      active.discountPercentage = pct;
+      active.discountAmount = nextDiscAmt;
+      active.discountAuthorizedByName =
+        getOwnerSession()?.ownerName || "Store Owner";
+      active.totalAmount = nextTotal;
+      syncOrderFinancialState(active);
+      ctx.refreshAll();
+      ctx.showToast(
+        `Applied ${pct}% authorized discount to Order #${active.id}.`,
+        "success"
+      );
       return;
     }
 
@@ -2120,7 +2440,9 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
         return;
       }
 
-      const totalSale = roundCurrency(qtySold * (item.unitPrice || 0));
+      const grossFgSale = roundCurrency(qtySold * (item.unitPrice || 0));
+      const fgSaleDiscAmt = roundCurrency((grossFgSale * fgDiscountPct) / 100);
+      const totalSale = Math.max(0, roundCurrency(grossFgSale - fgSaleDiscAmt));
       isSubmittingFgSale = true;
       render();
       try {
@@ -2128,7 +2450,9 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
           title: "Record Finished Goods Sale",
           message: `Record ${qtySold} pc(s) of "${item.itemName}"${
             selectedSize ? ` (Size ${selectedSize})` : ""
-          } to ${buyer} for ${formatPeso(totalSale, true)} via ${method}?`,
+          } to ${buyer} for ${formatPeso(totalSale, true)}${
+            fgDiscountPct > 0 ? ` (${fgDiscountPct}% discount)` : ""
+          } via ${method}?`,
           confirmLabel: "Confirm Sale",
         });
         if (!confirmed) return;
@@ -2143,6 +2467,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
             paymentMethod: method,
             referenceNumber: refNum || null,
             sizeCode: selectedSize || null,
+            discountPercentage: fgDiscountPct,
           });
           if (!rpcRes.success) {
             ctx.showToast(rpcRes.error || "Unable to save Finished Goods sale.");
@@ -2160,6 +2485,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
           referenceNumber: refNum,
           remarks: remarksVal,
           sizeCode: selectedSize || undefined,
+          discountPercentage: fgDiscountPct,
           logNo: rpcLogNo,
           orNumber: rpcOrNumber,
         });
@@ -2172,6 +2498,7 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
         fgClientName = "";
         fgPayRef = "";
         fgRemarks = "";
+        fgDiscountPct = 0;
         ctx.refreshAll();
         ctx.showToast(
           `Finished Goods sale recorded (${qtySold} pcs • ${formatPeso(
@@ -2436,7 +2763,13 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
         existing.unitPrice = unitPrice;
         existing.sizes = { ...draft.sizes };
         existing.totalQty = computed.totalQty;
+        existing.orderSubtotal = roundCurrency(computed.totalQty * unitPrice);
+        existing.discountPercentage = draft.discountPercentage;
         existing.discountAmount = computed.discountAmount;
+        if (draft.discountPercentage > 0) {
+          existing.discountAuthorizedByName =
+            getOwnerSession()?.ownerName || "Store Owner";
+        }
         existing.totalAmount = computed.totalAmount;
         const prevTemplateUrl = existing.jerseyTemplateImage;
         existing.jerseyTemplateImage = draft.jerseyTemplateImage;
@@ -2536,7 +2869,15 @@ export function initPosSpecsModule(ctx: ModuleContext): { render: () => void } {
         unitPrice,
         sizes: { ...draft.sizes },
         totalQty: computed.totalQty,
+        orderSource: "walk_in",
+        orderSubtotal: roundCurrency(computed.totalQty * unitPrice),
+        discountPercentage: draft.discountPercentage,
         discountAmount: computed.discountAmount,
+        discountAuthorizedByName:
+          draft.discountPercentage > 0
+            ? getOwnerSession()?.ownerName || "Store Owner"
+            : undefined,
+        initialPayment: initPay,
         totalAmount: computed.totalAmount,
         amountPaid: initPay,
         stage: "Order Received",

@@ -903,6 +903,7 @@ export function recordFinishedGoodsSale(
     paymentDate?: string;
     remarks?: string;
     sizeCode?: string;
+    discountPercentage?: number;
     logNo?: string;
     orNumber?: string;
   }
@@ -970,7 +971,13 @@ export function recordFinishedGoodsSale(
   const threshold = item.lowStockThreshold ?? DEFAULT_LOW_STOCK_THRESHOLD;
   const newStatus = computeStockStatus(newQty, threshold);
   const unitPrice = Math.max(0, roundCurrency(item.unitPrice || 0));
-  const totalAmount = roundCurrency(qty * unitPrice);
+  const grossAmount = roundCurrency(qty * unitPrice);
+  const discPct = Math.max(
+    0,
+    Math.min(100, Math.round(Number(input.discountPercentage || 0)))
+  );
+  const discountAmount = roundCurrency((grossAmount * discPct) / 100);
+  const totalAmount = Math.max(0, roundCurrency(grossAmount - discountAmount));
   const buyerName = (input.clientName || "").trim() || "Walk-In Customer";
 
   item.qty = newQty;

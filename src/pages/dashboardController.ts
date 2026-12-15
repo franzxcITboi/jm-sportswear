@@ -613,6 +613,12 @@ async function initDashboard(): Promise<void> {
     return;
   }
 
+  if (session?.role === "staff") {
+    allowIntentionalNavigation();
+    window.location.replace("./staff.html");
+    return;
+  }
+
   // Require an authenticated owner session (works directly with Email + Password
   // even when Supabase Magic Link is disabled)
   if (!isSessionAuthenticated(session) || !session) {

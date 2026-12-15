@@ -233,13 +233,31 @@ export interface CustomOrder {
   unitPrice: number;
   sizes: SizeBreakdown;
   totalQty: number;
+  /** Online customer request vs walk-in / POS custom order */
+  orderSource?: "online" | "walk_in";
+  /** Pre-discount gross order subtotal in PHP */
+  orderSubtotal?: number;
+  /** Authorized discount percentage (0-100) applied to orderSubtotal */
+  discountPercentage?: number;
   /** Discount applied in PHP before final totalAmount (Objective 1) */
   discountAmount?: number;
+  /** Actor UUID and display name who authorized the discount */
+  discountAuthorizedBy?: string;
+  discountAuthorizedByName?: string;
+  /** Recorded confirmed initial payment / downpayment in PHP */
+  initialPayment?: number;
   totalAmount: number;
   amountPaid: number;
   /** Centralized computed balance & payment status (mirrors Supabase custom_orders) */
   remainingBalance?: number;
   paymentStatus?: OrderPaymentStatus;
+  /** Structured 4-part Color Palette / Colorway & Suggested Design Changes */
+  fabricBaseColor?: string;
+  fontColor?: string;
+  jerseyNumberColor?: string;
+  additionalColorDesign?: string;
+  suggestedDesignChanges?: string;
+  suggestedDesignChangesNote?: string;
   stage: WorkflowStage;
   specsVerified: boolean;
   fulfillmentChecklist?: FulfillmentChecklist;
@@ -430,6 +448,7 @@ export interface StaffPermissions {
   canManageOrders: boolean;
   canManageInventory: boolean;
   canVerifyPayments: boolean;
+  canApplyDiscounts?: boolean;
   canViewReports: boolean;
 }
 
@@ -437,6 +456,8 @@ export interface StaffMember {
   id: string;
   /** Authoritative PostgreSQL UUID when synced with Supabase */
   dbId?: string;
+  /** Provisioned Supabase Auth user UUID for Staff Portal login */
+  authUserId?: string;
   staffCode: string;
   fullName: string;
   age?: number | null;

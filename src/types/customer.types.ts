@@ -93,9 +93,26 @@ export interface CustomerOrderRequest {
   companyName: string;
   contactInfo: string;
   productDescription: string;
+  productSku: string;
+  unitPrice: number;
+  orderSubtotal: number;
+  discountPercentage: number;
+  discountAmount: number;
+  discountAuthorizedByName: string;
+  initialPayment: number;
+  amountPaid: number;
+  totalAmountDue: number;
+  remainingBalance: number;
+  paymentStatus: "Unpaid" | "Partially Paid" | "Fully Paid";
   requestedSpecs: string;
   colorOptions: string[];
   designSpecOptions: string[];
+  fabricBaseColor: string;
+  fontColor: string;
+  jerseyNumberColor: string;
+  additionalColorDesign: string;
+  suggestedDesignChanges: string;
+  suggestedDesignChangesNote: string;
   dimensionsOrSizes: string;
   sizeBreakdown: Record<string, number>;
   quantity: number;
@@ -126,9 +143,17 @@ export interface CustomerOrderRequestInput {
   companyName: string;
   contactInfo: string;
   productDescription: string;
+  productSku?: string;
+  unitPrice?: number;
   requestedSpecs: string;
   colorOptions: string[];
   designSpecOptions: string[];
+  fabricBaseColor?: string;
+  fontColor?: string;
+  jerseyNumberColor?: string;
+  additionalColorDesign?: string;
+  suggestedDesignChanges?: string;
+  suggestedDesignChangesNote?: string;
   dimensionsOrSizes: string;
   sizeBreakdown: Record<string, number>;
   quantity: number;
@@ -178,11 +203,17 @@ export interface CustomerPaymentMonitorRow {
   orderNumber: string;
   invoiceDate: string;
   productDescription: string;
+  originalSubtotal: number;
+  discountPercentage: number;
+  discountAmount: number;
+  discountAuthorizedByName?: string;
+  initialPayment: number;
+  totalAmountDue: number;
   invoiceAmount: number;
   amountPaid: number;
   outstandingBalance: number;
   paymentDueDate: string;
-  paymentStatus: "Paid" | "Partially Paid" | "Unpaid";
+  paymentStatus: "Paid" | "Fully Paid" | "Partially Paid" | "Unpaid";
 }
 
 export interface CustomerDeliveryMonitorRow {

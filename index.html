@@ -182,9 +182,29 @@
         </div>
 
         <!-- ================================================================
-             TAB 2: OWNER LOGIN (2-Step Gmail OTP + Password — No Public Reg)
+             TAB 2: OWNER LOGIN (Owner 2-Step Auth + Dedicated Staff Access)
              ================================================================ -->
         <div id="ownerAuthSection" role="tabpanel" aria-labelledby="tabOwnerLogin" hidden>
+          <div class="staff-access-switcher" role="group" aria-label="Select Store Access Role">
+            <button
+              type="button"
+              id="subTabOwnerAccess"
+              class="staff-access-tab is-active"
+              aria-pressed="true"
+            >
+              Owner Access
+            </button>
+            <button
+              type="button"
+              id="subTabStaffAccess"
+              class="staff-access-tab"
+              aria-pressed="false"
+            >
+              Staff Account
+            </button>
+          </div>
+
+          <div id="ownerTwoStepWrap">
           <!-- STEP 1: OWNER EMAIL VERIFICATION GATEKEEPER (6-DIGIT GMAIL OTP) -->
           <form id="otpLoginForm" novalidate>
             <div class="input-group">
@@ -305,6 +325,65 @@
             <button type="submit" id="loginBtn" class="login-btn owner-login-btn">
               <span class="btn-spinner" aria-hidden="true"></span>
               <span class="btn-text">SIGN IN</span>
+            </button>
+          </form>
+          </div>
+
+          <!-- DEDICATED STAFF ACCOUNT SIGN-IN (Provisioned by Store Owner — No Public Registration) -->
+          <form id="staffLoginForm" class="auth-stack-form" novalidate hidden>
+            <div class="input-group">
+              <label for="staffEmailInput">Staff Account Email</label>
+              <div class="input-icon-wrapper">
+                <span class="input-lead-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path>
+                    <polyline points="22,6 12,13 2,6"></polyline>
+                  </svg>
+                </span>
+                <input
+                  type="email"
+                  id="staffEmailInput"
+                  placeholder="Enter staff account email"
+                  autocomplete="username"
+                />
+              </div>
+              <span class="error-msg" id="staffEmailError"></span>
+            </div>
+
+            <div class="input-group">
+              <div class="label-row">
+                <label for="staffPasswordInput">Password</label>
+                <a href="#" id="staffForgotPasswordLink" class="forgot-link">Forgot Password?</a>
+              </div>
+              <div class="password-wrapper has-lead-icon">
+                <span class="input-lead-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                    <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+                  </svg>
+                </span>
+                <input
+                  type="password"
+                  id="staffPasswordInput"
+                  placeholder="Enter staff password"
+                  autocomplete="current-password"
+                />
+                <button
+                  type="button"
+                  id="toggleStaffPasswordBtn"
+                  class="toggle-password-btn"
+                  aria-label="Show password"
+                >
+                  Show
+                </button>
+              </div>
+              <span class="caps-warning" id="staffCapsLockWarning" hidden>&#9888; Caps Lock is ON</span>
+              <span class="error-msg" id="staffPasswordError"></span>
+            </div>
+
+            <button type="submit" id="staffSignInBtn" class="login-btn owner-login-btn">
+              <span class="btn-spinner" aria-hidden="true"></span>
+              <span class="btn-text">Sign In to Staff Portal</span>
             </button>
           </form>
         </div>

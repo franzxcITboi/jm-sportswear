@@ -17,6 +17,7 @@
 import { DEFAULT_STAFF_DAILY_RATE } from "../../config/constants";
 import { isSupabaseConfigured } from "../../lib/supabaseClient";
 import { getOwnerSession } from "../../services/authService";
+import { provisionStaffAccountViaEdge } from "../../services/emailOtpService";
 import { isUuid } from "../../services/supabaseMappers";
 import {
   approveStaffOvertimeInSupabase,
@@ -249,7 +250,13 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
     const rec = (ctx.state.staffSalaryRecords || []).find(
       (r) => r.id === ot.salaryRecordId
     );
-    return Boolean(rec && (rec.isFinalized || rec.status === "Paid"));
+    return Boolean(
+      rec &&
+        (rec.overtimePay || 0) >= ot.overtimePay &&
+        ((rec.overtimePaid || 0) >= (rec.overtimePay || 0) ||
+          rec.isFinalized ||
+          rec.status === "Paid")
+    );
   }
 
   function getCoveringSalaryRecord(
@@ -262,6 +269,59 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
         (!record.periodStart || dateIso >= record.periodStart) &&
         (!record.periodEnd || dateIso <= record.periodEnd)
     );
+  }
+
+  function createOvertimePayoutRecord(
+    overtime: StaffOvertimeRecord
+  ): StaffSalaryRecord | undefined {
+    const staff = ctx.state.staffMembers.find(
+      (record) => record.id === overtime.staffMemberId
+    );
+    const amount = roundCurrency(overtime.overtimePay);
+    if (!staff || amount <= 0) return undefined;
+
+    const recordId = generateNextSalaryRecordId(ctx.state.staffSalaryRecords);
+    const record: StaffSalaryRecord = {
+      id: recordId,
+      staffMemberId: staff.id,
+      salaryRate: resolveEffectiveStaffRate(staff),
+      salaryPeriod: "Daily",
+      payBasis: staff.payBasis,
+      periodStart: overtime.overtimeDate,
+      periodEnd: overtime.overtimeDate,
+      attributionMonth: overtime.overtimeDate.slice(0, 7),
+      periodLabel: `Overtime payout • ${overtime.overtimeDate}`,
+      unitsWorked: overtime.overtimeHours,
+      presentDays: 0,
+      absentDays: 0,
+      regularSalary: 0,
+      overtimeHours: overtime.overtimeHours,
+      overtimePay: amount,
+      adjustments: 0,
+      allowPaidAbsence: false,
+      isFinalized: false,
+      editHistory: [
+        {
+          timestamp: formatLogbookDateNow(),
+          field: "created",
+          previousValue: "—",
+          updatedValue: formatPeso(amount, true),
+          note: `Standalone payout for approved overtime ${overtime.id}`,
+          editedBy: currentActorName(),
+        },
+      ],
+      totalEarned: amount,
+      amountPaid: 0,
+      dailyPaid: 0,
+      overtimePaid: 0,
+      remainingBalance: amount,
+      status: "Unpaid",
+      notes: `Standalone payout for approved overtime ${overtime.id}`,
+      updatedAt: formatLogbookDateNow(),
+    };
+    overtime.salaryRecordId = recordId;
+    ctx.state.staffSalaryRecords.unshift(record);
+    return record;
   }
 
   function hasAttendancePayment(attendance: StaffAttendanceRecord): boolean {
@@ -1718,16 +1778,35 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
           ctx.showToast("This overtime record has already been paid.");
           return;
         }
+        if (isOvertimeLockedByPaidPayroll(overtime)) {
+          ctx.showToast("This overtime was already paid as part of a finalized payroll.");
+          return;
+        }
         let payroll = overtime.salaryRecordId
           ? ctx.state.staffSalaryRecords.find(
               (record) => record.id === overtime.salaryRecordId
             )
           : getCoveringSalaryRecord(overtime.staffMemberId, overtime.overtimeDate);
+        const amount = roundCurrency(overtime.overtimePay);
+        const canPayFromPayroll = (record: StaffSalaryRecord | undefined) =>
+          Boolean(
+            record &&
+              amount > 0 &&
+              amount <= record.remainingBalance &&
+              amount <=
+                (record.overtimePay || 0) - (record.overtimePaid || 0) &&
+              !record.isFinalized &&
+              record.status !== "Paid"
+          );
+        if (!canPayFromPayroll(payroll)) {
+          payroll = createOvertimePayoutRecord(overtime);
+        } else if (payroll && !overtime.salaryRecordId) {
+          overtime.salaryRecordId = payroll.id;
+        }
         if (!payroll) {
-          ctx.showToast("Calculate weekly payroll before paying this overtime.");
+          ctx.showToast("Unable to prepare a payroll record for this overtime payment.");
           return;
         }
-        if (!overtime.salaryRecordId) overtime.salaryRecordId = payroll.id;
         if (
           isSupabaseConfigured() &&
           (!isUuid(overtime.dbId) || !isUuid(payroll.dbId))
@@ -1745,17 +1824,11 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
         payroll =
           ctx.state.staffSalaryRecords.find((record) => record.id === payroll!.id) ||
           payroll;
-        const amount = roundCurrency(overtime.overtimePay);
-        const categoryBalance = Math.max(
-          0,
-          roundCurrency(
-            (payroll.overtimePay || 0) - (payroll.overtimePaid || 0)
-          )
-        );
         if (
           amount <= 0 ||
           amount > payroll.remainingBalance ||
-          amount > categoryBalance ||
+          amount >
+            roundCurrency((payroll.overtimePay || 0) - (payroll.overtimePaid || 0)) ||
           payroll.isFinalized ||
           payroll.status === "Paid" ||
           isOvertimeLockedByPaidPayroll(overtime)
@@ -1856,6 +1929,64 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
       const accountStatus = ((
         document.getElementById("stfModalStatus") as HTMLSelectElement | null
       )?.value || "Active") as "Active" | "Inactive";
+      const staffEmailVal = (
+        (document.getElementById("stfModalEmail") as HTMLInputElement | null)
+          ?.value || ""
+      )
+        .trim()
+        .toLowerCase();
+      const staffPasswordVal =
+        (document.getElementById("stfModalPassword") as HTMLInputElement | null)
+          ?.value || "";
+      const permOrders = Boolean(
+        (document.getElementById("stfPermOrders") as HTMLInputElement | null)
+          ?.checked
+      );
+      const permPos = Boolean(
+        (document.getElementById("stfPermPos") as HTMLInputElement | null)
+          ?.checked
+      );
+      const permPayments = Boolean(
+        (document.getElementById("stfPermPayments") as HTMLInputElement | null)
+          ?.checked
+      );
+      const permDiscounts = Boolean(
+        (document.getElementById("stfPermDiscounts") as HTMLInputElement | null)
+          ?.checked
+      );
+      const permInventory = Boolean(
+        (document.getElementById("stfPermInventory") as HTMLInputElement | null)
+          ?.checked
+      );
+      const permReports = Boolean(
+        (document.getElementById("stfPermReports") as HTMLInputElement | null)
+          ?.checked
+      );
+
+      if (
+        staffEmailVal &&
+        !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(staffEmailVal)
+      ) {
+        ctx.showToast("Please enter a valid Staff Login Email address.");
+        return;
+      }
+      const existingEditingStaff = editingStaffId
+        ? ctx.state.staffMembers.find((s) => s.id === editingStaffId)
+        : undefined;
+      if (
+        staffEmailVal &&
+        !existingEditingStaff?.authUserId &&
+        staffPasswordVal.length < 8
+      ) {
+        ctx.showToast(
+          "Staff Login Password must be at least 8 characters when setting up a Staff Portal login."
+        );
+        return;
+      }
+      if (staffPasswordVal && staffPasswordVal.length < 8) {
+        ctx.showToast("New Staff Login Password must be at least 8 characters.");
+        return;
+      }
 
       if (!name || !position) {
         ctx.showToast("Please enter the staff member's full name and position.");
@@ -1910,6 +2041,15 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
 
         const mappedPeriod =
           payBasis === "Fixed Weekly" ? "Weekly" : "Daily";
+        const updatedPermissions = {
+          canManagePOS: permPos,
+          canManageOrders: permOrders,
+          canManageInventory: permInventory,
+          canVerifyPayments: permPayments,
+          canApplyDiscounts: permDiscounts,
+          canViewReports: permReports,
+        };
+        let savedStaffRef: StaffMember | undefined;
 
         if (editingStaffId) {
           const targetStaff = ctx.state.staffMembers.find(
@@ -1920,6 +2060,7 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
             targetStaff.age = ageNum;
             targetStaff.address = address;
             targetStaff.registeredDate = regDate;
+            targetStaff.email = staffEmailVal || undefined;
             targetStaff.positionTitle = position;
             targetStaff.contactNumber = phoneCheck.normalized;
             targetStaff.shiftSchedule = shift;
@@ -1927,7 +2068,9 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
             targetStaff.payBasis = payBasis;
             targetStaff.salaryPeriod = mappedPeriod;
             targetStaff.accountStatus = accountStatus;
+            targetStaff.permissions = updatedPermissions;
             selectedStaffId = targetStaff.id;
+            savedStaffRef = targetStaff;
             appendAuditLog(
               ctx.state,
               "Staff Monitoring",
@@ -1948,6 +2091,7 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
             age: ageNum,
             address,
             registeredDate: regDate,
+            email: staffEmailVal || undefined,
             contactNumber: phoneCheck.normalized,
             positionTitle: position,
             roleLevel: "staff",
@@ -1957,17 +2101,12 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
             salaryRate,
             salaryPeriod: mappedPeriod,
             payBasis,
-            permissions: {
-              canManagePOS: false,
-              canManageOrders: false,
-              canManageInventory: false,
-              canVerifyPayments: false,
-              canViewReports: false,
-            },
+            permissions: updatedPermissions,
             createdAt: regDate,
           };
           ctx.state.staffMembers.push(newStaff);
           selectedStaffId = newStaff.id;
+          savedStaffRef = newStaff;
           appendAuditLog(
             ctx.state,
             "Staff Monitoring",
@@ -1983,6 +2122,40 @@ export function initStaffMonitoringModule(ctx: ModuleContext): {
         staffModalOpen = false;
         editingStaffId = null;
         ctx.refreshAll();
+
+        // Provision or update dedicated Staff Portal login via hardened Edge Function
+        if (staffEmailVal && savedStaffRef && isSupabaseConfigured()) {
+          const ownerId = getOwnerSession()?.userId;
+          if (ownerId) {
+            await flushSupabaseStateSync(ownerId, ctx.state);
+          }
+          if (isUuid(savedStaffRef.dbId)) {
+            const provRes = await provisionStaffAccountViaEdge({
+              staffMemberId: savedStaffRef.dbId,
+              email: staffEmailVal,
+              password: staffPasswordVal || undefined,
+              fullName: name,
+              accountStatus,
+              permissions: updatedPermissions,
+            });
+            if (provRes.success) {
+              if (provRes.authUserId) {
+                savedStaffRef.authUserId = provRes.authUserId;
+              }
+              ctx.refreshAll();
+              ctx.showToast(
+                provRes.message ||
+                  `Staff Portal login saved for ${name} (${staffEmailVal}).`
+              );
+            } else {
+              ctx.showToast(
+                provRes.error ||
+                  "Staff profile saved, but Staff Portal login provisioning failed.",
+                "error"
+              );
+            }
+          }
+        }
       } finally {
         isSubmittingStaff = false;
       }

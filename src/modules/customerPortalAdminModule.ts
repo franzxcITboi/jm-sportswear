@@ -6,6 +6,7 @@
 // and convert requests into POS Custom Orders linked in PostgreSQL.
 // ============================================================================
 
+import { DEFAULT_AUTHORIZED_DISCOUNT_PERCENTAGES } from "../config/constants";
 import { isSupabaseConfigured } from "../lib/supabaseClient";
 import { getOwnerSession } from "../services/authService";
 import {
@@ -14,7 +15,10 @@ import {
   ownerUpdateOrderRequestInSupabaseAsync,
   subscribeToOwnerCustomerPortalRealtime,
 } from "../services/customerPortalService";
-import { flushSupabaseStateSync } from "../services/supabaseRepository";
+import {
+  flushSupabaseStateSync,
+  getAuthorizedDiscountPercentagesFromSupabase,
+} from "../services/supabaseRepository";
 import {
   appendAuditLog,
   findOrCreateCustomer,
@@ -48,6 +52,9 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
   let expandedRequestId: string | null = null;
   let requests: CustomerOrderRequest[] = [];
   let registeredCustomers: CustomerProfile[] = [];
+  let authorizedDiscounts: number[] = [
+    ...DEFAULT_AUTHORIZED_DISCOUNT_PERCENTAGES,
+  ];
   let isLoadingRemote = false;
   let hasLoadedOnce = false;
 
@@ -55,9 +62,13 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
     if (!isSupabaseConfigured() || isLoadingRemote) return;
     isLoadingRemote = true;
     try {
-      const data = await ownerFetchCustomerPortalAdminDataAsync();
+      const [data, discounts] = await Promise.all([
+        ownerFetchCustomerPortalAdminDataAsync(),
+        getAuthorizedDiscountPercentagesFromSupabase(),
+      ]);
       requests = data.requests;
       registeredCustomers = data.registeredCustomers;
+      authorizedDiscounts = discounts;
       hasLoadedOnce = true;
       renderMarkup();
     } finally {
@@ -304,10 +315,29 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
         <td>
           <strong>${escapeHtml(req.productDescription)}</strong>
           ${
-            req.colorOptions.length > 0
-              ? `<div style="font-size:0.75rem;color:var(--text-muted);">Colors: ${escapeHtml(
-                  req.colorOptions.join(" / ")
-                )}</div>`
+            req.fabricBaseColor || req.fontColor || req.jerseyNumberColor
+              ? `<div style="font-size:0.74rem;color:var(--text-muted);">Palette: Base <strong>${escapeHtml(
+                  req.fabricBaseColor || "—"
+                )}</strong> &bull; Font <strong>${escapeHtml(
+                  req.fontColor || "—"
+                )}</strong> &bull; No. <strong>${escapeHtml(
+                  req.jerseyNumberColor || "—"
+                )}</strong></div>`
+              : req.colorOptions.length > 0
+                ? `<div style="font-size:0.75rem;color:var(--text-muted);">Colors: ${escapeHtml(
+                    req.colorOptions.join(" / ")
+                  )}</div>`
+                : ""
+          }
+          ${
+            req.suggestedDesignChanges
+              ? `<div style="font-size:0.74rem;color:var(--brand-red);">Design Change: ${escapeHtml(
+                  req.suggestedDesignChanges
+                )}${
+                  req.suggestedDesignChangesNote
+                    ? ` (${escapeHtml(req.suggestedDesignChangesNote)})`
+                    : ""
+                }</div>`
               : ""
           }
           ${
@@ -319,11 +349,25 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
           }
         </td>
         <td><strong>${req.quantity}</strong> ${escapeHtml(req.unitOfMeasurement)}</td>
-        <td>${
-          req.quotedAmount !== null
-            ? `<strong>${formatPeso(req.quotedAmount)}</strong>`
-            : `<span style="color:var(--text-muted);">Pending</span>`
-        }</td>
+        <td>
+          ${
+            req.totalAmountDue > 0 || req.quotedAmount !== null
+              ? `<strong>${formatPeso(
+                  req.totalAmountDue > 0
+                    ? req.totalAmountDue
+                    : req.quotedAmount || 0
+                )}</strong>${
+                  req.discountPercentage > 0
+                    ? `<div style="font-size:0.72rem;color:var(--green-text);">${req.discountPercentage}% disc (-${formatPeso(
+                        req.discountAmount
+                      )})</div>`
+                    : ""
+                }<div style="font-size:0.72rem;color:var(--text-muted);">${escapeHtml(
+                  req.paymentStatus
+                )}</div>`
+              : `<span style="color:var(--text-muted);">Pending</span>`
+          }
+        </td>
         <td><span class="badge badge-neutral">${escapeHtml(req.status)}</span></td>
         <td>
           <div style="display:flex;gap:0.35rem;flex-wrap:wrap;">
@@ -369,10 +413,30 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
               </select>
             </div>
             <div class="field">
-              <label>Quoted Amount (&#8369;)</label>
+              <label>Order Subtotal / Quote (&#8369;)</label>
               <input type="number" min="0" step="0.01" data-edit-quote="${escapeHtml(
                 req.id
-              )}" value="${req.quotedAmount ?? ""}" placeholder="e.g., 8000" />
+              )}" value="${
+      req.orderSubtotal > 0
+        ? req.orderSubtotal
+        : req.quotedAmount ?? ""
+    }" placeholder="e.g., 8000" />
+            </div>
+            <div class="field">
+              <label>Discount Percentage</label>
+              <select data-edit-discount="${escapeHtml(req.id)}">
+                ${Array.from(
+                  new Set([...authorizedDiscounts, req.discountPercentage])
+                )
+                  .sort((a, b) => a - b)
+                  .map(
+                    (pct) =>
+                      `<option value="${pct}" ${
+                        req.discountPercentage === pct ? "selected" : ""
+                      }>${pct === 0 ? "0% (No Discount)" : `${pct}% Authorized`}</option>`
+                  )
+                  .join("")}
+              </select>
             </div>
             <div class="field">
               <label>Dispatch Date</label>
@@ -391,6 +455,27 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
               <input type="date" data-edit-actual="${escapeHtml(
                 req.id
               )}" value="${escapeHtml(req.actualDeliveryDate || "")}" />
+            </div>
+          </div>
+
+          <div style="margin-bottom:0.7rem;padding:0.65rem 0.85rem;border-radius:8px;background:var(--bg-card);border:1px solid var(--border-color);font-size:0.78rem;display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:0.45rem;">
+            <div><strong>Fabric Base:</strong> ${escapeHtml(req.fabricBaseColor || "—")}</div>
+            <div><strong>Font Color:</strong> ${escapeHtml(req.fontColor || "—")}</div>
+            <div><strong>Jersey Number:</strong> ${escapeHtml(req.jerseyNumberColor || "—")}</div>
+            <div><strong>Additional Design:</strong> ${escapeHtml(req.additionalColorDesign || "—")}</div>
+            <div style="grid-column:1 / -1;"><strong>Suggested Design Changes:</strong> ${escapeHtml(
+              req.suggestedDesignChanges || "None"
+            )}${
+              req.suggestedDesignChangesNote
+                ? ` — ${escapeHtml(req.suggestedDesignChangesNote)}`
+                : ""
+            }</div>
+            <div style="grid-column:1 / -1;">
+              <strong>Billing:</strong> Subtotal ${formatPeso(req.orderSubtotal)} &bull;
+              Discount ${req.discountPercentage}% (-${formatPeso(req.discountAmount)}) &bull;
+              Total Due <strong>${formatPeso(req.totalAmountDue)}</strong> &bull;
+              Paid <strong>${formatPeso(req.amountPaid)}</strong> &bull;
+              Balance <strong>${formatPeso(req.remainingBalance)}</strong> (${escapeHtml(req.paymentStatus)})
             </div>
           </div>
 
@@ -498,6 +583,9 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
           const quoteEl = container.querySelector<HTMLInputElement>(
             `[data-edit-quote="${id}"]`
           );
+          const discountEl = container.querySelector<HTMLSelectElement>(
+            `[data-edit-discount="${id}"]`
+          );
           const dispatchEl = container.querySelector<HTMLInputElement>(
             `[data-edit-dispatch="${id}"]`
           );
@@ -513,6 +601,7 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
 
           const rawQuote = quoteEl?.value.trim() || "";
           const parsedQuote = rawQuote !== "" ? Number(rawQuote) : null;
+          const parsedDiscount = discountEl ? Number(discountEl.value) : null;
 
           btn.disabled = true;
           btn.textContent = "Saving...";
@@ -523,6 +612,10 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
             quotedAmount:
               parsedQuote !== null && Number.isFinite(parsedQuote)
                 ? parsedQuote
+                : null,
+            discountPercentage:
+              parsedDiscount !== null && Number.isFinite(parsedDiscount)
+                ? parsedDiscount
                 : null,
             ownerNotes: notesEl?.value || "",
             dispatchDate: dispatchEl?.value || null,
@@ -575,11 +668,25 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
           const orderCode = `#${nextNum}`;
 
           const qty = Math.max(1, req.quantity);
-          const totalAmount =
-            req.quotedAmount && req.quotedAmount > 0
+          const subtotal =
+            req.orderSubtotal > 0
+              ? req.orderSubtotal
+              : req.quotedAmount && req.quotedAmount > 0
               ? req.quotedAmount
-              : qty * 800;
-          const unitPrice = Math.round((totalAmount / qty) * 100) / 100;
+              : qty * (req.unitPrice > 0 ? req.unitPrice : 800);
+          const discountPct = Math.max(0, req.discountPercentage || 0);
+          const discountAmt =
+            req.discountAmount > 0
+              ? req.discountAmount
+              : Math.round(((subtotal * discountPct) / 100) * 100) / 100;
+          const totalAmount = Math.max(
+            0,
+            Math.round((subtotal - discountAmt) * 100) / 100
+          );
+          const unitPrice =
+            req.unitPrice > 0
+              ? req.unitPrice
+              : Math.round((subtotal / qty) * 100) / 100;
 
           const sizes: CustomOrder["sizes"] = {
             XS: 0,
@@ -611,7 +718,19 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
             designDetails: [req.designSpecOptions.join(", "), req.requestedSpecs]
               .filter(Boolean)
               .join(" — "),
-            colorway: req.colorOptions.join(" / ") || "Custom Colorway",
+            colorway:
+              [
+                req.fabricBaseColor,
+                req.fontColor,
+                req.jerseyNumberColor,
+                req.additionalColorDesign !== "None (Solid Base)"
+                  ? req.additionalColorDesign
+                  : "",
+              ]
+                .filter(Boolean)
+                .join(" / ") ||
+              req.colorOptions.join(" / ") ||
+              "Custom Colorway",
             printingOption:
               req.designSpecOptions.join(", ") || "Custom Sublimation",
             orderNotes: [
@@ -626,11 +745,29 @@ export function initCustomerPortalAdminModule(ctx: ModuleContext): {
             unitPrice,
             sizes,
             totalQty: qty,
-            discountAmount: 0,
+            orderSource: "online",
+            orderSubtotal: subtotal,
+            discountPercentage: discountPct,
+            discountAmount: discountAmt,
+            discountAuthorizedByName: req.discountAuthorizedByName || undefined,
+            initialPayment: req.initialPayment || 0,
             totalAmount,
-            amountPaid: 0,
-            remainingBalance: computeRemainingBalance(totalAmount, 0),
-            paymentStatus: computeOrderPaymentStatus(totalAmount, 0),
+            amountPaid: req.amountPaid || 0,
+            remainingBalance: computeRemainingBalance(
+              totalAmount,
+              req.amountPaid || 0
+            ),
+            paymentStatus: computeOrderPaymentStatus(
+              totalAmount,
+              req.amountPaid || 0
+            ),
+            fabricBaseColor: req.fabricBaseColor || undefined,
+            fontColor: req.fontColor || undefined,
+            jerseyNumberColor: req.jerseyNumberColor || undefined,
+            additionalColorDesign: req.additionalColorDesign || undefined,
+            suggestedDesignChanges: req.suggestedDesignChanges || undefined,
+            suggestedDesignChangesNote:
+              req.suggestedDesignChangesNote || undefined,
             stage: "Order Received",
             specsVerified: true,
             createdAt: formatLogbookDateNow(),

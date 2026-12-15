@@ -74,9 +74,27 @@ export type CustomerOrderRequestRow = {
   company_name: string;
   contact_info: string;
   product_description: string;
+  product_sku?: string;
+  unit_price?: number;
+  order_subtotal?: number;
+  discount_percentage?: number;
+  discount_amount?: number;
+  discount_authorized_by?: string | null;
+  discount_authorized_by_name?: string;
+  initial_payment?: number;
+  amount_paid?: number;
+  total_amount_due?: number;
+  remaining_balance?: number;
+  payment_status?: "Unpaid" | "Partially Paid" | "Fully Paid";
   requested_specs: string;
   color_options: string[];
   design_spec_options: string[];
+  fabric_base_color?: string;
+  font_color?: string;
+  jersey_number_color?: string;
+  additional_color_design?: string;
+  suggested_design_changes?: string;
+  suggested_design_changes_note?: string;
   dimensions_or_sizes: string;
   size_breakdown: Json;
   quantity: number;
@@ -148,11 +166,23 @@ export type CustomOrderRow = {
   order_notes: string;
   unit_price: number;
   total_qty: number;
+  order_source?: "online" | "walk_in";
+  order_subtotal?: number;
+  discount_percentage?: number;
   discount_amount: number;
+  discount_authorized_by?: string | null;
+  discount_authorized_by_name?: string;
+  initial_payment?: number;
   total_amount: number;
   amount_paid: number;
   remaining_balance?: number;
   payment_status?: "Unpaid" | "Partially Paid" | "Fully Paid";
+  fabric_base_color?: string;
+  font_color?: string;
+  jersey_number_color?: string;
+  additional_color_design?: string;
+  suggested_design_changes?: string;
+  suggested_design_changes_note?: string;
   stage:
     | "Order Received"
     | "Production"
@@ -233,6 +263,7 @@ export type AppSecuritySettingsRow = {
   owner_id: string;
   max_concurrent_sessions: number;
   session_inactivity_minutes: number;
+  authorized_discount_percentages?: number[];
   updated_at: string;
 };
 
@@ -447,6 +478,7 @@ export type StaffMemberRow = {
   perm_orders: boolean;
   perm_inventory: boolean;
   perm_payments: boolean;
+  perm_discounts?: boolean;
   perm_reports: boolean;
   last_login_at: string | null;
   created_at: string;
@@ -841,6 +873,8 @@ export type Database = {
           p_reference_number?: string | null;
           p_payment_proof_image_url?: string | null;
           p_size_code?: string | null;
+          p_discount_percentage?: number;
+          p_customer_id?: string | null;
         };
         Returns: Json;
       };
@@ -1022,6 +1056,14 @@ export type Database = {
           p_attachment_name?: string | null;
           p_attachment_mime_type?: string | null;
           p_attachment_size_bytes?: number | null;
+          p_product_sku?: string;
+          p_unit_price?: number;
+          p_fabric_base_color?: string;
+          p_font_color?: string;
+          p_jersey_number_color?: string;
+          p_additional_color_design?: string;
+          p_suggested_design_changes?: string;
+          p_suggested_design_changes_note?: string;
         };
         Returns: Json;
       };
@@ -1047,6 +1089,7 @@ export type Database = {
           p_dispatch_date?: string | null;
           p_expected_delivery_date?: string | null;
           p_actual_delivery_date?: string | null;
+          p_discount_percentage?: number | null;
         };
         Returns: Json;
       };
@@ -1055,6 +1098,67 @@ export type Database = {
           p_request_id: string;
           p_order_code: string;
         };
+        Returns: Json;
+      };
+      get_authorized_discount_percentages: {
+        Args: Record<string, never>;
+        Returns: Json;
+      };
+      update_authorized_discount_percentages: {
+        Args: {
+          p_percentages: number[];
+        };
+        Returns: Json;
+      };
+      apply_authorized_order_discount: {
+        Args: {
+          p_order_id: string;
+          p_discount_percentage: number;
+        };
+        Returns: Json;
+      };
+      create_pos_or_walkin_custom_order: {
+        Args: {
+          p_client_name: string;
+          p_client_contact?: string;
+          p_team_name?: string;
+          p_customer_id?: string | null;
+          p_customer_email?: string;
+          p_customer_address?: string;
+          p_sublimation_type?: string;
+          p_unit_price?: number;
+          p_sizes?: Json;
+          p_colorway?: string;
+          p_printing_option?: string;
+          p_design_details?: string;
+          p_fabric_base_color?: string;
+          p_font_color?: string;
+          p_jersey_number_color?: string;
+          p_additional_color_design?: string;
+          p_suggested_design_changes?: string;
+          p_suggested_design_changes_note?: string;
+          p_order_notes?: string;
+          p_jersey_template_url?: string | null;
+          p_jersey_template_name?: string | null;
+          p_discount_percentage?: number;
+          p_initial_payment?: number;
+          p_payment_method?: string;
+          p_payment_reference?: string | null;
+          p_order_source?: string;
+          p_linked_request_id?: string | null;
+        };
+        Returns: Json;
+      };
+      update_custom_order_progress: {
+        Args: {
+          p_order_id: string;
+          p_stage: string;
+          p_notes?: string | null;
+        };
+        Returns: Json;
+      };
+      touch_staff_last_login: {
+        Args: Record<string, never>;
         Returns: Json;
       };
     };
