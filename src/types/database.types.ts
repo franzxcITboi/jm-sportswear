@@ -480,6 +480,8 @@ export type StaffMemberRow = {
   perm_payments: boolean;
   perm_discounts?: boolean;
   perm_reports: boolean;
+  is_verified?: boolean;
+  verified_at?: string | null;
   last_login_at: string | null;
   created_at: string;
   updated_at: string;

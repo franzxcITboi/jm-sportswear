@@ -425,6 +425,83 @@ export interface RegisterCustomerEdgePayload {
 export interface RegisterCustomerEdgeResult extends SendEmailOtpResult {
   otpAlreadySent?: boolean;
   userId?: string;
+  staffCode?: string;
+}
+
+/**
+ * Registers a Staff account via the hardened `auth-otp` Edge Function using
+ * `admin.createUser` (email_confirm: false) so Supabase GoTrue NEVER sends a
+ * Magic Link / Confirmation Link email — ONLY the one-time 6-digit Gmail SMTP
+ * verification code is sent (password-only login on all future sign-ins).
+ */
+export async function registerStaffViaEdgeOtp(
+  payload: RegisterCustomerEdgePayload
+): Promise<RegisterCustomerEdgeResult> {
+  const cleanEmail = payload.email.trim().toLowerCase();
+  if (!EMAIL_PATTERN.test(cleanEmail)) {
+    return {
+      success: false,
+      error: "Please enter a valid Gmail address.",
+    };
+  }
+
+  const { data } = await invokeAuthOtpFunction({
+    action: "register_staff",
+    email: cleanEmail,
+    password: payload.password,
+    fullName: payload.fullName.trim(),
+    age: payload.age,
+    completeAddress: payload.completeAddress.trim(),
+    mobileNumber: payload.mobileNumber.trim(),
+  });
+
+  if (!data.success) {
+    return {
+      success: false,
+      reason: String(data.reason || ""),
+      maxRequestsReached: Boolean(data.maxRequestsReached),
+      maxRequests: Number(data.maxRequests) || 5,
+      requestsRemaining:
+        typeof data.requestsRemaining === "number"
+          ? Number(data.requestsRemaining)
+          : undefined,
+      locked: Boolean(data.locked),
+      lockedRemainingSeconds: Number(data.lockedRemainingSeconds) || 0,
+      cooldownRemainingSeconds: Math.max(
+        0,
+        Number(data.cooldownRemainingSeconds ?? 0)
+      ),
+      error: String(
+        data.error || "Unable to create staff account right now."
+      ),
+    };
+  }
+
+  return {
+    success: true,
+    otpAlreadySent: Boolean(data.otpAlreadySent ?? true),
+    userId: data.userId ? String(data.userId) : undefined,
+    staffCode: data.staffCode ? String(data.staffCode) : undefined,
+    maskedEmail: String(data.maskedEmail || ""),
+    expiresAt: String(data.expiresAt || ""),
+    expiresInSeconds: Number(data.expiresInSeconds) || 180,
+    expiryMinutes: Number(data.expiryMinutes) || 3,
+    requestNumber: Number(data.requestNumber) || 1,
+    maxRequests: Number(data.maxRequests) || 5,
+    requestsRemaining:
+      typeof data.requestsRemaining === "number"
+        ? Number(data.requestsRemaining)
+        : 4,
+    cooldownRemainingSeconds: Math.max(
+      0,
+      Number(data.cooldownRemainingSeconds ?? 0)
+    ),
+    resendAvailableAt: (data.resendAvailableAt as string | null) || null,
+    notice: String(
+      data.notice ||
+        "Staff account created! Enter the one-time 6-digit verification code sent to your Gmail."
+    ),
+  };
 }
 
 /**

@@ -18,6 +18,7 @@ import type {
   OwnerRegistrationValues,
   OwnerSession,
   PasswordResetValues,
+  StaffRegistrationValues,
   ValidationResult,
 } from "../types/auth.types";
 import type { PageId } from "../types/system.types";
@@ -31,6 +32,7 @@ import {
 } from "./otpService";
 import {
   registerCustomerViaEdgeOtp,
+  registerStaffViaEdgeOtp,
   type SendEmailOtpResult,
 } from "./emailOtpService";
 
@@ -631,7 +633,7 @@ async function resolveSupabaseUserSession(
   const { data: staffRow } = await supabase
     .from("staff_members")
     .select(
-      "id, staff_code, full_name, email, contact_number, position_title, account_status, perm_pos, perm_orders, perm_inventory, perm_payments, perm_discounts, perm_reports"
+      "id, staff_code, full_name, email, contact_number, position_title, account_status, is_verified, perm_pos, perm_orders, perm_inventory, perm_payments, perm_discounts, perm_reports"
     )
     .eq("auth_user_id", user.id)
     .maybeSingle();
@@ -640,6 +642,11 @@ async function resolveSupabaseUserSession(
     if (!staffRow || staffRow.account_status !== "Active") {
       throw new Error(
         "This Staff Account is currently inactive or unlinked. Please contact the store owner."
+      );
+    }
+    if (staffRow.is_verified === false) {
+      throw new Error(
+        "Please complete your one-time 6-digit Gmail verification code to activate your Staff Account."
       );
     }
     return {
@@ -959,6 +966,87 @@ export async function registerCustomerAsync(
   };
 }
 
+export function validateStaffRegistration(
+  data: StaffRegistrationValues
+): ValidationResult {
+  return validateCustomerRegistration(data);
+}
+
+export async function registerStaffAsync(
+  data: StaffRegistrationValues
+): Promise<{
+  success: boolean;
+  requiresOneTimeOtp?: boolean;
+  otpAlreadySent?: boolean;
+  otpMeta?: SendEmailOtpResult;
+  email?: string;
+  staffCode?: string;
+  message?: string;
+  error?: string;
+}> {
+  if (!isSupabaseConfigured() || !supabase) {
+    return {
+      success: false,
+      error:
+        "Supabase is not configured. Staff account creation requires a live Supabase connection.",
+    };
+  }
+
+  const normalizedEmail = data.email.trim().toLowerCase();
+  const fullName = data.fullName.trim();
+  const parsedAge = Number.parseInt(String(data.age ?? "").trim(), 10);
+  const safeAge = Number.isFinite(parsedAge)
+    ? Math.min(120, Math.max(13, parsedAge))
+    : 18;
+  const completeAddress = data.completeAddress.trim();
+  const phoneCheck = validatePhMobileNumber(data.mobileNumber || "", false);
+  const mobileNumber = phoneCheck.valid
+    ? phoneCheck.normalized
+    : data.mobileNumber.trim();
+
+  const preCheck = await checkAccountLoginModeAsync(normalizedEmail);
+  if (preCheck.exists) {
+    return {
+      success: false,
+      error:
+        preCheck.role === "owner_manager"
+          ? "This Gmail address is registered to an Owner account."
+          : preCheck.role === "customer"
+          ? "This Gmail address is registered to a Customer account."
+          : "This Gmail address is already registered to a Staff account. Please sign in instead.",
+    };
+  }
+
+  const edgeRes = await registerStaffViaEdgeOtp({
+    email: normalizedEmail,
+    password: data.password,
+    fullName,
+    age: safeAge,
+    completeAddress,
+    mobileNumber,
+  });
+
+  if (!edgeRes.success) {
+    return {
+      success: false,
+      otpMeta: edgeRes,
+      error: edgeRes.error || "Unable to create staff account right now.",
+    };
+  }
+
+  return {
+    success: true,
+    requiresOneTimeOtp: true,
+    otpAlreadySent: Boolean(edgeRes.otpAlreadySent ?? true),
+    otpMeta: edgeRes,
+    email: normalizedEmail,
+    staffCode: edgeRes.staffCode,
+    message:
+      edgeRes.notice ||
+      "Staff account created! Enter the one-time 6-digit verification code sent to your Gmail to activate your Staff Account.",
+  };
+}
+
 export async function registerOwnerAsync(
   data: OwnerRegistrationValues
 ): Promise<{
@@ -1124,6 +1212,21 @@ export async function hydrateOwnerSessionAsync(): Promise<OwnerSession | null> {
       .eq("auth_user_id", data.session.user.id)
       .maybeSingle();
     if (verifyRow && verifyRow.is_verified === false) {
+      await supabase.auth.signOut({ scope: "local" });
+      clearOwnerSession();
+      return null;
+    }
+  } else if (session.role === "staff") {
+    const { data: verifyStaff } = await supabase
+      .from("staff_members")
+      .select("is_verified, account_status")
+      .eq("auth_user_id", data.session.user.id)
+      .maybeSingle();
+    if (
+      verifyStaff &&
+      (verifyStaff.is_verified === false ||
+        verifyStaff.account_status !== "Active")
+    ) {
       await supabase.auth.signOut({ scope: "local" });
       clearOwnerSession();
       return null;

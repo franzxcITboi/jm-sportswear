@@ -329,63 +329,133 @@
           </form>
           </div>
 
-          <!-- DEDICATED STAFF ACCOUNT SIGN-IN (Provisioned by Store Owner — No Public Registration) -->
-          <form id="staffLoginForm" class="auth-stack-form" novalidate hidden>
-            <div class="input-group">
-              <label for="staffEmailInput">Staff Account Email</label>
-              <div class="input-icon-wrapper">
-                <span class="input-lead-icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path>
-                    <polyline points="22,6 12,13 2,6"></polyline>
-                  </svg>
-                </span>
-                <input
-                  type="email"
-                  id="staffEmailInput"
-                  placeholder="Enter staff account email"
-                  autocomplete="username"
-                />
+          <!-- DEDICATED STAFF ACCOUNT SIGN-IN + ONE-TIME VERIFICATION + CREATE STAFF ACCOUNT -->
+          <div id="staffAuthWrap" hidden>
+            <!-- Sub-view A: Staff Sign In (Direct Password once 1x verified) -->
+            <form id="staffLoginForm" class="auth-stack-form" novalidate>
+              <div class="input-group">
+                <label for="staffEmailInput">Staff Gmail Address</label>
+                <div class="input-icon-wrapper">
+                  <span class="input-lead-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path>
+                      <polyline points="22,6 12,13 2,6"></polyline>
+                    </svg>
+                  </span>
+                  <input
+                    type="email"
+                    id="staffEmailInput"
+                    placeholder="Enter staff Gmail address"
+                    autocomplete="username"
+                  />
+                </div>
+                <span class="error-msg" id="staffEmailError"></span>
               </div>
-              <span class="error-msg" id="staffEmailError"></span>
-            </div>
 
-            <div class="input-group">
-              <div class="label-row">
-                <label for="staffPasswordInput">Password</label>
-                <a href="#" id="staffForgotPasswordLink" class="forgot-link">Forgot Password?</a>
+              <div class="input-group">
+                <div class="label-row">
+                  <label for="staffPasswordInput">Password</label>
+                  <a href="#" id="staffForgotPasswordLink" class="forgot-link">Forgot Password?</a>
+                </div>
+                <div class="password-wrapper has-lead-icon">
+                  <span class="input-lead-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                      <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+                    </svg>
+                  </span>
+                  <input
+                    type="password"
+                    id="staffPasswordInput"
+                    placeholder="Enter staff password"
+                    autocomplete="current-password"
+                  />
+                  <button
+                    type="button"
+                    id="toggleStaffPasswordBtn"
+                    class="toggle-password-btn"
+                    aria-label="Show password"
+                  >
+                    Show
+                  </button>
+                </div>
+                <span class="caps-warning" id="staffCapsLockWarning" hidden>&#9888; Caps Lock is ON</span>
+                <span class="error-msg" id="staffPasswordError"></span>
               </div>
-              <div class="password-wrapper has-lead-icon">
-                <span class="input-lead-icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
-                    <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
-                  </svg>
-                </span>
-                <input
-                  type="password"
-                  id="staffPasswordInput"
-                  placeholder="Enter staff password"
-                  autocomplete="current-password"
-                />
-                <button
-                  type="button"
-                  id="toggleStaffPasswordBtn"
-                  class="toggle-password-btn"
-                  aria-label="Show password"
-                >
-                  Show
-                </button>
-              </div>
-              <span class="caps-warning" id="staffCapsLockWarning" hidden>&#9888; Caps Lock is ON</span>
-              <span class="error-msg" id="staffPasswordError"></span>
-            </div>
 
-            <button type="submit" id="staffSignInBtn" class="login-btn owner-login-btn">
-              <span class="btn-spinner" aria-hidden="true"></span>
-              <span class="btn-text">Sign In to Staff Portal</span>
-            </button>
-          </form>
+              <button type="submit" id="staffSignInBtn" class="login-btn owner-login-btn">
+                <span class="btn-spinner" aria-hidden="true"></span>
+                <span class="btn-text">Sign In to Staff Portal</span>
+              </button>
+
+              <div class="auth-divider"><span>or</span></div>
+
+              <button
+                type="button"
+                id="openCreateStaffBtn"
+                class="create-account-btn"
+              >
+                Create Staff Account
+              </button>
+            </form>
+
+            <!-- Sub-view B: One-Time Staff Account Verification (6-Digit Gmail OTP) -->
+            <form id="staffOtpVerifyForm" class="auth-stack-form" novalidate hidden>
+              <div class="form-section-badge">One-Time Staff Verification</div>
+
+              <div class="input-group">
+                <div class="label-row">
+                  <label for="staffOtpEmailInput">Staff Gmail Address</label>
+                  <a href="#" id="backToStaffSignInLink" class="forgot-link">Back to Login</a>
+                </div>
+                <div class="input-icon-wrapper">
+                  <span class="input-lead-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path>
+                      <polyline points="22,6 12,13 2,6"></polyline>
+                    </svg>
+                  </span>
+                  <input
+                    type="email"
+                    id="staffOtpEmailInput"
+                    placeholder="Enter staff Gmail address"
+                    autocomplete="email"
+                    readonly
+                  />
+                </div>
+                <span class="error-msg" id="staffOtpEmailError"></span>
+              </div>
+
+              <button type="button" id="sendStaffOtpBtn" class="secondary-action-btn">
+                <span class="btn-spinner btn-spinner-dark" aria-hidden="true"></span>
+                <span class="btn-text">Resend Verification Code</span>
+              </button>
+
+              <div id="staffOtpCooldownNote" class="handoff-cooldown-note" hidden></div>
+
+              <div class="otp-code-section">
+                <div class="label-row" style="margin-bottom: 0.45rem;">
+                  <label for="staffOtpDigit0">Six-Digit Verification Code</label>
+                  <span id="staffOtpExpiryBadge" class="otp-expiry-badge" hidden>Expires in 3m 00s</span>
+                </div>
+
+                <div id="staffOtpDigitsGrid" class="otp-digits-grid" role="group" aria-label="Staff one-time six-digit verification code">
+                  <input type="text" id="staffOtpDigit0" class="otp-digit-input" inputmode="numeric" pattern="[0-9]*" maxlength="1" autocomplete="one-time-code" aria-label="Digit 1" />
+                  <input type="text" id="staffOtpDigit1" class="otp-digit-input" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 2" />
+                  <input type="text" id="staffOtpDigit2" class="otp-digit-input" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 3" />
+                  <input type="text" id="staffOtpDigit3" class="otp-digit-input" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 4" />
+                  <input type="text" id="staffOtpDigit4" class="otp-digit-input" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 5" />
+                  <input type="text" id="staffOtpDigit5" class="otp-digit-input" inputmode="numeric" pattern="[0-9]*" maxlength="1" aria-label="Digit 6" />
+                </div>
+                <span class="error-msg" id="staffOtpCodeError"></span>
+              </div>
+
+              <button type="submit" id="verifyStaffOtpBtn" class="login-btn owner-login-btn" disabled>
+                <span class="btn-spinner" aria-hidden="true"></span>
+                <span class="btn-text">Verify Staff Account</span>
+              </button>
+            </form>
+          </div>
         </div>
       </div>
 
@@ -516,6 +586,132 @@
           <button type="submit" id="registerCustomerBtn" class="create-account-btn">
             <span class="btn-spinner" aria-hidden="true"></span>
             <span class="btn-text">Create Account</span>
+          </button>
+        </form>
+      </div>
+    </div>
+
+    <!-- ================================================================
+         CREATE STAFF ACCOUNT MODAL (With One-Time Gmail Verification)
+         ================================================================ -->
+    <div
+      id="createStaffModal"
+      class="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="createStaffTitle"
+      hidden
+    >
+      <div class="modal-card modal-card-wide">
+        <div class="modal-header">
+          <div>
+            <h3 id="createStaffTitle">Create Staff Account</h3>
+            <p class="modal-subtitle">Complete your details for one-time account verification.</p>
+          </div>
+          <button
+            type="button"
+            id="closeCreateStaffModalBtn"
+            class="modal-close-btn"
+            aria-label="Close Create Staff Account modal"
+          >
+            &times;
+          </button>
+        </div>
+
+        <form id="registerStaffForm" class="auth-stack-form" novalidate>
+          <div class="input-group">
+            <label for="regStaffName">Full Name</label>
+            <input
+              type="text"
+              id="regStaffName"
+              placeholder="Enter your full name"
+              autocomplete="name"
+            />
+            <span class="error-msg" id="regStaffNameError"></span>
+          </div>
+
+          <div class="two-col-row">
+            <div class="input-group">
+              <label for="regStaffAge">Age</label>
+              <input
+                type="number"
+                id="regStaffAge"
+                min="13"
+                max="120"
+                placeholder="Enter text"
+              />
+              <span class="error-msg" id="regStaffAgeError"></span>
+            </div>
+
+            <div class="input-group">
+              <label for="regStaffMobile">Phone Number</label>
+              <input
+                type="tel"
+                id="regStaffMobile"
+                maxlength="13"
+                placeholder="Enter text"
+                autocomplete="tel"
+              />
+              <span class="error-msg" id="regStaffMobileError"></span>
+            </div>
+          </div>
+
+          <div class="input-group">
+            <label for="regStaffAddress">Complete Address</label>
+            <input
+              type="text"
+              id="regStaffAddress"
+              placeholder="House No., Street, Barangay, City, Province"
+              autocomplete="street-address"
+            />
+            <span class="error-msg" id="regStaffAddressError"></span>
+          </div>
+
+          <div class="input-group">
+            <label for="regStaffEmail">Gmail Address</label>
+            <input
+              type="email"
+              id="regStaffEmail"
+              placeholder="Enter your Gmail address"
+              autocomplete="email"
+            />
+            <span class="error-msg" id="regStaffEmailError"></span>
+          </div>
+
+          <div class="input-group">
+            <label for="regStaffPassword">Password</label>
+            <div class="password-wrapper">
+              <input
+                type="password"
+                id="regStaffPassword"
+                placeholder="At least 8 characters"
+                autocomplete="new-password"
+              />
+              <button
+                type="button"
+                id="toggleRegStaffPasswordBtn"
+                class="toggle-password-btn"
+                aria-label="Show password"
+              >
+                Show
+              </button>
+            </div>
+            <div id="staffPasswordStrengthBox" class="strength-box" hidden>
+              <div class="strength-bars">
+                <span class="strength-bar"></span>
+                <span class="strength-bar"></span>
+                <span class="strength-bar"></span>
+              </div>
+              <span id="staffPasswordStrengthText" class="strength-label"></span>
+            </div>
+            <span class="error-msg" id="regStaffPasswordError"></span>
+          </div>
+
+          <div id="createStaffStatus" class="status-banner" hidden></div>
+
+          <button type="submit" id="registerStaffBtn" class="create-account-btn">
+            <span class="btn-spinner" aria-hidden="true"></span>
+            <span class="btn-text">Create Staff Account</span>
           </button>
         </form>
       </div>

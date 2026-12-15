@@ -589,7 +589,7 @@ async function syncSystemStateToSupabaseInner(
         staff_code: s.staffCode || s.id,
         full_name: s.fullName,
         age:
-          typeof s.age === "number" && Number.isFinite(s.age) && s.age >= 15 && s.age <= 100
+          typeof s.age === "number" && Number.isFinite(s.age) && s.age >= 13 && s.age <= 120
             ? Math.floor(s.age)
             : null,
         address: s.address || "",

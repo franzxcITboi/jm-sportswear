@@ -36,12 +36,14 @@ import {
   isOwnerManager,
   isStaffSession,
   registerCustomerAsync,
+  registerStaffAsync,
   saveOwnerSession,
   saveRememberedEmail,
   signInOwnerAsync,
   signOutOwnerAsync,
   validateCustomerRegistration,
   validateLoginForm,
+  validateStaffRegistration,
 } from "../services/authService";
 import {
   sendLoginEmailOtp,
@@ -64,6 +66,7 @@ import type {
   CustomerRegistrationValues,
   LoginFormValues,
   OwnerSession,
+  StaffRegistrationValues,
 } from "../types/auth.types";
 import { formatTimeNow } from "../utils/formatters";
 import { bindLivePhMobileValidation } from "../utils/phoneValidation";
@@ -339,6 +342,8 @@ export function initLoginController(
   );
   const ownerTwoStepWrap =
     document.querySelector<HTMLDivElement>("#ownerTwoStepWrap");
+  const staffAuthWrap =
+    document.querySelector<HTMLDivElement>("#staffAuthWrap");
   const staffLoginForm =
     document.querySelector<HTMLFormElement>("#staffLoginForm");
   const staffEmailInput =
@@ -360,6 +365,88 @@ export function initLoginController(
   );
   const staffSignInBtn =
     document.querySelector<HTMLButtonElement>("#staffSignInBtn");
+  const openCreateStaffBtn = document.querySelector<HTMLButtonElement>(
+    "#openCreateStaffBtn"
+  );
+
+  const staffOtpVerifyForm = document.querySelector<HTMLFormElement>(
+    "#staffOtpVerifyForm"
+  );
+  const staffOtpEmailInput = document.querySelector<HTMLInputElement>(
+    "#staffOtpEmailInput"
+  );
+  const staffOtpEmailError = document.querySelector<HTMLSpanElement>(
+    "#staffOtpEmailError"
+  );
+  const backToStaffSignInLink = document.querySelector<HTMLAnchorElement>(
+    "#backToStaffSignInLink"
+  );
+  const sendStaffOtpBtn =
+    document.querySelector<HTMLButtonElement>("#sendStaffOtpBtn");
+  const staffOtpCooldownNote = document.querySelector<HTMLDivElement>(
+    "#staffOtpCooldownNote"
+  );
+  const staffOtpDigitsGrid = document.querySelector<HTMLDivElement>(
+    "#staffOtpDigitsGrid"
+  );
+  const staffOtpExpiryBadge = document.querySelector<HTMLSpanElement>(
+    "#staffOtpExpiryBadge"
+  );
+  const staffOtpCodeError =
+    document.querySelector<HTMLSpanElement>("#staffOtpCodeError");
+  const verifyStaffOtpBtn =
+    document.querySelector<HTMLButtonElement>("#verifyStaffOtpBtn");
+
+  // ---------------- Create Staff Account Modal ----------------
+  const createStaffModal =
+    document.querySelector<HTMLDivElement>("#createStaffModal");
+  const createStaffModalCard =
+    createStaffModal?.querySelector<HTMLDivElement>(".modal-card") || null;
+  const closeCreateStaffModalBtn = document.querySelector<HTMLButtonElement>(
+    "#closeCreateStaffModalBtn"
+  );
+  const registerStaffForm =
+    document.querySelector<HTMLFormElement>("#registerStaffForm");
+  const regStaffNameInput =
+    document.querySelector<HTMLInputElement>("#regStaffName");
+  const regStaffAgeInput =
+    document.querySelector<HTMLInputElement>("#regStaffAge");
+  const regStaffMobileInput =
+    document.querySelector<HTMLInputElement>("#regStaffMobile");
+  const regStaffAddressInput =
+    document.querySelector<HTMLInputElement>("#regStaffAddress");
+  const regStaffEmailInput =
+    document.querySelector<HTMLInputElement>("#regStaffEmail");
+  const regStaffPasswordInput =
+    document.querySelector<HTMLInputElement>("#regStaffPassword");
+  const toggleRegStaffPasswordBtn = document.querySelector<HTMLButtonElement>(
+    "#toggleRegStaffPasswordBtn"
+  );
+  const staffPasswordStrengthBox = document.querySelector<HTMLDivElement>(
+    "#staffPasswordStrengthBox"
+  );
+  const staffPasswordStrengthText = document.querySelector<HTMLSpanElement>(
+    "#staffPasswordStrengthText"
+  );
+  const regStaffNameError =
+    document.querySelector<HTMLSpanElement>("#regStaffNameError");
+  const regStaffAgeError =
+    document.querySelector<HTMLSpanElement>("#regStaffAgeError");
+  const regStaffMobileError = document.querySelector<HTMLSpanElement>(
+    "#regStaffMobileError"
+  );
+  const regStaffAddressError = document.querySelector<HTMLSpanElement>(
+    "#regStaffAddressError"
+  );
+  const regStaffEmailError =
+    document.querySelector<HTMLSpanElement>("#regStaffEmailError");
+  const regStaffPasswordError = document.querySelector<HTMLSpanElement>(
+    "#regStaffPasswordError"
+  );
+  const createStaffStatus =
+    document.querySelector<HTMLDivElement>("#createStaffStatus");
+  const registerStaffBtn =
+    document.querySelector<HTMLButtonElement>("#registerStaffBtn");
 
   const otpLoginForm =
     document.querySelector<HTMLFormElement>("#otpLoginForm");
@@ -471,6 +558,10 @@ export function initLoginController(
   let pendingCustomerEmail = "";
   let pendingCustomerPassword = "";
 
+  let staffSubView: "signin" | "otp" = "signin";
+  let pendingStaffEmail = "";
+  let pendingStaffPassword = "";
+
   let ownerAuthStep: "otp" | "password" = "otp";
   let verifiedStep1Email: string | null = null;
   let loginOtpCooldownEmail = "";
@@ -478,11 +569,14 @@ export function initLoginController(
   let lockoutTimerId: number | null = null;
   let ownerOtpExpiryTimerId: number | null = null;
   let custOtpExpiryTimerId: number | null = null;
+  let staffOtpExpiryTimerId: number | null = null;
   let recOtpExpiryTimerId: number | null = null;
 
   bindLivePhMobileValidation(regCustMobileInput, regCustMobileError, true);
+  bindLivePhMobileValidation(regStaffMobileInput, regStaffMobileError, true);
   bindPasswordToggle(custPasswordInput, toggleCustPasswordBtn);
   bindPasswordToggle(regCustPasswordInput, toggleRegCustPasswordBtn);
+  bindPasswordToggle(regStaffPasswordInput, toggleRegStaffPasswordBtn);
   bindPasswordToggle(passwordInput, togglePasswordBtn);
   bindPasswordToggle(staffPasswordInput, toggleStaffPasswordBtn);
   bindPasswordToggle(recoveryNewPasswordInput, toggleRecoveryPasswordBtn);
@@ -494,6 +588,13 @@ export function initLoginController(
     if (custOtpCodeError) custOtpCodeError.textContent = "";
     if (verifyCustOtpBtn && !isAuthLockedOut) {
       verifyCustOtpBtn.disabled = code.length !== 6;
+    }
+  });
+
+  const staffOtpGrid = bindSixDigitOtpGrid(staffOtpDigitsGrid, (code) => {
+    if (staffOtpCodeError) staffOtpCodeError.textContent = "";
+    if (verifyStaffOtpBtn && !isAuthLockedOut) {
+      verifyStaffOtpBtn.disabled = code.length !== 6;
     }
   });
 
@@ -544,12 +645,24 @@ export function initLoginController(
       passwordError,
       staffEmailError,
       staffPasswordError,
+      staffOtpEmailError,
+      staffOtpCodeError,
+      regStaffNameError,
+      regStaffAgeError,
+      regStaffMobileError,
+      regStaffAddressError,
+      regStaffEmailError,
+      regStaffPasswordError,
     ].forEach((el) => {
       if (el) el.textContent = "";
     });
     if (createAccountStatus) {
       createAccountStatus.hidden = true;
       createAccountStatus.textContent = "";
+    }
+    if (createStaffStatus) {
+      createStaffStatus.hidden = true;
+      createStaffStatus.textContent = "";
     }
     hideStatusBanner();
   }
@@ -575,7 +688,7 @@ export function initLoginController(
     else btn.textContent = isLoading ? loadingLabel : defaultLabel;
   }
 
-  function stopExpiryBadge(kind: "owner" | "customer" | "recovery"): void {
+  function stopExpiryBadge(kind: "owner" | "customer" | "staff" | "recovery"): void {
     if (kind === "owner") {
       if (ownerOtpExpiryTimerId !== null) {
         window.clearInterval(ownerOtpExpiryTimerId);
@@ -594,6 +707,15 @@ export function initLoginController(
         custOtpExpiryBadge.hidden = true;
         custOtpExpiryBadge.classList.remove("is-expired");
       }
+    } else if (kind === "staff") {
+      if (staffOtpExpiryTimerId !== null) {
+        window.clearInterval(staffOtpExpiryTimerId);
+        staffOtpExpiryTimerId = null;
+      }
+      if (staffOtpExpiryBadge) {
+        staffOtpExpiryBadge.hidden = true;
+        staffOtpExpiryBadge.classList.remove("is-expired");
+      }
     } else {
       if (recOtpExpiryTimerId !== null) {
         window.clearInterval(recOtpExpiryTimerId);
@@ -610,7 +732,7 @@ export function initLoginController(
     badgeEl: HTMLSpanElement | null,
     expiresAtIso: string | undefined,
     fallbackSeconds: number,
-    kind: "owner" | "customer" | "recovery"
+    kind: "owner" | "customer" | "staff" | "recovery"
   ): void {
     stopExpiryBadge(kind);
     if (!badgeEl) return;
@@ -631,6 +753,9 @@ export function initLoginController(
         } else if (kind === "customer" && custOtpExpiryTimerId !== null) {
           window.clearInterval(custOtpExpiryTimerId);
           custOtpExpiryTimerId = null;
+        } else if (kind === "staff" && staffOtpExpiryTimerId !== null) {
+          window.clearInterval(staffOtpExpiryTimerId);
+          staffOtpExpiryTimerId = null;
         } else if (kind === "recovery" && recOtpExpiryTimerId !== null) {
           window.clearInterval(recOtpExpiryTimerId);
           recOtpExpiryTimerId = null;
@@ -645,6 +770,7 @@ export function initLoginController(
     const timer = window.setInterval(tick, 1000);
     if (kind === "owner") ownerOtpExpiryTimerId = timer;
     else if (kind === "customer") custOtpExpiryTimerId = timer;
+    else if (kind === "staff") staffOtpExpiryTimerId = timer;
     else recOtpExpiryTimerId = timer;
   }
 
@@ -731,6 +857,9 @@ export function initLoginController(
     if (verifyCustOtpBtn) {
       verifyCustOtpBtn.disabled = custOtpGrid.getCode().length !== 6;
     }
+    if (verifyStaffOtpBtn) {
+      verifyStaffOtpBtn.disabled = staffOtpGrid.getCode().length !== 6;
+    }
   }
 
   function startProgressiveLockoutCountdown(seconds: number): void {
@@ -742,6 +871,7 @@ export function initLoginController(
     if (loginBtn) loginBtn.disabled = true;
     if (verifyLoginOtpBtn) verifyLoginOtpBtn.disabled = true;
     if (verifyCustOtpBtn) verifyCustOtpBtn.disabled = true;
+    if (verifyStaffOtpBtn) verifyStaffOtpBtn.disabled = true;
 
     const renderTick = (): void => {
       const compact = formatDurationCompact(remaining);
@@ -773,6 +903,7 @@ export function initLoginController(
       checkLockout?: boolean;
       checkOwnerOtpCooldown?: boolean;
       checkCustomerOtpCooldown?: boolean;
+      checkStaffOtpCooldown?: boolean;
       checkRecoveryCooldown?: boolean;
     }
   ): Promise<void> {
@@ -782,7 +913,8 @@ export function initLoginController(
     if (
       options?.checkLockout ||
       options?.checkOwnerOtpCooldown ||
-      options?.checkCustomerOtpCooldown
+      options?.checkCustomerOtpCooldown ||
+      options?.checkStaffOtpCooldown
     ) {
       const status = await fetchAuthLimitStatus(clean, "login_otp");
       const activeLock = Math.max(
@@ -839,6 +971,28 @@ export function initLoginController(
           if (status.otpRequestCount > 0 && custOtpCooldownNote) {
             custOtpCooldownNote.textContent = `OTP requests used: ${status.otpRequestCount} of ${status.maxOtpRequests} (${status.otpRequestsRemaining} remaining before 10-minute cooldown • Next code valid for ${status.nextExpiryMinutes} minutes).`;
             custOtpCooldownNote.hidden = false;
+          }
+        }
+      }
+
+      if (options?.checkStaffOtpCooldown) {
+        if (status.cooldownRemainingSeconds > 0) {
+          startResendCooldown(
+            sendStaffOtpBtn,
+            status.cooldownRemainingSeconds,
+            "Resend Verification Code",
+            staffOtpCooldownNote,
+            `Maximum ${status.maxOtpRequests} OTP requests reached — 10-minute cooldown active. Next code available in`
+          );
+        } else {
+          clearResendCooldown(
+            sendStaffOtpBtn,
+            "Resend Verification Code",
+            staffOtpCooldownNote
+          );
+          if (status.otpRequestCount > 0 && staffOtpCooldownNote) {
+            staffOtpCooldownNote.textContent = `OTP requests used: ${status.otpRequestCount} of ${status.maxOtpRequests} (${status.otpRequestsRemaining} remaining before 10-minute cooldown • Next code valid for ${status.nextExpiryMinutes} minutes).`;
+            staffOtpCooldownNote.hidden = false;
           }
         }
       }
@@ -938,6 +1092,31 @@ export function initLoginController(
     }
   }
 
+  function setStaffSubView(view: "signin" | "otp", email = ""): void {
+    staffSubView = view;
+    const isOtp = view === "otp";
+    if (staffLoginForm) staffLoginForm.hidden = isOtp;
+    if (staffOtpVerifyForm) staffOtpVerifyForm.hidden = !isOtp;
+
+    if (isOtp) {
+      const clean = email.trim().toLowerCase();
+      if (staffOtpEmailInput) staffOtpEmailInput.value = clean;
+      staffOtpGrid.clear();
+      if (clean) {
+        void syncPersistedLimitsForEmail(clean, {
+          checkLockout: true,
+          checkStaffOtpCooldown: true,
+        });
+      }
+    } else {
+      stopExpiryBadge("staff");
+      staffOtpGrid.clear();
+      if (email && staffEmailInput) {
+        staffEmailInput.value = email.trim().toLowerCase();
+      }
+    }
+  }
+
   function setStoreSubMode(mode: "owner" | "staff"): void {
     storeSubMode = mode;
     clearErrors();
@@ -947,10 +1126,14 @@ export function initLoginController(
     subTabStaffAccess?.classList.toggle("is-active", !isOwner);
     subTabStaffAccess?.setAttribute("aria-pressed", String(!isOwner));
     if (ownerTwoStepWrap) ownerTwoStepWrap.hidden = !isOwner;
-    if (staffLoginForm) staffLoginForm.hidden = isOwner;
+    if (staffAuthWrap) staffAuthWrap.hidden = isOwner;
 
     if (!isOwner) {
-      staffEmailInput?.focus();
+      if (staffSubView === "otp") {
+        staffOtpGrid.focusFirst();
+      } else {
+        staffEmailInput?.focus();
+      }
     } else {
       setOwnerSignInStep(verifiedStep1Email ? ownerAuthStep : "otp");
     }
@@ -977,11 +1160,15 @@ export function initLoginController(
       }
     } else if (storeSubMode === "staff") {
       if (ownerTwoStepWrap) ownerTwoStepWrap.hidden = true;
-      if (staffLoginForm) staffLoginForm.hidden = false;
-      staffEmailInput?.focus();
+      if (staffAuthWrap) staffAuthWrap.hidden = false;
+      if (staffSubView === "otp") {
+        staffOtpGrid.focusFirst();
+      } else {
+        staffEmailInput?.focus();
+      }
     } else {
       if (ownerTwoStepWrap) ownerTwoStepWrap.hidden = false;
-      if (staffLoginForm) staffLoginForm.hidden = true;
+      if (staffAuthWrap) staffAuthWrap.hidden = true;
       setOwnerSignInStep(verifiedStep1Email ? ownerAuthStep : "otp");
     }
   }
@@ -1019,6 +1206,34 @@ export function initLoginController(
     if (e.target === createCustomerModal) closeCreateCustomerModal();
   });
 
+  // ---------------- Create Staff Account Modal Controls ----------------
+  function openCreateStaffModal(): void {
+    if (!createStaffModal) return;
+    clearErrors();
+    registerStaffForm?.reset();
+    [
+      regStaffNameInput,
+      regStaffAgeInput,
+      regStaffMobileInput,
+      regStaffAddressInput,
+      regStaffEmailInput,
+      regStaffPasswordInput,
+    ].forEach((input) => input?.classList.remove("input-valid", "input-error"));
+    if (staffPasswordStrengthBox) staffPasswordStrengthBox.hidden = true;
+    createStaffModal.hidden = false;
+    regStaffNameInput?.focus();
+  }
+
+  function closeCreateStaffModal(): void {
+    if (createStaffModal) createStaffModal.hidden = true;
+  }
+
+  openCreateStaffBtn?.addEventListener("click", openCreateStaffModal);
+  closeCreateStaffModalBtn?.addEventListener("click", closeCreateStaffModal);
+  createStaffModal?.addEventListener("click", (e) => {
+    if (e.target === createStaffModal) closeCreateStaffModal();
+  });
+
   // ---------------- Forgot Password Modal Controls ----------------
   function openForgotModal(
     mode: "request" | "complete" = "request",
@@ -1038,6 +1253,8 @@ export function initLoginController(
         prefillEmail.trim() ||
         (activeTab === "customer"
           ? custEmailInput?.value.trim() || custOtpEmailInput?.value.trim() || ""
+          : storeSubMode === "staff"
+          ? staffEmailInput?.value.trim() || staffOtpEmailInput?.value.trim() || ""
           : verifiedStep1Email ||
             emailInput?.value.trim() ||
             otpEmailInput?.value.trim() ||
@@ -1222,6 +1439,7 @@ export function initLoginController(
     void syncPersistedLimitsForEmail(clean, { checkLockout: true });
   });
   bindEmailValidation(regCustEmailInput, regCustEmailError);
+  bindEmailValidation(regStaffEmailInput, regStaffEmailError);
   bindEmailValidation(recoveryEmailInput, recoveryError, (clean) => {
     void syncPersistedLimitsForEmail(clean, { checkRecoveryCooldown: true });
   });
@@ -1350,6 +1568,72 @@ export function initLoginController(
       custPasswordStrengthBox.hidden = false;
       custPasswordStrengthBox.setAttribute("data-level", strength.level);
       custPasswordStrengthText.textContent = strength.label;
+    }
+  });
+
+  regStaffNameInput?.addEventListener("input", () => {
+    if (regStaffNameError) regStaffNameError.textContent = "";
+    const valid = regStaffNameInput.value.trim().length >= 2;
+    regStaffNameInput.classList.toggle("input-valid", valid);
+    if (valid || !regStaffNameInput.value.trim()) {
+      regStaffNameInput.classList.remove("input-error");
+    }
+  });
+  regStaffNameInput?.addEventListener("blur", () => {
+    const val = regStaffNameInput.value.trim();
+    const valid = val.length >= 2;
+    regStaffNameInput.classList.toggle("input-valid", valid);
+    regStaffNameInput.classList.toggle("input-error", val.length > 0 && !valid);
+  });
+
+  regStaffAgeInput?.addEventListener("input", () => {
+    if (regStaffAgeError) regStaffAgeError.textContent = "";
+    const raw = regStaffAgeInput.value.trim();
+    const num = Number.parseInt(raw, 10);
+    const valid = /^\d+$/.test(raw) && num >= 13 && num <= 120;
+    regStaffAgeInput.classList.toggle("input-valid", valid);
+    if (valid || !raw) regStaffAgeInput.classList.remove("input-error");
+  });
+  regStaffAgeInput?.addEventListener("blur", () => {
+    const raw = regStaffAgeInput.value.trim();
+    const num = Number.parseInt(raw, 10);
+    const valid = /^\d+$/.test(raw) && num >= 13 && num <= 120;
+    regStaffAgeInput.classList.toggle("input-valid", valid);
+    regStaffAgeInput.classList.toggle("input-error", raw.length > 0 && !valid);
+  });
+
+  regStaffAddressInput?.addEventListener("input", () => {
+    if (regStaffAddressError) regStaffAddressError.textContent = "";
+    const valid = regStaffAddressInput.value.trim().length >= 5;
+    regStaffAddressInput.classList.toggle("input-valid", valid);
+    if (valid || !regStaffAddressInput.value.trim()) {
+      regStaffAddressInput.classList.remove("input-error");
+    }
+  });
+  regStaffAddressInput?.addEventListener("blur", () => {
+    const val = regStaffAddressInput.value.trim();
+    const valid = val.length >= 5;
+    regStaffAddressInput.classList.toggle("input-valid", valid);
+    regStaffAddressInput.classList.toggle("input-error", val.length > 0 && !valid);
+  });
+
+  regStaffPasswordInput?.addEventListener("input", () => {
+    if (regStaffPasswordError) regStaffPasswordError.textContent = "";
+    const strength = evaluatePasswordStrength(regStaffPasswordInput.value);
+    const strongEnough = regStaffPasswordInput.value.length >= 8;
+    regStaffPasswordInput.classList.toggle("input-valid", strongEnough);
+    if (strongEnough || !regStaffPasswordInput.value) {
+      regStaffPasswordInput.classList.remove("input-error");
+    }
+    if (!staffPasswordStrengthBox || !staffPasswordStrengthText) return;
+    if (strength.level === "empty") {
+      staffPasswordStrengthBox.hidden = true;
+      staffPasswordStrengthBox.removeAttribute("data-level");
+      staffPasswordStrengthText.textContent = "";
+    } else {
+      staffPasswordStrengthBox.hidden = false;
+      staffPasswordStrengthBox.setAttribute("data-level", strength.level);
+      staffPasswordStrengthText.textContent = strength.label;
     }
   });
 
@@ -2215,8 +2499,122 @@ export function initLoginController(
   });
 
   // ==========================================================================
-  // DEDICATED STAFF ACCOUNT SIGN-IN (Provisioned by Owner — RBAC Protected)
+  // DEDICATED STAFF ACCOUNT SIGN-IN, 1x GMAIL OTP VERIFICATION & SELF-SIGNUP
+  // Mirrors Customer Account flow: 1x 6-digit Gmail OTP -> Password-only login
   // ==========================================================================
+  async function sendStaffOneTimeOtp(
+    email: string,
+    autoTriggered = false
+  ): Promise<void> {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!EMAIL_PATTERN.test(cleanEmail)) {
+      if (staffOtpEmailError) {
+        staffOtpEmailError.textContent = "Please enter a valid Gmail address.";
+      }
+      return;
+    }
+
+    setButtonLoading(
+      sendStaffOtpBtn,
+      true,
+      "Sending Code via SMTP...",
+      "Resend Verification Code"
+    );
+    const res = await sendLoginEmailOtp(cleanEmail);
+    setButtonLoading(
+      sendStaffOtpBtn,
+      false,
+      "Sending Code via SMTP...",
+      "Resend Verification Code"
+    );
+
+    if (!res.success) {
+      if (res.locked && res.lockedRemainingSeconds) {
+        startProgressiveLockoutCountdown(res.lockedRemainingSeconds);
+      } else if (res.cooldownRemainingSeconds) {
+        startResendCooldown(
+          sendStaffOtpBtn,
+          res.cooldownRemainingSeconds,
+          "Resend Verification Code",
+          staffOtpCooldownNote,
+          `Maximum ${res.maxRequests || MAX_OTP_REQUESTS} OTP requests reached — 10-minute cooldown active. Next code available in`
+        );
+        showStatusMessage(
+          res.error ||
+            `Maximum limit of ${MAX_OTP_REQUESTS} OTP requests reached. Please wait 10 minutes before requesting another code.`,
+          "error"
+        );
+      } else {
+        showStatusMessage(
+          res.error || "Unable to send one-time verification code.",
+          "error"
+        );
+      }
+      if (!autoTriggered) shakeEl(loginCard);
+      return;
+    }
+
+    staffOtpGrid.clear();
+    const expirySecs = res.expiresInSeconds || (res.expiryMinutes || 3) * 60;
+    startCodeExpiryBadge(
+      staffOtpExpiryBadge,
+      res.expiresAt,
+      expirySecs,
+      "staff"
+    );
+
+    if (res.cooldownRemainingSeconds && res.cooldownRemainingSeconds > 0) {
+      startResendCooldown(
+        sendStaffOtpBtn,
+        res.cooldownRemainingSeconds,
+        "Resend Verification Code",
+        staffOtpCooldownNote,
+        `Maximum ${res.maxRequests || MAX_OTP_REQUESTS} OTP requests reached — 10-minute cooldown active. Next code available in`
+      );
+    } else {
+      clearResendCooldown(
+        sendStaffOtpBtn,
+        "Resend Verification Code",
+        staffOtpCooldownNote
+      );
+      if (staffOtpCooldownNote) {
+        const reqNum = res.requestNumber || 1;
+        const maxReqs = res.maxRequests || MAX_OTP_REQUESTS;
+        const rem = res.requestsRemaining ?? Math.max(0, maxReqs - reqNum);
+        const expMin = res.expiryMinutes || 3;
+        staffOtpCooldownNote.textContent = `One-time verification code #${reqNum} of ${maxReqs} sent (valid for ${expMin} min). ${rem} request${
+          rem === 1 ? "" : "s"
+        } remaining before 10-minute cooldown.`;
+        staffOtpCooldownNote.hidden = false;
+      }
+    }
+
+    showStatusMessage(
+      autoTriggered
+        ? `One-time verification code sent to ${res.maskedEmail || cleanEmail}. Enter the 6-digit code below to activate your Staff Account.`
+        : res.notice ||
+            `One-time verification code sent to ${res.maskedEmail || cleanEmail}.`,
+      "success"
+    );
+    staffOtpGrid.focusFirst();
+  }
+
+  sendStaffOtpBtn?.addEventListener("click", () => {
+    const clean = (staffOtpEmailInput?.value || pendingStaffEmail || "")
+      .trim()
+      .toLowerCase();
+    clearErrors();
+    void sendStaffOneTimeOtp(clean, false);
+  });
+
+  backToStaffSignInLink?.addEventListener("click", (e) => {
+    e.preventDefault();
+    clearErrors();
+    setStaffSubView("signin", staffOtpEmailInput?.value || pendingStaffEmail);
+    staffPasswordInput?.focus();
+  });
+
+  // Staff Sign In (Direct Password once one-time verification is complete)
   staffLoginForm?.addEventListener("submit", async (e: SubmitEvent) => {
     e.preventDefault();
     if (isAuthLockedOut || !staffEmailInput || !staffPasswordInput) return;
@@ -2315,6 +2713,19 @@ export function initLoginController(
       shakeEl(loginCard);
       return;
     }
+    if (loginMode.exists && loginMode.role === "staff" && loginMode.requiresOtp) {
+      setButtonLoading(
+        staffSignInBtn,
+        false,
+        "Signing In...",
+        "Sign In to Staff Portal"
+      );
+      pendingStaffEmail = cleanEmail;
+      pendingStaffPassword = staffPasswordInput.value;
+      setStaffSubView("otp", cleanEmail);
+      await sendStaffOneTimeOtp(cleanEmail, true);
+      return;
+    }
 
     const result = await signInOwnerAsync(formData);
     setButtonLoading(
@@ -2325,6 +2736,14 @@ export function initLoginController(
     );
 
     if (!result.authenticated || !result.session) {
+      if (result.requiresOneTimeOtp) {
+        pendingStaffEmail = cleanEmail;
+        pendingStaffPassword = staffPasswordInput.value;
+        setStaffSubView("otp", cleanEmail);
+        await sendStaffOneTimeOtp(cleanEmail, true);
+        return;
+      }
+
       const outcome = await recordAuthAttemptOutcome(cleanEmail, "signin", false);
       shakeEl(loginCard);
       if (outcome.locked && outcome.lockedRemainingSeconds > 0) {
@@ -2333,7 +2752,7 @@ export function initLoginController(
       }
       showStatusMessage(
         result.error ||
-          "Incorrect staff email or password. Staff login accounts are created by the Store Owner.",
+          "Incorrect staff email or password. Check your credentials or click Create Staff Account.",
         "error"
       );
       return;
@@ -2367,6 +2786,267 @@ export function initLoginController(
     window.setTimeout(() => callbacks.onAuthenticated(result.session!), 260);
   });
 
+  // Staff One-Time Verification Submit (1x only — all future sign-ins use password only)
+  staffOtpVerifyForm?.addEventListener("submit", async (e: SubmitEvent) => {
+    e.preventDefault();
+    if (isAuthLockedOut) return;
+    if (staffOtpEmailError) staffOtpEmailError.textContent = "";
+    if (staffOtpCodeError) staffOtpCodeError.textContent = "";
+    hideStatusBanner();
+
+    const cleanEmail = (staffOtpEmailInput?.value || pendingStaffEmail || "")
+      .trim()
+      .toLowerCase();
+    const code = staffOtpGrid.getCode();
+
+    if (!EMAIL_PATTERN.test(cleanEmail)) {
+      if (staffOtpEmailError) {
+        staffOtpEmailError.textContent = "Please enter a valid Gmail address.";
+      }
+      shakeEl(loginCard);
+      return;
+    }
+    if (code.length !== 6) {
+      if (staffOtpCodeError) {
+        staffOtpCodeError.textContent =
+          "Please enter all 6 numeric digits from your verification email.";
+      }
+      shakeEl(loginCard);
+      return;
+    }
+
+    setButtonLoading(
+      verifyStaffOtpBtn,
+      true,
+      "Verifying Staff Account...",
+      "Verify Staff Account"
+    );
+    const verifyRes = await verifyLoginEmailOtp(cleanEmail, code);
+    if (!verifyRes.success) {
+      setButtonLoading(
+        verifyStaffOtpBtn,
+        false,
+        "Verifying Staff Account...",
+        "Verify Staff Account"
+      );
+      shakeEl(loginCard);
+      if (verifyRes.locked && verifyRes.lockedRemainingSeconds) {
+        startProgressiveLockoutCountdown(verifyRes.lockedRemainingSeconds);
+      } else {
+        if (staffOtpCodeError) {
+          staffOtpCodeError.textContent =
+            verifyRes.error || "Invalid or expired 6-digit verification code.";
+        }
+        showStatusMessage(
+          verifyRes.error || "Invalid or expired 6-digit verification code.",
+          "error"
+        );
+      }
+      if (verifyRes.expired) {
+        staffOtpGrid.clear();
+      }
+      return;
+    }
+
+    stopAuthLockoutTimer();
+
+    // Automatically sign in the verified Staff member if password is in memory
+    if (
+      pendingStaffPassword &&
+      pendingStaffEmail.toLowerCase() === cleanEmail
+    ) {
+      const pwdToUse = pendingStaffPassword;
+      pendingStaffPassword = "";
+      const signInRes = await signInOwnerAsync({
+        email: cleanEmail,
+        password: pwdToUse,
+        rememberMe: false,
+      });
+      setButtonLoading(
+        verifyStaffOtpBtn,
+        false,
+        "Verifying Staff Account...",
+        "Verify Staff Account"
+      );
+
+      if (
+        signInRes.authenticated &&
+        signInRes.session &&
+        isStaffSession(signInRes.session)
+      ) {
+        if (supabase) {
+          await supabase.rpc("touch_staff_last_login");
+        }
+        await recordAuthAttemptOutcome(cleanEmail, "signin", true);
+        markLogin2FAVerified(signInRes.session.email);
+        saveOwnerSession(signInRes.session);
+        showStatusMessage(
+          `One-time verification complete! Welcome, ${signInRes.session.ownerName}. Opening Staff Operations Portal...`,
+          "success"
+        );
+        window.setTimeout(
+          () => callbacks.onAuthenticated(signInRes.session!),
+          300
+        );
+        return;
+      }
+
+      setStaffSubView("signin", cleanEmail);
+      if (staffPasswordInput) {
+        staffPasswordInput.value = "";
+        staffPasswordInput.focus();
+      }
+      showStatusMessage(
+        "One-time email verification succeeded! Please enter your staff password below to sign in.",
+        "success"
+      );
+      return;
+    }
+
+    setButtonLoading(
+      verifyStaffOtpBtn,
+      false,
+      "Verifying Staff Account...",
+      "Verify Staff Account"
+    );
+    setStaffSubView("signin", cleanEmail);
+    staffPasswordInput?.focus();
+    showStatusMessage(
+      "One-time verification complete! You will not be asked for an OTP again — enter your password to sign in.",
+      "success"
+    );
+  });
+
+  // Create Staff Account Modal Submit
+  registerStaffForm?.addEventListener("submit", async (e: SubmitEvent) => {
+    e.preventDefault();
+    if (
+      !regStaffNameInput ||
+      !regStaffAgeInput ||
+      !regStaffMobileInput ||
+      !regStaffAddressInput ||
+      !regStaffEmailInput ||
+      !regStaffPasswordInput
+    ) {
+      return;
+    }
+    clearErrors();
+
+    const regData: StaffRegistrationValues = {
+      fullName: regStaffNameInput.value,
+      age: regStaffAgeInput.value,
+      completeAddress: regStaffAddressInput.value,
+      mobileNumber: regStaffMobileInput.value,
+      email: regStaffEmailInput.value,
+      password: regStaffPasswordInput.value,
+    };
+
+    const validation = validateStaffRegistration(regData);
+    if (!validation.isValid) {
+      if (validation.errors.fullName && regStaffNameError) {
+        regStaffNameError.textContent = validation.errors.fullName;
+      }
+      if (validation.errors.age && regStaffAgeError) {
+        regStaffAgeError.textContent = validation.errors.age;
+      }
+      if (validation.errors.mobileNumber && regStaffMobileError) {
+        regStaffMobileError.textContent = validation.errors.mobileNumber;
+      }
+      if (validation.errors.completeAddress && regStaffAddressError) {
+        regStaffAddressError.textContent = validation.errors.completeAddress;
+      }
+      if (validation.errors.email && regStaffEmailError) {
+        regStaffEmailError.textContent = validation.errors.email;
+      }
+      if (validation.errors.password && regStaffPasswordError) {
+        regStaffPasswordError.textContent = validation.errors.password;
+      }
+      shakeEl(createStaffModalCard);
+      return;
+    }
+
+    setButtonLoading(
+      registerStaffBtn,
+      true,
+      "Creating Staff Account...",
+      "Create Staff Account"
+    );
+    const regResult = await registerStaffAsync(regData);
+    setButtonLoading(
+      registerStaffBtn,
+      false,
+      "Creating Staff Account...",
+      "Create Staff Account"
+    );
+
+    if (!regResult.success) {
+      if (createStaffStatus) {
+        createStaffStatus.textContent =
+          regResult.error || "Unable to create staff account.";
+        createStaffStatus.className = "status-banner status-error";
+        createStaffStatus.hidden = false;
+      }
+      shakeEl(createStaffModalCard);
+      return;
+    }
+
+    const cleanEmail = regData.email.trim().toLowerCase();
+
+    if (regResult.requiresOneTimeOtp) {
+      pendingStaffEmail = cleanEmail;
+      pendingStaffPassword = regData.password;
+      closeCreateStaffModal();
+      setActiveTab("owner");
+      setStoreSubMode("staff");
+      setStaffSubView("otp", cleanEmail);
+
+      if (regResult.otpAlreadySent && regResult.otpMeta) {
+        const meta = regResult.otpMeta;
+        staffOtpGrid.clear();
+        const expirySecs = meta.expiresInSeconds || (meta.expiryMinutes || 3) * 60;
+        startCodeExpiryBadge(
+          staffOtpExpiryBadge,
+          meta.expiresAt,
+          expirySecs,
+          "staff"
+        );
+        if (meta.cooldownRemainingSeconds && meta.cooldownRemainingSeconds > 0) {
+          startResendCooldown(
+            sendStaffOtpBtn,
+            meta.cooldownRemainingSeconds,
+            "Resend Verification Code",
+            staffOtpCooldownNote,
+            `Maximum ${meta.maxRequests || MAX_OTP_REQUESTS} OTP requests reached — 10-minute cooldown active. Next code available in`
+          );
+        } else {
+          clearResendCooldown(
+            sendStaffOtpBtn,
+            "Resend Verification Code",
+            staffOtpCooldownNote
+          );
+          if (staffOtpCooldownNote) {
+            const reqNum = meta.requestNumber || 1;
+            const maxReqs = meta.maxRequests || MAX_OTP_REQUESTS;
+            const rem = meta.requestsRemaining ?? Math.max(0, maxReqs - reqNum);
+            const expMin = meta.expiryMinutes || 3;
+            staffOtpCooldownNote.textContent = `One-time verification code #${reqNum} of ${maxReqs} sent (valid for ${expMin} min). ${rem} request${
+              rem === 1 ? "" : "s"
+            } remaining before 10-minute cooldown.`;
+            staffOtpCooldownNote.hidden = false;
+          }
+        }
+        showStatusMessage(
+          regResult.message ||
+            `One-time verification code sent to ${meta.maskedEmail || cleanEmail}. Enter the 6-digit code below to activate your Staff Account.`,
+          "success"
+        );
+        staffOtpGrid.focusFirst();
+      } else {
+        await sendStaffOneTimeOtp(cleanEmail, true);
+      }
+    }
+  });
+
   // ==========================================================================
   // FORGOT PASSWORD MODAL (6-DIGIT SMTP RECOVERY OTP -> SET NEW PASSWORD)
   // ==========================================================================
@@ -2397,6 +3077,9 @@ export function initLoginController(
       if (forgotModal && !forgotModal.hidden) closeForgotModal();
       if (createCustomerModal && !createCustomerModal.hidden) {
         closeCreateCustomerModal();
+      }
+      if (createStaffModal && !createStaffModal.hidden) {
+        closeCreateStaffModal();
       }
     }
   });
@@ -2587,10 +3270,13 @@ export function initLoginController(
     resetToSignInMode: () => {
       verifiedStep1Email = null;
       pendingCustomerPassword = "";
+      pendingStaffPassword = "";
       setCustomerSubView("signin");
+      setStaffSubView("signin");
       setOwnerSignInStep("otp");
       loginOtpGrid.clear();
       custOtpGrid.clear();
+      staffOtpGrid.clear();
       if (passwordInput) passwordInput.value = "";
       if (custPasswordInput) custPasswordInput.value = "";
       if (staffPasswordInput) staffPasswordInput.value = "";

@@ -42,6 +42,15 @@ export interface CustomerRegistrationValues {
   password: string;
 }
 
+export interface StaffRegistrationValues {
+  fullName: string;
+  age: number | string;
+  completeAddress: string;
+  mobileNumber: string;
+  email: string;
+  password: string;
+}
+
 export interface PasswordResetValues {
   email: string;
   newPassword: string;
