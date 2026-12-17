@@ -7,7 +7,10 @@
 
 import { STORAGE_KEY } from "../config/constants";
 import { paymentAdapter } from "../services/paymentAdapter";
-import { validateProofImageFile } from "../services/paymentValidation";
+import {
+  normalizeReferenceNumber,
+  validateProofImageFile,
+} from "../services/paymentValidation";
 import { uploadImageToSupabaseStorage } from "../services/storageService";
 import type {
   PaymentProofSubmission,
@@ -29,6 +32,13 @@ function showFormError(message: string): void {
   if (!el) return;
   el.textContent = message;
   el.hidden = !message;
+}
+
+function updateReferenceNumberState(input: HTMLInputElement): void {
+  const isValid = normalizeReferenceNumber(input.value).length >= 4;
+  input.classList.toggle("input-valid", isValid);
+  input.classList.toggle("input-error", input.value.trim().length > 0 && !isValid);
+  input.setAttribute("aria-invalid", String(input.value.trim().length > 0 && !isValid));
 }
 
 function clearStagedScreenshot(): void {
@@ -285,6 +295,13 @@ async function renderTokenPage(): Promise<void> {
 }
 
 function initDirectVerificationPage(): void {
+  const referenceInput = document.getElementById(
+    "referenceNumberInput"
+  ) as HTMLInputElement | null;
+  referenceInput?.addEventListener("input", () =>
+    updateReferenceNumberState(referenceInput)
+  );
+
   const fileInput = document.getElementById(
     "proofFileInput"
   ) as HTMLInputElement | null;
@@ -432,6 +449,7 @@ function initDirectVerificationPage(): void {
 
         clearStagedScreenshot();
         refInput.value = "";
+        updateReferenceNumberState(refInput);
         notesInput.value = "";
 
         const resolved = await paymentAdapter.resolveVerificationLinkAsync(

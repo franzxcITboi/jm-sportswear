@@ -222,9 +222,10 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
     for (const size of modalSizeList) {
       const existingQuantity = item?.sizeBreakdown?.[size];
       updatedQtyMap[size] =
-        modalMode === "edit" && existingQuantity !== undefined
+        modalSizeQtyMap[size] ??
+        (modalMode === "edit" && existingQuantity !== undefined
           ? String(existingQuantity)
-          : "0";
+          : "0");
     }
     modalSizeQtyMap = updatedQtyMap;
     return true;
@@ -549,7 +550,7 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
           summary.hasInvalidCell
             ? escapeHtml(`Invalid size quantity (${summary.invalidDetails.join("; ")}).`)
             : showZeroError
-            ? "Enter at least 1 piece in one or more sizes."
+            ? "Enter a quantity of at least 1 in a size; adding a size label alone does not add stock."
             : ""
         }</div>
       </div>
@@ -614,7 +615,8 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
         modalMode !== "edit" &&
         summary.totalEntered < 1
       ) {
-        errEl.textContent = "Enter at least 1 piece in one or more sizes.";
+        errEl.textContent =
+          "Enter a quantity of at least 1 in a size; adding a size label alone does not add stock.";
       } else {
         errEl.textContent = "";
       }
@@ -2391,7 +2393,9 @@ export function initInventoryModule(ctx: ModuleContext): { render: () => void } 
     }
     if (modalMode !== "edit" && sizeSummary.totalEntered < 1) {
       render();
-      ctx.showToast("Enter at least 1 piece in one or more sizes to stock.");
+      ctx.showToast(
+        "Enter a quantity of at least 1 in a size; adding a size label alone does not add stock."
+      );
       return;
     }
 

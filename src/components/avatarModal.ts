@@ -36,7 +36,6 @@ import {
   getVerificationMethodCounts,
   listOwnerVerificationMethods,
   MAX_VERIFICATION_EMAILS,
-  MAX_VERIFICATION_PHONES,
   removeOwnerVerificationMethod,
   startVerificationMethodChallenge,
   updateOwnerVerificationMethod,
@@ -350,8 +349,6 @@ export function initAvatarCustomizationModal(
     if (!verifMethodsRoot) return;
     const counts = getVerificationMethodCounts(verificationMethods);
     const emailMethods = verificationMethods.filter((m) => m.methodType === "email");
-    const phoneMethods = verificationMethods.filter((m) => m.methodType === "phone");
-    const bothFull = !counts.canAddEmail && !counts.canAddPhone;
 
     const renderMethodRows = (
       items: OwnerVerificationMethod[],
@@ -437,17 +434,8 @@ export function initAvatarCustomizationModal(
           </div>
           ${
             !editingMethodId
-              ? `<div class="verif-type-tabs" role="tablist">
-                  <button type="button" class="btn ${
-                    formMethodType === "email" ? "btn-red" : "btn-light"
-                  } btn-sm" data-vm-type="email" ${
-                    !counts.canAddEmail ? "disabled" : ""
-                  }>Email (${counts.emailCount}/${MAX_VERIFICATION_EMAILS})</button>
-                  <button type="button" class="btn ${
-                    formMethodType === "phone" ? "btn-red" : "btn-light"
-                  } btn-sm" data-vm-type="phone" ${
-                    !counts.canAddPhone ? "disabled" : ""
-                  }>Phone +63 (${counts.phoneCount}/${MAX_VERIFICATION_PHONES})</button>
+              ? `<div class="verif-type-tabs">
+                  <span class="btn btn-red btn-sm">Email (${counts.emailCount}/${MAX_VERIFICATION_EMAILS})</span>
                 </div>`
               : ""
           }
@@ -579,33 +567,24 @@ export function initAvatarCustomizationModal(
     verifMethodsRoot.innerHTML = `
       <div class="verif-methods-header">
         <div>
-          <h4 class="verif-methods-title">Verification Methods</h4>
+          <h4 class="verif-methods-title">Email Verification Methods</h4>
           <span class="verif-methods-counts">
             Emails: <strong>${counts.emailCount}/${MAX_VERIFICATION_EMAILS}</strong> &bull;
-            Phones: <strong>${counts.phoneCount}/${MAX_VERIFICATION_PHONES}</strong> &bull;
-            Verified: <strong>${counts.verifiedCount}</strong>
+            Verified: <strong>${emailMethods.filter((method) => method.isVerified).length}</strong>
           </span>
         </div>
         <button
           type="button"
           id="vmAddMethodBtn"
           class="btn btn-red btn-sm"
-          ${bothFull || isLoadingMethods ? "disabled" : ""}
+          ${!counts.canAddEmail || isLoadingMethods ? "disabled" : ""}
         >+ Add Verification Method</button>
       </div>
 
       ${
-        bothFull
+        !counts.canAddEmail
           ? `<div class="verif-limit-warning">
-              Maximum reached: you already registered ${MAX_VERIFICATION_EMAILS} email addresses and ${MAX_VERIFICATION_PHONES} phone numbers. Remove an existing method before adding another.
-            </div>`
-          : !counts.canAddEmail
-          ? `<div class="verif-limit-warning">
-              Email limit reached (${MAX_VERIFICATION_EMAILS}/${MAX_VERIFICATION_EMAILS}). Remove an email to add another, or add a phone number (${counts.phoneCount}/${MAX_VERIFICATION_PHONES}).
-            </div>`
-          : !counts.canAddPhone
-          ? `<div class="verif-limit-warning">
-              Phone limit reached (${MAX_VERIFICATION_PHONES}/${MAX_VERIFICATION_PHONES}). Remove a phone number to add another, or add an email (${counts.emailCount}/${MAX_VERIFICATION_EMAILS}).
+              Email limit reached (${MAX_VERIFICATION_EMAILS}/${MAX_VERIFICATION_EMAILS}). Remove an email to add another.
             </div>`
           : ""
       }
@@ -621,13 +600,6 @@ export function initAvatarCustomizationModal(
               <div class="verif-method-list">${renderMethodRows(
                 emailMethods,
                 "No verification email addresses added yet."
-              )}</div>
-            </div>
-            <div class="verif-group-block">
-              <div class="verif-group-label">Phone Numbers (${counts.phoneCount} / ${MAX_VERIFICATION_PHONES})</div>
-              <div class="verif-method-list">${renderMethodRows(
-                phoneMethods,
-                "No Philippine mobile numbers added yet."
               )}</div>
             </div>`
       }
@@ -881,12 +853,12 @@ export function initAvatarCustomizationModal(
 
     if (target.closest("#vmAddMethodBtn")) {
       const counts = getVerificationMethodCounts(verificationMethods);
-      if (!counts.canAddEmail && !counts.canAddPhone) {
-        showToast("Maximum of 3 emails and 3 phone numbers reached.");
+      if (!counts.canAddEmail) {
+        showToast(`Maximum of ${MAX_VERIFICATION_EMAILS} verification emails reached.`);
         return;
       }
       editingMethodId = null;
-      formMethodType = counts.canAddEmail ? "email" : "phone";
+      formMethodType = "email";
       formContactValue = "";
       formLabelValue = "";
       formErrorMsg = "";
@@ -900,18 +872,6 @@ export function initAvatarCustomizationModal(
       editingMethodId = null;
       formErrorMsg = "";
       renderVerificationMethodsUi();
-      return;
-    }
-
-    const typeBtn = target.closest("[data-vm-type]") as HTMLElement | null;
-    if (typeBtn) {
-      const nextType = typeBtn.getAttribute("data-vm-type");
-      if (nextType === "email" || nextType === "phone") {
-        formMethodType = nextType;
-        formContactValue = "";
-        formErrorMsg = "";
-        renderVerificationMethodsUi();
-      }
       return;
     }
 

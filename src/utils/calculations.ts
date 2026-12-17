@@ -505,6 +505,7 @@ function doesSalaryRecordCoverWeek(
   periodStart: string,
   periodEnd: string
 ): boolean {
+  if (isOvertimeOnlySalaryRecord(rec)) return false;
   if (rec.periodStart && rec.periodEnd) {
     return rec.periodStart <= periodEnd && rec.periodEnd >= periodStart;
   }
@@ -516,6 +517,14 @@ function doesSalaryRecordCoverWeek(
     return dates[0] >= periodStart && dates[0] <= periodEnd;
   }
   return false;
+}
+
+function isOvertimeOnlySalaryRecord(rec: StaffSalaryRecord): boolean {
+  return (
+    (rec.overtimePay || 0) > 0 &&
+    (rec.regularSalary || 0) === 0 &&
+    (rec.adjustments || 0) === 0
+  );
 }
 
 /**
@@ -600,6 +609,7 @@ export function computeMonthlyPayrollSummary(
       stf &&
       !rec.isFinalized &&
       rec.status !== "Paid" &&
+      !isOvertimeOnlySalaryRecord(rec) &&
       rec.periodStart &&
       rec.periodEnd &&
       dedupedAttendance.length > 0

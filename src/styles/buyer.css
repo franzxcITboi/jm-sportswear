@@ -185,6 +185,17 @@ body {
   box-shadow: 0 0 0 3px rgba(198, 40, 40, 0.12);
 }
 
+.verify-field input[type="text"].input-valid {
+  background: var(--green-bg);
+  border-color: var(--green-text);
+  box-shadow: 0 0 0 2px rgba(30, 126, 52, 0.12);
+}
+
+.verify-field input[type="text"].input-error {
+  border-color: var(--brand-red);
+  box-shadow: 0 0 0 2px rgba(198, 40, 40, 0.12);
+}
+
 /* Upload Dropzone */
 .proof-dropzone {
   border: 1.5px dashed var(--border-strong);
